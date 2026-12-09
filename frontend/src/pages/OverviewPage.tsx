@@ -19,7 +19,7 @@ import { MonoBadge } from '../components/MonoBadge';
 import { PageHeader } from '../components/PageHeader';
 import { TasksTable } from '../components/TasksTable';
 import { useI18n } from '../i18n/context';
-import { errorMessage, formatBytes, formatPercent } from '../utils/format';
+import { compareTasksOldestFirst, errorMessage, formatBytes, formatPercent } from '../utils/format';
 import { usePollingQuery } from '../utils/usePollingQuery';
 
 function KpiCard({
@@ -137,10 +137,11 @@ export function OverviewPage() {
 
   const activeTasks =
     data?.recent_tasks.filter((tk) => tk.status === 'queued' || tk.status === 'running') ?? [];
-  const overviewTasks =
+  const overviewTasks = (
     data?.recent_tasks.filter(
       (tk) => tk.status === 'queued' || tk.status === 'running' || tk.download_ready,
-    ) ?? [];
+    ) ?? []
+  ).sort(compareTasksOldestFirst);
   const activeTaskCount = activeTasks.length;
   const stagingUsed = data ? Math.max(0, data.staging.total_bytes - data.staging.free_bytes) : 0;
   const stagingPct = data ? formatPercent(stagingUsed, data.staging.total_bytes) : 0;

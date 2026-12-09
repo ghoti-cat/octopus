@@ -10,10 +10,14 @@ import Stack from '@mui/material/Stack';
 import Tooltip from '@mui/material/Tooltip';
 import Typography from '@mui/material/Typography';
 import CancelOutlinedIcon from '@mui/icons-material/CancelOutlined';
+import CheckCircleOutlineIcon from '@mui/icons-material/CheckCircleOutline';
 import CloseIcon from '@mui/icons-material/Close';
 import DownloadOutlinedIcon from '@mui/icons-material/DownloadOutlined';
+import ErrorOutlineIcon from '@mui/icons-material/ErrorOutline';
 import ExpandLessIcon from '@mui/icons-material/ExpandLess';
 import ExpandMoreIcon from '@mui/icons-material/ExpandMore';
+import ScheduleOutlinedIcon from '@mui/icons-material/ScheduleOutlined';
+import SyncIcon from '@mui/icons-material/Sync';
 import { api, triggerTaskDownload } from '../api/client';
 import type { TaskStatus } from '../api/types';
 import { useAuth } from '../auth/context';
@@ -21,9 +25,48 @@ import { useI18n } from '../i18n/context';
 import { useTaskTracker, type TrackedTaskItem } from '../tasks/context';
 import { errorMessage, formatBytes, formatPercent, formatSpeed } from '../utils/format';
 import { formatStageLabel } from '../utils/labels';
-import { TaskStatusChip, TaskTypeChip } from './StatusChip';
+import { TaskTypeChip } from './StatusChip';
 
 const DARK_TOAST_SURFACE = '#211b33';
+
+function TaskStatusIcon({ status }: { status: TaskStatus }) {
+  const { t } = useI18n();
+  const label = t(`status.task.${status}`);
+
+  const icon = (() => {
+    switch (status) {
+      case 'running':
+        return <SyncIcon sx={{ fontSize: 18, color: 'info.main', display: 'block' }} />;
+      case 'succeeded':
+        return (
+          <CheckCircleOutlineIcon sx={{ fontSize: 18, color: 'success.main', display: 'block' }} />
+        );
+      case 'failed':
+        return <ErrorOutlineIcon sx={{ fontSize: 18, color: 'error.main', display: 'block' }} />;
+      case 'cancelled':
+        return (
+          <CancelOutlinedIcon sx={{ fontSize: 18, color: 'warning.main', display: 'block' }} />
+        );
+      default:
+        return (
+          <ScheduleOutlinedIcon sx={{ fontSize: 18, color: 'text.secondary', display: 'block' }} />
+        );
+    }
+  })();
+
+  return (
+    <Tooltip title={label}>
+      <Box
+        component="span"
+        role="img"
+        aria-label={label}
+        sx={{ display: 'inline-flex', alignItems: 'center', flexShrink: 0 }}
+      >
+        {icon}
+      </Box>
+    </Tooltip>
+  );
+}
 
 function borderColorForStatus(status: TaskStatus): string {
   switch (status) {
@@ -84,8 +127,8 @@ function TaskToastCard({
       <Stack spacing={1}>
         <Stack direction="row" justifyContent="space-between" alignItems="center" spacing={1}>
           <Stack direction="row" spacing={0.75} alignItems="center" sx={{ minWidth: 0 }}>
+            <TaskStatusIcon status={task.status} />
             <TaskTypeChip type={task.type} />
-            <TaskStatusChip status={task.status} />
           </Stack>
           <Tooltip title={t('tracker.dismiss')}>
             <IconButton

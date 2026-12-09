@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type DragEvent, type ReactNode } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { alpha } from '@mui/material/styles';
 import Box from '@mui/material/Box';
 import Breadcrumbs from '@mui/material/Breadcrumbs';
@@ -43,6 +44,7 @@ import {
   formatDateTime,
   formatPercent,
   formatSpeed,
+  isEffectivelyCompressed,
   splitBreadcrumbs,
 } from '../../utils/format';
 import { isAbortedError, localizedErrorMessage } from '../../utils/labels';
@@ -236,25 +238,21 @@ function FileBrowserTable({
                   <Typography variant="body2" sx={{ fontVariantNumeric: 'tabular-nums' }}>
                     {formatBytes(file.size_bytes)}
                   </Typography>
-                  {file.compression &&
-                    file.status === 'stored' &&
-                    file.stored_size_bytes !== undefined &&
-                    file.stored_size_bytes > 0 &&
-                    file.stored_size_bytes !== file.size_bytes && (
-                      <Typography
-                        variant="caption"
-                        color="text.secondary"
-                        display="block"
-                        sx={{ fontVariantNumeric: 'tabular-nums' }}
-                      >
-                        {t('files.compressedSize', {
-                          value: formatBytes(file.stored_size_bytes),
-                        })}
-                        {file.size_bytes > 0 && file.stored_size_bytes < file.size_bytes
-                          ? ` · ${(file.size_bytes / file.stored_size_bytes).toFixed(2)}x`
-                          : ''}
-                      </Typography>
-                    )}
+                  {file.compression && file.status === 'stored' && (
+                    <Typography
+                      variant="caption"
+                      color="text.secondary"
+                      display="block"
+                      sx={{ fontVariantNumeric: 'tabular-nums' }}
+                    >
+                      {isEffectivelyCompressed(file.size_bytes, file.stored_size_bytes) &&
+                      file.stored_size_bytes !== undefined
+                        ? `${t('files.compressedSize', {
+                            value: formatBytes(file.stored_size_bytes),
+                          })} · ${(file.size_bytes / file.stored_size_bytes).toFixed(2)}x`
+                        : t('files.uncompressed')}
+                    </Typography>
+                  )}
                 </TableCell>
                 <TableCell align="right" sx={{ whiteSpace: 'nowrap' }}>
                   {file.fragment_count}
@@ -313,13 +311,35 @@ function FileBrowserTable({
   );
 }
 
+function normalizeFolderPrefix(raw: string | null): string {
+  if (!raw) return '';
+  const segments = raw.split('/').filter((part) => part.length > 0);
+  return segments.length > 0 ? `${segments.join('/')}/` : '';
+}
+
 export function PoolFileBrowser({ poolName, onChanged, onNotify }: PoolFileBrowserProps) {
   const { t } = useI18n();
   const { canWritePool } = useAuth();
   const { trackTask } = useTaskTracker();
+  const [searchParams, setSearchParams] = useSearchParams();
   const canWrite = canWritePool(poolName);
 
-  const [prefix, setPrefix] = useState('');
+  const prefix = normalizeFolderPrefix(searchParams.get('path'));
+  const navigateToPrefix = useCallback(
+    (nextRaw: string) => {
+      const normalized = normalizeFolderPrefix(nextRaw);
+      if (normalized === prefix) return;
+      const next = new URLSearchParams(searchParams);
+      if (normalized) {
+        next.set('path', normalized);
+      } else {
+        next.delete('path');
+      }
+      setSearchParams(next);
+    },
+    [prefix, searchParams, setSearchParams],
+  );
+
   const [search, setSearch] = useState('');
   const [listing, setListing] = useState<FileListResponse | null>(null);
   const [loading, setLoading] = useState(true);
@@ -594,7 +614,7 @@ export function PoolFileBrowser({ poolName, onChanged, onNotify }: PoolFileBrows
         onToggleAll={toggleAll}
         onToggleFolder={toggleFolder}
         onToggleFile={toggleFile}
-        onOpenFolder={setPrefix}
+        onOpenFolder={navigateToPrefix}
         onInspect={setInspectFileId}
         onRestore={(file) => void handleRestore(file)}
         onDelete={setDeleteTarget}
@@ -625,7 +645,7 @@ export function PoolFileBrowser({ poolName, onChanged, onNotify }: PoolFileBrows
             underline="hover"
             color={crumbs.length === 0 ? 'text.primary' : 'inherit'}
             sx={{ fontWeight: crumbs.length === 0 ? 700 : 500 }}
-            onClick={() => setPrefix('')}
+            onClick={() => navigateToPrefix('')}
           >
             {t('files.root')}
           </Link>
@@ -639,7 +659,7 @@ export function PoolFileBrowser({ poolName, onChanged, onNotify }: PoolFileBrows
                 underline="hover"
                 color={isLast ? 'text.primary' : 'inherit'}
                 sx={{ fontWeight: isLast ? 700 : 500 }}
-                onClick={() => setPrefix(seg.prefix)}
+                onClick={() => navigateToPrefix(seg.prefix)}
               >
                 {seg.label}
               </Link>

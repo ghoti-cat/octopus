@@ -174,7 +174,6 @@ export const enMessages = {
   'poolDetail.reorgShortcut': 'Reorganize Tapes',
   'poolDetail.stat.live': 'Live {{value}}',
   'poolDetail.stat.liveCompressed': 'Live {{used}} (Original {{original}} · {{ratio}}x)',
-  'poolDetail.stat.liveCompressedNoRatio': 'Live {{used}} (Original {{original}})',
   'poolDetail.stat.dead': 'Reclaimable {{value}}',
   'poolDetail.stat.free': 'Free {{value}}',
 
@@ -251,6 +250,7 @@ export const enMessages = {
   'files.col.name': 'Name',
   'files.col.size': 'Size',
   'files.compressedSize': 'Compressed {{value}}',
+  'files.uncompressed': 'Uncompressed',
   'files.col.fragments': 'Fragments',
   'files.col.availability': 'Availability',
   'files.col.storedAt': 'Stored',
@@ -345,7 +345,6 @@ export const enMessages = {
   'tasks.cancel': 'Cancel',
   'tasks.empty': 'No active tasks in queue.',
   'tasks.emptyHistory': 'No task history matches the current filters.',
-  'tasks.readyDownloadsTitle': 'Ready for Download',
 
   // Tape Library Page
   'hardware.title': 'Tape Library',

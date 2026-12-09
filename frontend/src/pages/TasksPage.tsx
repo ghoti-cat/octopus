@@ -3,8 +3,6 @@ import { useSearchParams } from 'react-router-dom';
 import Box from '@mui/material/Box';
 import Button from '@mui/material/Button';
 import Card from '@mui/material/Card';
-import CardContent from '@mui/material/CardContent';
-import Chip from '@mui/material/Chip';
 import FormControl from '@mui/material/FormControl';
 import InputLabel from '@mui/material/InputLabel';
 import MenuItem from '@mui/material/MenuItem';
@@ -12,7 +10,6 @@ import Select from '@mui/material/Select';
 import Stack from '@mui/material/Stack';
 import ToggleButton from '@mui/material/ToggleButton';
 import ToggleButtonGroup from '@mui/material/ToggleButtonGroup';
-import Typography from '@mui/material/Typography';
 import RefreshIcon from '@mui/icons-material/Refresh';
 import { api, triggerTaskDownload } from '../api/client';
 import type { TaskStatus, TaskType } from '../api/types';
@@ -20,7 +17,7 @@ import { FeedbackAlert, LoadingSpinner } from '../components/FeedbackAlert';
 import { PageHeader } from '../components/PageHeader';
 import { TasksTable } from '../components/TasksTable';
 import { useI18n } from '../i18n/context';
-import { errorMessage } from '../utils/format';
+import { compareTasksOldestFirst, errorMessage } from '../utils/format';
 import { usePollingQuery } from '../utils/usePollingQuery';
 
 type TasksView = 'active' | 'history';
@@ -80,12 +77,13 @@ export function TasksPage() {
   } = usePollingQuery(fetchTasks, 3000);
   const error = actionError ?? pollError;
 
-  const visibleTasks = (tasks ?? []).filter((tk) =>
+  const filteredTasks = (tasks ?? []).filter((tk) =>
     view === 'history'
       ? tk.status === 'succeeded' || tk.status === 'failed' || tk.status === 'cancelled'
       : tk.status === 'queued' || tk.status === 'running',
   );
-  const readyDownloads = (tasks ?? []).filter((tk) => tk.download_ready);
+  const visibleTasks =
+    view === 'active' ? filteredTasks.sort(compareTasksOldestFirst) : filteredTasks;
 
   const handleCancel = async (taskId: string) => {
     try {
@@ -181,36 +179,18 @@ export function TasksPage() {
         </FormControl>
       </Stack>
 
-      <Stack spacing={3}>
-        <Card>
-          {tasks === null ? (
-            <LoadingSpinner />
-          ) : (
-            <TasksTable
-              tasks={visibleTasks}
-              emptyMessage={view === 'history' ? t('tasks.emptyHistory') : t('tasks.empty')}
-              onDownload={(taskId) => void handleDownload(taskId)}
-              onCancel={view === 'active' ? (taskId) => void handleCancel(taskId) : undefined}
-            />
-          )}
-        </Card>
-
-        {view === 'active' && !effectiveStatusFilter && readyDownloads.length > 0 && (
-          <Card>
-            <CardContent>
-              <Stack direction="row" spacing={1} alignItems="center" sx={{ mb: 1.5 }}>
-                <Typography variant="subtitle1">{t('tasks.readyDownloadsTitle')}</Typography>
-                <Chip size="small" variant="outlined" label={readyDownloads.length} />
-              </Stack>
-              <TasksTable
-                tasks={readyDownloads}
-                emptyMessage={t('tasks.empty')}
-                onDownload={(taskId) => void handleDownload(taskId)}
-              />
-            </CardContent>
-          </Card>
+      <Card>
+        {tasks === null ? (
+          <LoadingSpinner />
+        ) : (
+          <TasksTable
+            tasks={visibleTasks}
+            emptyMessage={view === 'history' ? t('tasks.emptyHistory') : t('tasks.empty')}
+            onDownload={(taskId) => void handleDownload(taskId)}
+            onCancel={view === 'active' ? (taskId) => void handleCancel(taskId) : undefined}
+          />
         )}
-      </Stack>
+      </Card>
     </Box>
   );
 }

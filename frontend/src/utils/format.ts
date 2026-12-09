@@ -86,6 +86,23 @@ export function basenameOfKey(objectKey: string, prefix: string): string {
   return objectKey;
 }
 
+export function isEffectivelyCompressed(originalBytes: number, storedBytes?: number): boolean {
+  if (storedBytes === undefined || storedBytes <= 0 || originalBytes <= 0) return false;
+  if (storedBytes >= originalBytes) return false;
+  return Number((originalBytes / storedBytes).toFixed(2)) > 1;
+}
+
+export function compareTasksOldestFirst(
+  a: { created_at: string; id: string },
+  b: { created_at: string; id: string },
+): number {
+  const diff = Date.parse(a.created_at) - Date.parse(b.created_at);
+  if (diff !== 0 && !Number.isNaN(diff)) {
+    return diff;
+  }
+  return a.id.localeCompare(b.id);
+}
+
 export function errorMessage(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }

@@ -4,7 +4,7 @@ import Tooltip from '@mui/material/Tooltip';
 import Typography from '@mui/material/Typography';
 import type { TapeSegment } from '../api/types';
 import { useI18n } from '../i18n/context';
-import { formatBytes } from '../utils/format';
+import { formatBytes, isEffectivelyCompressed } from '../utils/format';
 
 interface CapacityBarProps {
   liveBytes: number;
@@ -64,9 +64,8 @@ export function CapacityBar({
   const { t } = useI18n();
   const deadBytes = deadBytesProp ?? Math.max(0, usedBytes - liveBytes);
   const freeBytes = Math.max(0, totalBytes - usedBytes);
-  const showOriginal =
-    logicalLiveBytes !== undefined && logicalLiveBytes > 0 && logicalLiveBytes !== liveBytes;
-  const ratio = showOriginal && liveBytes > 0 ? logicalLiveBytes / liveBytes : 0;
+  const effectiveCompressed =
+    logicalLiveBytes !== undefined && isEffectivelyCompressed(logicalLiveBytes, liveBytes);
   const displaySegments = buildDisplaySegments(liveBytes, deadBytes, segments);
 
   // Scale segment widths to totalBytes, keeping total width within 100%.
@@ -87,19 +86,13 @@ export function CapacityBar({
       : [];
 
   const renderLiveLabel = () => {
-    if (!showOriginal || logicalLiveBytes === undefined) {
+    if (!effectiveCompressed || logicalLiveBytes === undefined) {
       return t('poolDetail.stat.live', { value: formatBytes(liveBytes) });
     }
-    if (ratio > 1) {
-      return t('poolDetail.stat.liveCompressed', {
-        used: formatBytes(liveBytes),
-        original: formatBytes(logicalLiveBytes),
-        ratio: ratio.toFixed(2),
-      });
-    }
-    return t('poolDetail.stat.liveCompressedNoRatio', {
+    return t('poolDetail.stat.liveCompressed', {
       used: formatBytes(liveBytes),
       original: formatBytes(logicalLiveBytes),
+      ratio: (logicalLiveBytes / liveBytes).toFixed(2),
     });
   };
 

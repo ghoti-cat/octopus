@@ -174,7 +174,6 @@ export const zhMessages: Record<TranslationKey, string> = {
   'poolDetail.reorgShortcut': '重整磁带',
   'poolDetail.stat.live': '占用{{value}}',
   'poolDetail.stat.liveCompressed': '占用{{used}}（原始{{original}} · {{ratio}}x）',
-  'poolDetail.stat.liveCompressedNoRatio': '占用{{used}}（原始{{original}}）',
   'poolDetail.stat.dead': '可回收{{value}}',
   'poolDetail.stat.free': '可用{{value}}',
 
@@ -245,6 +244,7 @@ export const zhMessages: Record<TranslationKey, string> = {
   'files.col.name': '名称',
   'files.col.size': '大小',
   'files.compressedSize': '压缩后{{value}}',
+  'files.uncompressed': '未压缩',
   'files.col.fragments': '分片数',
   'files.col.availability': '可用性',
   'files.col.storedAt': '归档时间',
@@ -336,7 +336,6 @@ export const zhMessages: Record<TranslationKey, string> = {
   'tasks.cancel': '取消',
   'tasks.empty': '当前队列中没有运行中或排队中的任务。',
   'tasks.emptyHistory': '没有符合筛选条件的历史任务。',
-  'tasks.readyDownloadsTitle': '待下载提取文件',
 
   // Tape Library Page
   'hardware.title': '磁带库',

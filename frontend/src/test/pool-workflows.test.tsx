@@ -1,6 +1,6 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { MemoryRouter, Route, Routes } from 'react-router-dom';
+import { MemoryRouter, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
 import { describe, expect, it, vi } from 'vitest';
 import { OctopusRoutes } from '../App';
 import * as apiClient from '../api/client';
@@ -18,6 +18,19 @@ function jsonResponse(body: unknown, status = 200): Response {
   });
 }
 
+function LocationProbe() {
+  const location = useLocation();
+  const navigate = useNavigate();
+  return (
+    <>
+      <span data-testid="router-search">{location.search}</span>
+      <button type="button" onClick={() => void navigate(-1)}>
+        history-back
+      </button>
+    </>
+  );
+}
+
 function renderPoolDetail(poolName = 'vm-backups') {
   return render(
     <I18nProvider>
@@ -25,6 +38,7 @@ function renderPoolDetail(poolName = 'vm-backups') {
         <AuthProvider>
           <TaskTrackerProvider>
             <MemoryRouter initialEntries={[`/pools/${poolName}`]}>
+              <LocationProbe />
               <Routes>
                 <Route path="/pools/:poolName" element={<PoolDetailPage />} />
               </Routes>
@@ -159,6 +173,14 @@ describe('pool detail workflows', () => {
     expect(screen.getByText('Unavailable')).toBeInTheDocument();
     expect(screen.getByText('OCT009L6')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Restore pve/vm-101.vma.zst' })).toBeDisabled();
+    expect(
+      new URLSearchParams(screen.getByTestId('router-search').textContent ?? '').get('path'),
+    ).toBe('pve/');
+
+    // Browser Back steps back to the root folder instead of leaving the pool page.
+    await user.click(screen.getByRole('button', { name: 'history-back' }));
+    expect(await screen.findByRole('button', { name: 'pve/' })).toBeInTheDocument();
+    expect(screen.getByTestId('router-search')).toHaveTextContent('');
   });
 
   it('guards tab switch and sidebar navigation during active upload and aborts on confirm', async () => {
@@ -479,5 +501,74 @@ describe('pool detail workflows', () => {
       });
     });
     expect(await screen.findByText('Soft-deleted 2 file(s).')).toBeInTheDocument();
+  });
+
+  it('shows Uncompressed for incompressible files (1.00x or equal) and ratio only when > 1.00x', async () => {
+    vi.spyOn(window.navigator, 'language', 'get').mockReturnValue('en-US');
+    window.localStorage.setItem(API_KEY_STORAGE_KEY, 'oct_admin');
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation((input) => {
+      const url = String(input);
+      if (url.endsWith('/api/v1/auth/me')) return Promise.resolve(jsonResponse(adminMe));
+      if (url.endsWith('/api/v1/pools/vm-backups')) {
+        return Promise.resolve(jsonResponse(poolDetailFixture));
+      }
+      if (url.includes('/api/v1/pools/vm-backups/files')) {
+        return Promise.resolve(
+          jsonResponse({
+            prefix: '',
+            folders: [],
+            files: [
+              {
+                id: 'f-comp',
+                pool_id: 'p1',
+                pool_name: 'vm-backups',
+                object_key: 'logs.txt',
+                size_bytes: 20_000_000,
+                stored_size_bytes: 10_000_000,
+                sha256: 'aaa',
+                content_type: 'text/plain',
+                compression: true,
+                status: 'stored',
+                available: true,
+                unavailable_reason: '',
+                missing_volumes: [],
+                fragment_count: 1,
+                volume_tags: ['OCT001L6'],
+                created_at: '2026-12-08T00:00:00Z',
+              },
+              {
+                id: 'f-incomp',
+                pool_id: 'p1',
+                pool_name: 'vm-backups',
+                object_key: 'art.procreate',
+                size_bytes: 14_300_068,
+                stored_size_bytes: 14_285_416,
+                sha256: 'bbb',
+                content_type: 'application/octet-stream',
+                compression: true,
+                status: 'stored',
+                available: true,
+                unavailable_reason: '',
+                missing_volumes: [],
+                fragment_count: 1,
+                volume_tags: ['OCT001L6'],
+                created_at: '2026-12-08T00:00:00Z',
+              },
+            ],
+            total: 2,
+          }),
+        );
+      }
+      return Promise.resolve(jsonResponse({}, 404));
+    });
+
+    renderPoolDetail();
+
+    expect(await screen.findByText('logs.txt')).toBeInTheDocument();
+    expect(screen.getByText(/Compressed .* · 2\.00x/)).toBeInTheDocument();
+    expect(screen.getByText('art.procreate')).toBeInTheDocument();
+    expect(screen.getByText('Uncompressed')).toBeInTheDocument();
+    expect(screen.queryByText(/1\.00x/)).not.toBeInTheDocument();
   });
 });

@@ -20,7 +20,7 @@ import type { FileRecord } from '../../api/types';
 import { MonoBadge } from '../../components/MonoBadge';
 import { AvailabilityBadge } from '../../components/StatusChip';
 import { useI18n } from '../../i18n/context';
-import { errorMessage, formatBytes, shortHash } from '../../utils/format';
+import { errorMessage, formatBytes, isEffectivelyCompressed, shortHash } from '../../utils/format';
 
 interface FragmentDrawerProps {
   poolName: string;
@@ -122,19 +122,16 @@ export function FragmentDrawer({ poolName, fileId, onClose }: FragmentDrawerProp
             <MetaField label={t('common.size')}>
               <Typography variant="body2">{formatBytes(detail.size_bytes)}</Typography>
             </MetaField>
-            {detail.compression &&
-              detail.status === 'stored' &&
-              detail.stored_size_bytes !== undefined &&
-              detail.stored_size_bytes > 0 && (
-                <MetaField label={t('fragments.storedSize')}>
-                  <Typography variant="body2">
-                    {formatBytes(detail.stored_size_bytes)}
-                    {detail.size_bytes > 0 && detail.stored_size_bytes < detail.size_bytes
-                      ? ` · ${(detail.size_bytes / detail.stored_size_bytes).toFixed(2)}x`
-                      : ''}
-                  </Typography>
-                </MetaField>
-              )}
+            {detail.compression && detail.status === 'stored' && (
+              <MetaField label={t('fragments.storedSize')}>
+                <Typography variant="body2">
+                  {isEffectivelyCompressed(detail.size_bytes, detail.stored_size_bytes) &&
+                  detail.stored_size_bytes !== undefined
+                    ? `${formatBytes(detail.stored_size_bytes)} · ${(detail.size_bytes / detail.stored_size_bytes).toFixed(2)}x`
+                    : t('files.uncompressed')}
+                </Typography>
+              </MetaField>
+            )}
             {detail.content_type && (
               <MetaField label={t('fragments.contentType')}>
                 <Typography variant="body2">{detail.content_type}</Typography>
@@ -204,7 +201,10 @@ export function FragmentDrawer({ poolName, fileId, onClose }: FragmentDrawerProp
                       </TableCell>
                       {detail.compression && (
                         <TableCell align="right" sx={{ whiteSpace: 'nowrap' }}>
-                          {formatBytes(frag.compressed_size_bytes ?? frag.size_bytes)}
+                          {isEffectivelyCompressed(frag.size_bytes, frag.compressed_size_bytes) &&
+                          frag.compressed_size_bytes !== undefined
+                            ? formatBytes(frag.compressed_size_bytes)
+                            : t('files.uncompressed')}
                         </TableCell>
                       )}
                       <TableCell sx={{ whiteSpace: 'nowrap' }}>
