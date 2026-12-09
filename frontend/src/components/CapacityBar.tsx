@@ -14,6 +14,7 @@ interface CapacityBarProps {
   totalBytes: number;
   segments?: TapeSegment[];
   compact?: boolean;
+  inline?: boolean;
 }
 
 function LegendDot({ color }: { color: string }) {
@@ -58,6 +59,7 @@ export function CapacityBar({
   totalBytes,
   segments,
   compact = false,
+  inline = false,
 }: CapacityBarProps) {
   const { t } = useI18n();
   const deadBytes = deadBytesProp ?? Math.max(0, usedBytes - liveBytes);
@@ -101,89 +103,114 @@ export function CapacityBar({
     });
   };
 
-  return (
-    <Box sx={{ minWidth: compact ? 160 : 200, width: '100%' }}>
-      <Box
-        data-testid="capacity-bar-track"
-        sx={{
-          display: 'flex',
-          height: compact ? 8 : 10,
-          borderRadius: 99,
-          overflow: 'hidden',
-          bgcolor: 'action.hover',
-          border: 1,
-          borderColor: 'divider',
-        }}
-      >
-        {bars.map((bar) => (
-          <Tooltip
-            key={bar.key}
-            title={
-              bar.kind === 'live'
-                ? t('poolDetail.stat.live', { value: formatBytes(bar.bytes) })
-                : t('poolDetail.stat.dead', { value: formatBytes(bar.bytes) })
-            }
-          >
-            <Box
-              data-segment-kind={bar.kind}
-              sx={{
-                width: `${bar.widthPct}%`,
-                minWidth: bar.bytes > 0 ? 2 : 0,
-                bgcolor: bar.kind === 'live' ? 'primary.main' : 'warning.main',
-                transition: 'width 200ms ease',
-              }}
-            />
-          </Tooltip>
-        ))}
-      </Box>
+  const track = (
+    <Box
+      data-testid="capacity-bar-track"
+      sx={{
+        display: 'flex',
+        height: compact ? 8 : 10,
+        width: inline ? { xs: '100%', sm: 160 } : '100%',
+        flexShrink: 0,
+        borderRadius: 99,
+        overflow: 'hidden',
+        bgcolor: 'action.hover',
+        border: 1,
+        borderColor: 'divider',
+      }}
+    >
+      {bars.map((bar) => (
+        <Tooltip
+          key={bar.key}
+          title={
+            bar.kind === 'live'
+              ? t('poolDetail.stat.live', { value: formatBytes(bar.bytes) })
+              : t('poolDetail.stat.dead', { value: formatBytes(bar.bytes) })
+          }
+        >
+          <Box
+            data-segment-kind={bar.kind}
+            sx={{
+              width: `${bar.widthPct}%`,
+              minWidth: bar.bytes > 0 ? 2 : 0,
+              bgcolor: bar.kind === 'live' ? 'primary.main' : 'warning.main',
+              transition: 'width 200ms ease',
+            }}
+          />
+        </Tooltip>
+      ))}
+    </Box>
+  );
 
+  const legend = (
+    <Stack
+      direction="row"
+      spacing={1.25}
+      sx={{ mt: inline ? 0 : 0.625, flexWrap: 'wrap', alignItems: 'center' }}
+      useFlexGap
+    >
+      <Stack direction="row" spacing={0.5} alignItems="center">
+        <LegendDot color="primary.main" />
+        <Typography
+          variant="caption"
+          color="text.secondary"
+          sx={{ fontVariantNumeric: 'tabular-nums' }}
+        >
+          {renderLiveLabel()}
+        </Typography>
+      </Stack>
+
+      <Stack direction="row" spacing={0.5} alignItems="center">
+        <LegendDot color="text.disabled" />
+        <Typography
+          variant="caption"
+          color="text.secondary"
+          sx={{ fontVariantNumeric: 'tabular-nums' }}
+        >
+          {t('poolDetail.stat.free', { value: formatBytes(freeBytes) })}
+        </Typography>
+      </Stack>
+
+      {deadBytes > 0 && (
+        <Stack direction="row" spacing={0.5} alignItems="center">
+          <LegendDot color="warning.main" />
+          <Typography
+            variant="caption"
+            sx={(theme) => ({
+              color:
+                theme.palette.mode === 'light'
+                  ? theme.palette.warning.dark
+                  : theme.palette.warning.main,
+              fontWeight: 600,
+              fontVariantNumeric: 'tabular-nums',
+            })}
+          >
+            {t('poolDetail.stat.dead', { value: formatBytes(deadBytes) })}
+          </Typography>
+        </Stack>
+      )}
+    </Stack>
+  );
+
+  if (inline) {
+    return (
       <Stack
         direction="row"
-        spacing={1.25}
-        sx={{ mt: 0.625, flexWrap: 'wrap', alignItems: 'center' }}
+        spacing={1.5}
+        alignItems="center"
+        flexWrap="wrap"
         useFlexGap
+        sx={{ width: { xs: '100%', sm: 'auto' }, minWidth: 0 }}
       >
-        <Stack direction="row" spacing={0.5} alignItems="center">
-          <LegendDot color="primary.main" />
-          <Typography
-            variant="caption"
-            color="text.secondary"
-            sx={{ fontVariantNumeric: 'tabular-nums' }}
-          >
-            {renderLiveLabel()}
-          </Typography>
-        </Stack>
-
-        <Stack direction="row" spacing={0.5} alignItems="center">
-          <LegendDot color="text.disabled" />
-          <Typography
-            variant="caption"
-            color="text.secondary"
-            sx={{ fontVariantNumeric: 'tabular-nums' }}
-          >
-            {t('poolDetail.stat.free', { value: formatBytes(freeBytes) })}
-          </Typography>
-        </Stack>
-
-        {deadBytes > 0 && (
-          <Stack direction="row" spacing={0.5} alignItems="center">
-            <LegendDot color="warning.main" />
-            <Typography
-              variant="caption"
-              sx={(theme) => ({
-                color:
-                  theme.palette.mode === 'light'
-                    ? theme.palette.warning.dark
-                    : theme.palette.warning.main,
-                fontWeight: 600,
-                fontVariantNumeric: 'tabular-nums',
-              })}
-            >
-              {t('poolDetail.stat.dead', { value: formatBytes(deadBytes) })}
-            </Typography>
-          </Stack>
-        )}
+        {track}
+        {legend}
       </Stack>
+    );
+  }
+
+  return (
+    <Box sx={{ minWidth: compact ? 160 : 200, width: '100%' }}>
+      {track}
+      {legend}
     </Box>
   );
 }

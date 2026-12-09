@@ -1,4 +1,4 @@
-import { useRef } from 'react';
+import { useRef, type ReactNode } from 'react';
 import Button from '@mui/material/Button';
 import Dialog from '@mui/material/Dialog';
 import DialogActions from '@mui/material/DialogActions';
@@ -9,8 +9,8 @@ import { useI18n } from '../i18n/context';
 
 interface ConfirmDialogProps {
   open: boolean;
-  title: string;
-  description: string;
+  title: ReactNode;
+  description: ReactNode;
   cancelLabel?: string;
   confirmLabel: string;
   confirmColor?: 'primary' | 'error' | 'warning';

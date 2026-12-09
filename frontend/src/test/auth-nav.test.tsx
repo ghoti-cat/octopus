@@ -382,7 +382,9 @@ describe('role-based navigation', () => {
     expect(await screen.findByText('HW Compression')).toBeInTheDocument();
     expect(screen.queryByText('Auto-Evict FIFO')).not.toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: 'Delete' }));
-    expect(await screen.findByText(/All active files must be deleted first/i)).toBeInTheDocument();
+    const deleteMsg = await screen.findByText(/All active files must be deleted first/i);
+    expect(deleteMsg).toBeInTheDocument();
+    expect(deleteMsg.querySelector('code')?.textContent).toBe('vm-backups');
     await user.click(screen.getByRole('button', { name: 'Cancel' }));
 
     // Navigate to API Keys and verify prefix trailing ellipsis and zero-permission guard.

@@ -25,6 +25,7 @@ import { MonoBadge } from '../components/MonoBadge';
 import { PageHeader } from '../components/PageHeader';
 import { useI18n } from '../i18n/context';
 import { errorMessage, formatDateTime } from '../utils/format';
+import { renderWithCode } from '../utils/renderWithCode';
 import { CreateApiKeyDialog } from './CreateApiKeyDialog';
 
 export function ApiKeysPage() {
@@ -221,8 +222,8 @@ export function ApiKeysPage() {
 
       <ConfirmDialog
         open={Boolean(revokeTarget)}
-        title={t('keys.revokeTitle', { name: revokeTarget?.name ?? '' })}
-        description={t('keys.revokeConfirm', { name: revokeTarget?.name ?? '' })}
+        title={renderWithCode(t('keys.revokeTitle'), { name: revokeTarget?.name ?? '' })}
+        description={renderWithCode(t('keys.revokeConfirm'), { name: revokeTarget?.name ?? '' })}
         confirmLabel={t('keys.revoke')}
         loading={revoking}
         onCancel={() => setRevokeTarget(null)}

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import { useParams } from 'react-router-dom';
 import Alert from '@mui/material/Alert';
 import Box from '@mui/material/Box';
@@ -29,7 +29,7 @@ import { PoolTapeSet } from './PoolTapeSet';
 import { ReorganizeDialog } from './ReorganizeDialog';
 
 interface NoticeState {
-  message: string;
+  message: ReactNode;
   showTaskLink: boolean;
 }
 
@@ -77,7 +77,7 @@ export function PoolDetailPage() {
   );
   useOnTaskFinished(handleTaskFinished);
 
-  const handleNotify = useCallback((message: string, showTaskLink = false) => {
+  const handleNotify = useCallback((message: ReactNode, showTaskLink = false) => {
     setNotice({ message, showTaskLink });
   }, []);
 
@@ -95,6 +95,7 @@ export function PoolDetailPage() {
       <PageHeader
         title={pool?.name ?? decodedName}
         subtitle={pool?.description || undefined}
+        subtitlePlacement="inline"
         backLink={{ to: '/pools', label: t('common.back') }}
         actions={
           <>
@@ -151,7 +152,7 @@ export function PoolDetailPage() {
         <>
           {pool && (
             <Card sx={{ mb: 3 }}>
-              <CardContent>
+              <CardContent sx={{ py: 1.75, '&:last-child': { pb: 1.75 } }}>
                 <Stack
                   direction={{ xs: 'column', md: 'row' }}
                   justifyContent="space-between"
@@ -186,18 +187,19 @@ export function PoolDetailPage() {
                   <Stack
                     direction={{ xs: 'column', sm: 'row' }}
                     spacing={1.5}
-                    alignItems={{ xs: 'stretch', sm: 'center' }}
+                    alignItems={{ xs: 'flex-start', sm: 'center' }}
+                    flexWrap="wrap"
+                    useFlexGap
                     sx={{ width: { xs: '100%', md: 'auto' } }}
                   >
-                    <Box sx={{ minWidth: 240, width: { xs: '100%', sm: 300 } }}>
-                      <CapacityBar
-                        liveBytes={pool.live_bytes}
-                        usedBytes={pool.used_bytes}
-                        logicalLiveBytes={pool.logical_live_bytes}
-                        deadBytes={pool.dead_bytes}
-                        totalBytes={pool.total_capacity_bytes}
-                      />
-                    </Box>
+                    <CapacityBar
+                      liveBytes={pool.live_bytes}
+                      usedBytes={pool.used_bytes}
+                      logicalLiveBytes={pool.logical_live_bytes}
+                      deadBytes={pool.dead_bytes}
+                      totalBytes={pool.total_capacity_bytes}
+                      inline
+                    />
                     {isFullAccess && pool.dead_bytes > 0 && (
                       <Button
                         size="small"

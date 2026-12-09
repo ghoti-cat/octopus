@@ -9,11 +9,18 @@ import ArrowBackIcon from '@mui/icons-material/ArrowBack';
 interface PageHeaderProps {
   title: string;
   subtitle?: string;
+  subtitlePlacement?: 'below' | 'inline';
   backLink?: { to: string; label: string };
   actions?: ReactNode;
 }
 
-export function PageHeader({ title, subtitle, backLink, actions }: PageHeaderProps) {
+export function PageHeader({
+  title,
+  subtitle,
+  subtitlePlacement = 'below',
+  backLink,
+  actions,
+}: PageHeaderProps) {
   return (
     <Stack
       direction={{ xs: 'column', sm: 'row' }}
@@ -23,7 +30,13 @@ export function PageHeader({ title, subtitle, backLink, actions }: PageHeaderPro
       sx={{ mb: 3 }}
     >
       <Box sx={{ minWidth: 0 }}>
-        <Stack direction="row" spacing={1} alignItems="center" flexWrap="wrap" useFlexGap>
+        <Stack
+          direction="row"
+          spacing={subtitlePlacement === 'inline' ? 1.5 : 1}
+          alignItems="center"
+          flexWrap="wrap"
+          useFlexGap
+        >
           {backLink && (
             <Button
               component={RouterLink}
@@ -39,8 +52,13 @@ export function PageHeader({ title, subtitle, backLink, actions }: PageHeaderPro
           <Typography variant="h5" sx={{ overflowWrap: 'anywhere' }}>
             {title}
           </Typography>
+          {subtitle && subtitlePlacement === 'inline' && (
+            <Typography variant="body2" color="text.secondary" sx={{ overflowWrap: 'anywhere' }}>
+              {subtitle}
+            </Typography>
+          )}
         </Stack>
-        {subtitle && (
+        {subtitle && subtitlePlacement === 'below' && (
           <Typography
             variant="body2"
             color="text.secondary"

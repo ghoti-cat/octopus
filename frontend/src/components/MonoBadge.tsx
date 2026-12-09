@@ -16,13 +16,20 @@ interface MonoBadgeProps {
   tone?: 'neutral' | 'primary' | 'warning' | 'error';
 }
 
-export function InlineCode({ value }: { value: string }) {
+export function InlineCode({ value, padded = false }: { value: string; padded?: boolean }) {
   return (
     <Box
       component="code"
       sx={{
         fontFamily: MONO_FONT_FAMILY,
-        fontSize: '0.8125rem',
+        fontSize: padded ? '0.88em' : '0.8125rem',
+        ...(padded && {
+          px: 0.5,
+          py: 0.125,
+          mx: 0.25,
+          borderRadius: 0.75,
+          bgcolor: 'action.hover',
+        }),
         overflowWrap: 'anywhere',
         wordBreak: 'break-word',
       }}

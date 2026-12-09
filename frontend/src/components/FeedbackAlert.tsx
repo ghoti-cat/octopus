@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react';
 import { Link as RouterLink } from 'react-router-dom';
 import Alert from '@mui/material/Alert';
 import Box from '@mui/material/Box';
@@ -11,7 +12,7 @@ import { useI18n } from '../i18n/context';
 
 interface FeedbackAlertProps {
   error?: string | null;
-  success?: string | null;
+  success?: ReactNode;
   successAction?: { label: string; to: string } | null;
   onClearError?: () => void;
   onClearSuccess?: () => void;

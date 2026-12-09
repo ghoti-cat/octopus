@@ -161,9 +161,9 @@ export const enMessages = {
   'pools.form.tapesLabel': 'Initial Tape Set (Optional)',
   'pools.form.tapesHelp':
     'Optionally assign online, labeled, unassigned cartridges to this pool immediately.',
-  'pools.deleteTitle': 'Delete Storage Pool "{{name}}"?',
+  'pools.deleteTitle': 'Delete Storage Pool {{name}}?',
   'pools.deleteConfirm':
-    'All active files must be deleted first. Any cartridges currently assigned to "{{name}}" will be automatically unassigned and reset to blank in the catalog.',
+    'All active files must be deleted first. Any cartridges currently assigned to {{name}} will be automatically unassigned and reset to blank in the catalog.',
 
   // Pool Detail
   'poolDetail.tab.files': 'File Browser',
@@ -271,14 +271,14 @@ export const enMessages = {
   'files.inspect': 'File Details',
   'files.restore': 'Restore',
   'files.restoreTooltip': 'Stage file from tape to local disk for download',
-  'files.restoreQueued': 'Restore task queued for "{{key}}".',
-  'files.softDeleteTitle': 'Delete File "{{key}}"?',
-  'files.softDeleteFolderTitle': 'Delete Folder "{{prefix}}"?',
+  'files.restoreQueued': 'Restore task queued for {{key}}.',
+  'files.softDeleteTitle': 'Delete File {{key}}?',
+  'files.softDeleteFolderTitle': 'Delete Folder {{prefix}}?',
   'files.softDeleteExplain':
     'Soft-delete removes the file from the catalog immediately without touching physical tape. Physical space is reclaimed automatically when the cartridge wraps via FIFO eviction or during Tape Reorganization.',
   'files.softDeleteFolderExplain':
-    'All active files under "{{prefix}}" will be soft-deleted from the catalog without physical tape I/O. Space is reclaimed via FIFO eviction or Tape Reorganization.',
-  'files.folderDeleted': 'Soft-deleted {{count}} file(s) under "{{prefix}}".',
+    'All active files under {{prefix}} will be soft-deleted from the catalog without physical tape I/O. Space is reclaimed via FIFO eviction or Tape Reorganization.',
+  'files.folderDeleted': 'Soft-deleted {{count}} file(s) under {{prefix}}.',
   'files.selectAllAria': 'Select all items',
   'files.selectItemAria': 'Select {{name}}',
   'files.batchDeleteButton': 'Delete Selected ({{count}})',
@@ -292,7 +292,7 @@ export const enMessages = {
   'upload.title': 'Upload File to {{pool}}',
   'upload.chooseFile': 'Choose File',
   'upload.dropHint': 'Drop a file here, or click Choose File',
-  'upload.queued': 'Uploaded "{{key}}" and queued archive task.',
+  'upload.queued': 'Uploaded {{key}} and queued archive task.',
   'upload.queuedMultiple': 'Uploaded {{count}} files and queued archive tasks.',
   'upload.error.network': 'Network error while uploading file.',
   'upload.error.invalidResponse': 'Invalid response from server.',
@@ -445,8 +445,8 @@ export const enMessages = {
   'keys.col.permissions': 'Permissions',
   'keys.col.lastUsed': 'Last Used',
   'keys.revoke': 'Revoke',
-  'keys.revokeTitle': 'Revoke API Key "{{name}}"?',
-  'keys.revokeConfirm': 'Revoke API key "{{name}}"? Requests using this key will immediately fail.',
+  'keys.revokeTitle': 'Revoke API Key {{name}}?',
+  'keys.revokeConfirm': 'Revoke API key {{name}}? Requests using this key will immediately fail.',
   'keys.currentSession': 'Current Session',
   'keys.empty': 'No API keys found.',
   'keys.newKeyAlertTitle': 'Copy your new API key now',

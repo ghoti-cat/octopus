@@ -28,6 +28,7 @@ import { EmptyState, FeedbackAlert, LoadingSpinner } from '../components/Feedbac
 import { PageHeader } from '../components/PageHeader';
 import { useI18n } from '../i18n/context';
 import { errorMessage } from '../utils/format';
+import { renderWithCode } from '../utils/renderWithCode';
 import { PoolFormDialog } from './PoolFormDialog';
 
 export function PoolsPage() {
@@ -233,8 +234,8 @@ export function PoolsPage() {
 
       <ConfirmDialog
         open={Boolean(deleteTarget)}
-        title={t('pools.deleteTitle', { name: deleteTarget?.name ?? '' })}
-        description={t('pools.deleteConfirm', { name: deleteTarget?.name ?? '' })}
+        title={renderWithCode(t('pools.deleteTitle'), { name: deleteTarget?.name ?? '' })}
+        description={renderWithCode(t('pools.deleteConfirm'), { name: deleteTarget?.name ?? '' })}
         confirmLabel={t('common.delete')}
         loading={deleting}
         onCancel={() => setDeleteTarget(null)}

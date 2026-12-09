@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type DragEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type DragEvent, type ReactNode } from 'react';
 import { alpha } from '@mui/material/styles';
 import Box from '@mui/material/Box';
 import Breadcrumbs from '@mui/material/Breadcrumbs';
@@ -46,6 +46,7 @@ import {
   splitBreadcrumbs,
 } from '../../utils/format';
 import { isAbortedError, localizedErrorMessage } from '../../utils/labels';
+import { renderWithCode } from '../../utils/renderWithCode';
 import { FragmentDrawer } from './FragmentDrawer';
 import { UploadFileDialog } from './UploadFileDialog';
 
@@ -61,7 +62,7 @@ interface DropUploadState {
 interface PoolFileBrowserProps {
   poolName: string;
   onChanged: () => void;
-  onNotify: (message: string, showTaskLink?: boolean) => void;
+  onNotify: (message: ReactNode, showTaskLink?: boolean) => void;
 }
 
 interface FileBrowserTableProps {
@@ -426,7 +427,7 @@ export function PoolFileBrowser({ poolName, onChanged, onNotify }: PoolFileBrows
     if (uploadedCount > 0) {
       const msg =
         uploadedCount === 1
-          ? t('upload.queued', { key: lastKey })
+          ? renderWithCode(t('upload.queued'), { key: lastKey })
           : t('upload.queuedMultiple', { count: uploadedCount });
       onNotify(msg, true);
       await loadFiles();
@@ -479,7 +480,7 @@ export function PoolFileBrowser({ poolName, onChanged, onNotify }: PoolFileBrows
     try {
       const { task } = await api.restoreFile(poolName, file.id);
       trackTask(task, file.object_key);
-      onNotify(t('files.restoreQueued', { key: file.object_key }), true);
+      onNotify(renderWithCode(t('files.restoreQueued'), { key: file.object_key }), true);
     } catch (err: unknown) {
       setError(errorMessage(err));
     }
@@ -494,8 +495,7 @@ export function PoolFileBrowser({ poolName, onChanged, onNotify }: PoolFileBrows
       } else {
         const res = await api.deleteFolderPrefix(poolName, deleteTarget.folder.prefix);
         onNotify(
-          t('files.folderDeleted', {
-            count: res.deleted_count,
+          renderWithCode(t('files.folderDeleted', { count: res.deleted_count }), {
             prefix: deleteTarget.folder.prefix,
           }),
         );
@@ -777,7 +777,7 @@ export function PoolFileBrowser({ poolName, onChanged, onNotify }: PoolFileBrows
           >
             <CloudUploadOutlinedIcon color="primary" sx={{ fontSize: 36 }} />
             <Typography variant="subtitle1" color="primary" fontWeight={700}>
-              {t('files.dropToUpload', { folder: currentFolderLabel })}
+              {renderWithCode(t('files.dropToUpload'), { folder: currentFolderLabel })}
             </Typography>
           </Box>
         )}
@@ -792,7 +792,7 @@ export function PoolFileBrowser({ poolName, onChanged, onNotify }: PoolFileBrows
         onClose={() => setUploadOpen(false)}
         onUploaded={(uploadedKey, task) => {
           trackTask(task, uploadedKey);
-          onNotify(t('upload.queued', { key: uploadedKey }), true);
+          onNotify(renderWithCode(t('upload.queued'), { key: uploadedKey }), true);
           void loadFiles();
           onChanged();
         }}
@@ -808,13 +808,17 @@ export function PoolFileBrowser({ poolName, onChanged, onNotify }: PoolFileBrows
         open={Boolean(deleteTarget)}
         title={
           deleteTarget?.kind === 'file'
-            ? t('files.softDeleteTitle', { key: deleteTarget.file.object_key })
-            : t('files.softDeleteFolderTitle', { prefix: deleteTarget?.folder.prefix ?? '' })
+            ? renderWithCode(t('files.softDeleteTitle'), { key: deleteTarget.file.object_key })
+            : renderWithCode(t('files.softDeleteFolderTitle'), {
+                prefix: deleteTarget?.folder.prefix ?? '',
+              })
         }
         description={
           deleteTarget?.kind === 'file'
             ? t('files.softDeleteExplain')
-            : t('files.softDeleteFolderExplain', { prefix: deleteTarget?.folder.prefix ?? '' })
+            : renderWithCode(t('files.softDeleteFolderExplain'), {
+                prefix: deleteTarget?.folder.prefix ?? '',
+              })
         }
         confirmLabel={t('common.delete')}
         loading={deleting}
