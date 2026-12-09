@@ -189,7 +189,7 @@ export const zhMessages: Record<TranslationKey, string> = {
   'poolTapes.col.volumeTag': '卷标',
   'poolTapes.col.media': '介质',
   'poolTapes.col.location': '位置',
-  'poolTapes.col.usage': '占用 / 可回收 / 容量',
+  'poolTapes.col.usage': '容量',
   'poolTapes.col.files': '下一文件号',
   'poolTapes.addTitle': '向{{pool}}添加磁带',
   'poolTapes.addNote':

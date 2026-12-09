@@ -155,26 +155,6 @@ export function CapacityBar({
         </Stack>
 
         <Stack direction="row" spacing={0.5} alignItems="center">
-          <LegendDot color="warning.main" />
-          <Typography
-            variant="caption"
-            sx={(theme) => {
-              const warningColor =
-                theme.palette.mode === 'light'
-                  ? theme.palette.warning.dark
-                  : theme.palette.warning.main;
-              return {
-                color: deadBytes > 0 ? warningColor : theme.palette.text.secondary,
-                fontWeight: deadBytes > 0 ? 600 : 400,
-                fontVariantNumeric: 'tabular-nums',
-              };
-            }}
-          >
-            {t('poolDetail.stat.dead', { value: formatBytes(deadBytes) })}
-          </Typography>
-        </Stack>
-
-        <Stack direction="row" spacing={0.5} alignItems="center">
           <LegendDot color="text.disabled" />
           <Typography
             variant="caption"
@@ -184,6 +164,25 @@ export function CapacityBar({
             {t('poolDetail.stat.free', { value: formatBytes(freeBytes) })}
           </Typography>
         </Stack>
+
+        {deadBytes > 0 && (
+          <Stack direction="row" spacing={0.5} alignItems="center">
+            <LegendDot color="warning.main" />
+            <Typography
+              variant="caption"
+              sx={(theme) => ({
+                color:
+                  theme.palette.mode === 'light'
+                    ? theme.palette.warning.dark
+                    : theme.palette.warning.main,
+                fontWeight: 600,
+                fontVariantNumeric: 'tabular-nums',
+              })}
+            >
+              {t('poolDetail.stat.dead', { value: formatBytes(deadBytes) })}
+            </Typography>
+          </Stack>
+        )}
       </Stack>
     </Box>
   );

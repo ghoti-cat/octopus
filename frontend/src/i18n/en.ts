@@ -189,7 +189,7 @@ export const enMessages = {
   'poolTapes.col.volumeTag': 'Volume Tag',
   'poolTapes.col.media': 'Media',
   'poolTapes.col.location': 'Location',
-  'poolTapes.col.usage': 'Live / Reclaimable / Capacity',
+  'poolTapes.col.usage': 'Capacity',
   'poolTapes.col.files': 'Next File #',
   'poolTapes.addTitle': 'Add Cartridges to {{pool}}',
   'poolTapes.addNote':

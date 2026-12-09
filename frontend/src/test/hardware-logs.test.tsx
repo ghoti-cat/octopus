@@ -190,8 +190,13 @@ describe('hardware slot actions, task tracker dock, and operation logs', () => {
     );
     expect(kinds).toEqual(['live', 'reclaimable', 'live']);
     expect(screen.getByText(/Original/i)).toBeInTheDocument();
-    expect(screen.getByText(/Reclaimable/i)).toBeInTheDocument();
-    expect(screen.getByText(/Free/i)).toBeInTheDocument();
+    const freeEl = screen.getByText(/Free/i);
+    const reclaimableEl = screen.getByText(/Reclaimable/i);
+    expect(freeEl).toBeInTheDocument();
+    expect(reclaimableEl).toBeInTheDocument();
+    expect(
+      Boolean(freeEl.compareDocumentPosition(reclaimableEl) & Node.DOCUMENT_POSITION_FOLLOWING),
+    ).toBe(true);
 
     await user.click(screen.getByRole('button', { name: 'Load' }));
 
@@ -357,6 +362,8 @@ describe('hardware slot actions, task tracker dock, and operation logs', () => {
     renderApp('/hardware');
 
     expect(await screen.findByText('ONLINE01L6')).toBeInTheDocument();
+    // All tapes in this fixture have dead_bytes === 0, so Reclaimable must be hidden.
+    expect(screen.queryByText(/Reclaimable/i)).not.toBeInTheDocument();
     const actionButtons = screen.getAllByRole('button', { name: 'More tape actions' });
     expect(actionButtons).toHaveLength(3);
 
