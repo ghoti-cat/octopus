@@ -16,6 +16,22 @@ interface MonoBadgeProps {
   tone?: 'neutral' | 'primary' | 'warning' | 'error';
 }
 
+export function InlineCode({ value }: { value: string }) {
+  return (
+    <Box
+      component="code"
+      sx={{
+        fontFamily: MONO_FONT_FAMILY,
+        fontSize: '0.8125rem',
+        overflowWrap: 'anywhere',
+        wordBreak: 'break-word',
+      }}
+    >
+      {value}
+    </Box>
+  );
+}
+
 export function MonoBadge({
   value,
   display,

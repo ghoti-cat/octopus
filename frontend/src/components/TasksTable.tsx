@@ -15,7 +15,7 @@ import type { Task } from '../api/types';
 import { useI18n } from '../i18n/context';
 import { formatBytes, formatDateTime, formatPercent, formatSpeed } from '../utils/format';
 import { EmptyState } from './FeedbackAlert';
-import { MonoBadge } from './MonoBadge';
+import { InlineCode, MonoBadge } from './MonoBadge';
 import { TaskStageChip, TaskStatusChip, TaskTypeChip } from './StatusChip';
 
 interface TasksTableProps {
@@ -52,7 +52,7 @@ export function TasksTable({
             <TableCell>{t('tasks.col.speed')}</TableCell>
             {!compact && <TableCell>{t('tasks.col.device')}</TableCell>}
             {!compact && <TableCell>{t('common.createdAt')}</TableCell>}
-            <TableCell align="right">{t('common.actions')}</TableCell>
+            <TableCell>{t('common.actions')}</TableCell>
           </TableRow>
         </TableHead>
         <TableBody>
@@ -72,12 +72,9 @@ export function TasksTable({
                     {!task.object_key && task.target_volume_tag ? (
                       <MonoBadge prefix="SN:" value={task.target_volume_tag} />
                     ) : (
-                      <Typography
-                        variant="body2"
-                        sx={{ overflowWrap: 'anywhere', wordBreak: 'break-word' }}
-                      >
-                        {task.object_key || task.pool_name || task.drive_id || task.id}
-                      </Typography>
+                      <InlineCode
+                        value={task.object_key || task.pool_name || task.drive_id || task.id}
+                      />
                     )}
                     {!compact && task.pool_name && task.object_key && (
                       <Typography variant="caption" color="text.secondary">
@@ -141,8 +138,8 @@ export function TasksTable({
                     {formatDateTime(task.created_at, locale)}
                   </TableCell>
                 )}
-                <TableCell align="right" sx={{ whiteSpace: 'nowrap' }}>
-                  <Stack direction="row" spacing={0.75} justifyContent="flex-end">
+                <TableCell sx={{ whiteSpace: 'nowrap' }}>
+                  <Stack direction="row" spacing={0.75} justifyContent="flex-start">
                     {task.download_ready && (
                       <Button
                         size="small"

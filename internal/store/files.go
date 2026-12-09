@@ -209,9 +209,33 @@ func applyFragments(f *FileRecord, frags []fragmentRow) {
 	}
 }
 
+func hasActiveFile(ctx context.Context, q querier, poolID, key string) (bool, error) {
+	var n int
+	if err := q.QueryRowContext(ctx, `SELECT COUNT(*) FROM files WHERE pool_id = ? AND object_key = ? AND status IN `+activeStatuses, poolID, key).Scan(&n); err != nil {
+		return false, fmt.Errorf("check active file: %w", err)
+	}
+	return n > 0, nil
+}
+
+// HasActiveFile reports whether an active (staging, archiving, or stored) file
+// with objectKey already exists in poolID (id or name).
+func (s *Store) HasActiveFile(ctx context.Context, poolID, objectKey string) (bool, error) {
+	key, err := NormalizeObjectKey(objectKey)
+	if err != nil {
+		return false, err
+	}
+	pool, err := getPool(ctx, s.db, poolID)
+	if err != nil {
+		return false, err
+	}
+	return hasActiveFile(ctx, s.db, pool.ID, key)
+}
+
 // CreateFile inserts a file record in "staging" status. PoolID (id or
 // name), ObjectKey, SizeBytes, SHA256, ContentType, and Compression are taken
-// from in; ID and CreatedAt are generated unless set.
+// from in; ID and CreatedAt are generated unless set. Creating a duplicate
+// active (staging, archiving, or stored) key in the same pool fails with
+// ErrConflict.
 func (s *Store) CreateFile(ctx context.Context, in FileRecord) (FileRecord, error) {
 	key, err := NormalizeObjectKey(in.ObjectKey)
 	if err != nil {
@@ -222,6 +246,11 @@ func (s *Store) CreateFile(ctx context.Context, in FileRecord) (FileRecord, erro
 		pool, err := getPool(ctx, tx, in.PoolID)
 		if err != nil {
 			return err
+		}
+		if exists, err := hasActiveFile(ctx, tx, pool.ID, key); err != nil {
+			return err
+		} else if exists {
+			return fmt.Errorf("%w: file %q already exists in pool %q; delete it before uploading again", ErrConflict, key, pool.Name)
 		}
 		id := in.ID
 		if id == "" {
@@ -274,20 +303,15 @@ func (s *Store) SetFileStatus(ctx context.Context, id, status string) error {
 	})
 }
 
-// MarkFileStored marks a file stored. Older stored files with the same pool
-// and object key are superseded (soft-deleted).
+// MarkFileStored marks a file stored and recomputes live bytes on its tapes.
 func (s *Store) MarkFileStored(ctx context.Context, id string) error {
 	return s.withTx(ctx, func(ctx context.Context, tx *sql.Tx) error {
-		f, err := getFile(ctx, tx, id)
-		if err != nil {
+		if _, err := getFile(ctx, tx, id); err != nil {
 			return err
 		}
 		now := s.now().UnixNano()
 		if _, err := tx.ExecContext(ctx, `UPDATE files SET status = 'stored', stored_at = ?, deleted_at = NULL WHERE id = ?`, now, id); err != nil {
 			return fmt.Errorf("mark file stored: %w", err)
-		}
-		if _, err := markDead(ctx, tx, FileStatusDeleted, now, `pool_id = ? AND object_key = ? AND id != ? AND created_at <= ?`, f.PoolID, f.ObjectKey, id, toNanos(f.CreatedAt)); err != nil {
-			return err
 		}
 		tags, err := fileTapes(ctx, tx, `?`, id)
 		if err != nil {
@@ -529,6 +553,95 @@ func (s *Store) SoftDeletePrefix(ctx context.Context, poolID, prefix string) (in
 		}
 		n, err = markDead(ctx, tx, FileStatusDeleted, s.now().UnixNano(), `pool_id = ? AND substr(object_key, 1, ?) = ?`,
 			pool.ID, utf8.RuneCountInString(norm), norm)
+		return err
+	})
+	return n, err
+}
+
+func normalizeBatchPrefixes(prefixes []string) ([]string, error) {
+	out := make([]string, 0, len(prefixes))
+	for _, raw := range prefixes {
+		norm, err := normalizePrefix(raw)
+		if err != nil {
+			return nil, err
+		}
+		if norm == "" {
+			return nil, fmt.Errorf("%w: prefix is required", ErrInvalid)
+		}
+		if !slices.Contains(out, norm) {
+			out = append(out, norm)
+		}
+	}
+	return out, nil
+}
+
+func validateBatchFileIDs(ctx context.Context, q querier, pool Pool, fileIDs []string) ([]string, error) {
+	explicitIDs := make([]string, 0, len(fileIDs))
+	seen := make(map[string]bool, len(fileIDs))
+	for _, raw := range fileIDs {
+		fid := strings.TrimSpace(raw)
+		if fid == "" {
+			return nil, fmt.Errorf("%w: file_id is empty", ErrInvalid)
+		}
+		if seen[fid] {
+			continue
+		}
+		seen[fid] = true
+		f, err := getFile(ctx, q, fid)
+		if err != nil {
+			return nil, err
+		}
+		if f.PoolID != pool.ID {
+			return nil, fmt.Errorf("file %s in pool %q: %w", fid, pool.Name, ErrNotFound)
+		}
+		switch f.Status {
+		case FileStatusStaging, FileStatusArchiving:
+			return nil, fmt.Errorf("%w: file %s is still %s", ErrConflict, fid, f.Status)
+		case FileStatusDeleted, FileStatusEvicted:
+			continue
+		}
+		explicitIDs = append(explicitIDs, f.ID)
+	}
+	return explicitIDs, nil
+}
+
+// SoftDeleteBatch atomically soft-deletes explicit fileIDs and all files under
+// prefixes within poolID, counting each file at most once and recomputing live
+// bytes on affected tapes. Explicit fileIDs that are missing, belong to another
+// pool, or are in staging/archiving status fail the transaction.
+func (s *Store) SoftDeleteBatch(ctx context.Context, poolID string, fileIDs, prefixes []string) (int, error) {
+	if len(fileIDs) == 0 && len(prefixes) == 0 {
+		return 0, fmt.Errorf("%w: at least one file_id or prefix is required", ErrInvalid)
+	}
+	normPrefixes, err := normalizeBatchPrefixes(prefixes)
+	if err != nil {
+		return 0, err
+	}
+	var n int
+	err = s.withTx(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		pool, err := getPool(ctx, tx, poolID)
+		if err != nil {
+			return err
+		}
+		explicitIDs, err := validateBatchFileIDs(ctx, tx, pool, fileIDs)
+		if err != nil {
+			return err
+		}
+		var parts []string
+		var args []any
+		if len(explicitIDs) > 0 {
+			parts = append(parts, `id IN (`+placeholders(len(explicitIDs))+`)`)
+			args = append(args, stringArgs(explicitIDs)...)
+		}
+		for _, norm := range normPrefixes {
+			parts = append(parts, `substr(object_key, 1, ?) = ?`)
+			args = append(args, utf8.RuneCountInString(norm), norm)
+		}
+		if len(parts) == 0 {
+			return nil
+		}
+		cond := `pool_id = ? AND (` + strings.Join(parts, ` OR `) + `)`
+		n, err = markDead(ctx, tx, FileStatusDeleted, s.now().UnixNano(), cond, append([]any{pool.ID}, args...)...)
 		return err
 	})
 	return n, err

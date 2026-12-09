@@ -1037,3 +1037,34 @@ func TestHardwareUsesCachedSnapshotAndTapeGuardsAndClamping(t *testing.T) {
 		t.Fatalf("orderPoolSeq = %v, want %v", order, want)
 	}
 }
+
+type failIfReadReader struct{ readCalled bool }
+
+func (r *failIfReadReader) Read([]byte) (int, error) {
+	r.readCalled = true
+	return 0, errors.New("should not read upload body on duplicate key")
+}
+
+func TestSubmitArchiveFastFailsDuplicateKeyBeforeStaging(t *testing.T) {
+	r := newRig(t, rigConfig{tapes: []string{"OCT001L6"}, drives: 1})
+	p := r.pool("vm", false, "OCT001L6")
+	first := r.archive(p, "dup/file.bin", testData(testBlock, 1))
+
+	probe := &failIfReadReader{}
+	if _, _, err := r.eng.SubmitArchive(r.ctx, p.ID, "/dup//file.bin", "", probe); !errors.Is(err, store.ErrConflict) {
+		t.Fatalf("duplicate SubmitArchive err = %v, want ErrConflict", err)
+	}
+	if probe.readCalled {
+		t.Fatal("SubmitArchive read upload body before rejecting duplicate active key")
+	}
+	if entries, _ := os.ReadDir(filepath.Join(r.root, "staging", uploadsDir)); len(entries) != 0 {
+		t.Fatalf("unexpected staged files after duplicate rejection: %d", len(entries))
+	}
+
+	// After explicit soft-delete, re-uploading the same key succeeds.
+	r.softDelete(first)
+	second := r.archive(p, "dup/file.bin", testData(testBlock, 2))
+	if second.ID == first.ID || second.Status != store.FileStatusStored {
+		t.Fatalf("re-uploaded file = %+v", second)
+	}
+}

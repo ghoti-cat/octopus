@@ -55,6 +55,17 @@ func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request, key store.
 	}
 	objectKey := r.URL.Query().Get("key")
 	contentType := r.URL.Query().Get("content_type")
+	if strings.TrimSpace(objectKey) != "" {
+		normKey, err := store.NormalizeObjectKey(objectKey)
+		if err != nil {
+			return err
+		}
+		if exists, err := s.store.HasActiveFile(r.Context(), p.ID, normKey); err != nil {
+			return err
+		} else if exists {
+			return fmt.Errorf("%w: file %q already exists in pool %q; delete it before uploading again", store.ErrConflict, normKey, p.Name)
+		}
+	}
 	mediaType, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	var (
 		task store.Task
@@ -222,6 +233,30 @@ func (s *Server) handleDeleteFolder(w http.ResponseWriter, r *http.Request, key 
 		return err
 	}
 	s.audit(r, key, "folder.delete", "folder", p.Name+"/"+req.Prefix, "succeeded", fmt.Sprintf("deleted=%d", n))
+	writeJSON(w, http.StatusOK, map[string]int{"deleted_count": n})
+	return nil
+}
+
+func (s *Server) handleBatchDeleteFiles(w http.ResponseWriter, r *http.Request, key store.APIKey) error {
+	p, err := s.pool(r.Context(), r, key, true)
+	if err != nil {
+		return err
+	}
+	var req struct {
+		FileIDs  []string `json:"file_ids"`
+		Prefixes []string `json:"prefixes"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		return err
+	}
+	if len(req.FileIDs) == 0 && len(req.Prefixes) == 0 {
+		return badRequest("file_ids or prefixes is required")
+	}
+	n, err := s.store.SoftDeleteBatch(r.Context(), p.ID, req.FileIDs, req.Prefixes)
+	if err != nil {
+		return err
+	}
+	s.audit(r, key, "file.batch_delete", "pool", p.Name, "succeeded", fmt.Sprintf("deleted=%d", n))
 	writeJSON(w, http.StatusOK, map[string]int{"deleted_count": n})
 	return nil
 }

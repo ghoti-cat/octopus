@@ -205,6 +205,10 @@ func Open(ctx context.Context, path string) (*Store, error) {
 		_ = db.Close()
 		return nil, err
 	}
+	if err := ensureUniqueActiveFileKeyIndex(ctx, db); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
 	return &Store{
 		db:       db,
 		now:      func() time.Time { return time.Now().UTC() },
@@ -222,6 +226,20 @@ func ensureUniqueAPIKeyNameIndex(ctx context.Context, db *sql.DB) error {
 	}
 	if _, err := db.ExecContext(ctx, `CREATE UNIQUE INDEX IF NOT EXISTS api_keys_name_unique ON api_keys(LOWER(name))`); err != nil {
 		return fmt.Errorf("create api_keys_name_unique index: %w", err)
+	}
+	return nil
+}
+
+func ensureUniqueActiveFileKeyIndex(ctx context.Context, db *sql.DB) error {
+	var dups int
+	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM (SELECT 1 FROM files WHERE status IN `+activeStatuses+` GROUP BY pool_id, object_key HAVING COUNT(*) > 1)`).Scan(&dups); err != nil {
+		return fmt.Errorf("check duplicate active file keys: %w", err)
+	}
+	if dups > 0 {
+		return nil
+	}
+	if _, err := db.ExecContext(ctx, `CREATE UNIQUE INDEX IF NOT EXISTS files_pool_active_key ON files(pool_id, object_key) WHERE status IN `+activeStatuses); err != nil {
+		return fmt.Errorf("create files_pool_active_key index: %w", err)
 	}
 	return nil
 }

@@ -266,6 +266,11 @@ export const api = {
       method: 'POST',
       body: { prefix },
     }),
+  batchDeleteFiles: (poolName: string, payload: { file_ids: string[]; prefixes: string[] }) =>
+    apiRequest<{ deleted_count: number }>(`/pools/${encodePath(poolName)}/files/batch-delete`, {
+      method: 'POST',
+      body: payload,
+    }),
   restoreFile: (poolName: string, fileId: string) =>
     apiRequest<{ task: Task }>(
       `/pools/${encodePath(poolName)}/files/${encodePath(fileId)}/restore`,

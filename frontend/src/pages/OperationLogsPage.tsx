@@ -20,10 +20,9 @@ import Typography from '@mui/material/Typography';
 import RefreshIcon from '@mui/icons-material/Refresh';
 import { api } from '../api/client';
 import { EmptyState, FeedbackAlert, LoadingSpinner } from '../components/FeedbackAlert';
-import { MonoBadge } from '../components/MonoBadge';
+import { InlineCode, MonoBadge } from '../components/MonoBadge';
 import { PageHeader } from '../components/PageHeader';
 import { useI18n } from '../i18n/context';
-import { MONO_FONT_FAMILY } from '../theme/palette';
 import { formatDateTime } from '../utils/format';
 import { formatLogAction } from '../utils/labels';
 import { usePollingQuery } from '../utils/usePollingQuery';
@@ -73,19 +72,7 @@ export function OperationLogsPage() {
     if (!targetId) return '—';
     if (targetType === 'tape') return <MonoBadge prefix="SN:" value={targetId} />;
     if (targetType === 'drive') return <MonoBadge value={targetId} tone="primary" />;
-    return (
-      <Box
-        component="code"
-        sx={{
-          fontFamily: MONO_FONT_FAMILY,
-          fontSize: '0.8125rem',
-          overflowWrap: 'anywhere',
-          wordBreak: 'break-word',
-        }}
-      >
-        {targetId}
-      </Box>
-    );
+    return <InlineCode value={targetId} />;
   };
 
   const renderTableCard = () => {

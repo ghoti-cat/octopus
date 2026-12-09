@@ -714,3 +714,101 @@ func TestOverviewScopingWriteOnlyKeysAndTrailingMultipartKey(t *testing.T) {
 		t.Fatalf("500 response leaked details: %d %s", rec.Code, rec.Body.String())
 	}
 }
+
+func TestDuplicateUploadConflictAndBatchDeleteAPI(t *testing.T) {
+	e := newEnv(t, "OCT001L6", "OCT002L6")
+	p := e.createPool("alpha", "OCT001L6")
+	e.createPool("beta", "OCT002L6")
+
+	var created struct {
+		Key    store.APIKey `json:"key"`
+		RawKey string       `json:"raw_key"`
+	}
+	e.expect(http.StatusCreated, adminKey, "POST", "/api/v1/keys", map[string]any{
+		"name": "ro", "role": store.RolePoolScoped,
+		"permissions": []map[string]any{{"pool_id": p.ID, "can_read": true, "can_write": false}},
+	}).decode(t, &created)
+	roKey := created.RawKey
+	e.expect(http.StatusCreated, adminKey, "POST", "/api/v1/keys", map[string]any{
+		"name": "rw", "role": store.RolePoolScoped,
+		"permissions": []map[string]any{{"pool_id": p.ID, "can_read": true, "can_write": true}},
+	}).decode(t, &created)
+	rwKey := created.RawKey
+
+	f1 := e.upload(rwKey, "alpha", "dir/a.bin", payload(200, 1))
+	f2 := e.upload(rwKey, "alpha", "dir/sub/b.bin", payload(200, 2))
+	f3 := e.upload(rwKey, "alpha", "top.bin", payload(200, 3))
+	fKeep := e.upload(rwKey, "alpha", "keep.bin", payload(200, 4))
+
+	// Duplicate raw upload and multipart uploads (both ?key= and form key) fail with 409 Conflict.
+	e.expect(http.StatusConflict, rwKey, "POST", "/api/v1/pools/alpha/files?key=top.bin", payload(50, 9))
+	var mp bytes.Buffer
+	w := multipart.NewWriter(&mp)
+	fw, _ := w.CreateFormFile("file", "top.bin")
+	_, _ = fw.Write(payload(50, 9))
+	_ = w.WriteField("key", "top.bin")
+	_ = w.Close()
+	if r := e.call(rwKey, "POST", "/api/v1/pools/alpha/files", mp.Bytes(), "Content-Type", w.FormDataContentType()); r.status != http.StatusConflict {
+		t.Fatalf("duplicate multipart upload = %d %s, want 409", r.status, r.body)
+	}
+	if r := e.call(rwKey, "POST", "/api/v1/pools/alpha/files?key=top.bin", mp.Bytes(), "Content-Type", w.FormDataContentType()); r.status != http.StatusConflict {
+		t.Fatalf("duplicate query-key multipart upload = %d %s, want 409", r.status, r.body)
+	}
+
+	// Authorization checks on batch-delete.
+	e.expect(http.StatusForbidden, roKey, "POST", "/api/v1/pools/alpha/files/batch-delete", map[string]any{"file_ids": []string{f3.ID}})
+	e.expect(http.StatusNotFound, rwKey, "POST", "/api/v1/pools/beta/files/batch-delete", map[string]any{"prefixes": []string{"dir/"}})
+	e.expect(http.StatusBadRequest, rwKey, "POST", "/api/v1/pools/alpha/files/batch-delete", map[string]any{})
+
+	// Staging file inside explicit file_ids rejects the entire batch with 409.
+	staging, err := e.st.CreateFile(e.ctx, store.FileRecord{PoolID: p.ID, ObjectKey: "inflight.bin", SizeBytes: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.expect(http.StatusConflict, rwKey, "POST", "/api/v1/pools/alpha/files/batch-delete", map[string]any{
+		"file_ids": []string{f3.ID, staging.ID},
+		"prefixes": []string{"dir/"},
+	})
+	if err := e.st.SetFileStatus(e.ctx, staging.ID, store.FileStatusFailed); err != nil {
+		t.Fatal(err)
+	}
+
+	// Batch delete mixed explicit files + folder with overlap (f1 in both file_ids and dir/) counts 3.
+	var delResp struct {
+		DeletedCount int `json:"deleted_count"`
+	}
+	e.expect(http.StatusOK, rwKey, "POST", "/api/v1/pools/alpha/files/batch-delete", map[string]any{
+		"file_ids": []string{f1.ID, f3.ID},
+		"prefixes": []string{"dir/"},
+	}).decode(t, &delResp)
+	if delResp.DeletedCount != 3 {
+		t.Fatalf("deleted_count = %d, want 3", delResp.DeletedCount)
+	}
+	for _, id := range []string{f1.ID, f2.ID, f3.ID} {
+		var rec store.FileRecord
+		e.expect(http.StatusOK, rwKey, "GET", "/api/v1/pools/alpha/files/"+id, nil).decode(t, &rec)
+		if rec.Status != store.FileStatusDeleted {
+			t.Fatalf("file %s status = %s, want deleted", id, rec.Status)
+		}
+	}
+	var kept store.FileRecord
+	e.expect(http.StatusOK, rwKey, "GET", "/api/v1/pools/alpha/files/"+fKeep.ID, nil).decode(t, &kept)
+	if kept.Status != store.FileStatusStored {
+		t.Fatalf("kept file status = %s, want stored", kept.Status)
+	}
+
+	// After batch delete removed top.bin, re-uploading top.bin succeeds.
+	reup := e.upload(rwKey, "alpha", "top.bin", payload(64, 5))
+	if reup.ID == f3.ID {
+		t.Fatalf("re-uploaded file reused old id %s", f3.ID)
+	}
+
+	// Verify audit log entry for file.batch_delete.
+	var logResp struct {
+		Logs []store.OperationLog `json:"logs"`
+	}
+	e.expect(http.StatusOK, adminKey, "GET", "/api/v1/logs?action=file.batch_delete", nil).decode(t, &logResp)
+	if len(logResp.Logs) != 1 || logResp.Logs[0].Status != "succeeded" || logResp.Logs[0].Detail != "deleted=3" || logResp.Logs[0].TargetID != "alpha" {
+		t.Fatalf("batch_delete audit log = %+v", logResp.Logs)
+	}
+}

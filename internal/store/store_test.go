@@ -394,26 +394,90 @@ func TestSoftDeleteKeepsTapeCounters(t *testing.T) {
 	wantErr(t, s.SoftDeleteFile(ctx, p.ID, staging.ID), ErrConflict)
 }
 
-func TestMarkFileStoredSupersedesSameKey(t *testing.T) {
+func TestDuplicateActiveObjectKeyRejectedUntilDeleted(t *testing.T) {
 	s := newStore(t)
 	ctx := context.Background()
 	syncSlots(t, s, "AAA001L6")
 	p := setupPool(t, s, "vm", "AAA001L6")
 	first := archive(t, s, p.ID, "same.bin", t0, frag{"AAA001L6", 10})
-	second := archive(t, s, p.ID, "same.bin", t0.Add(time.Hour), frag{"AAA001L6", 20})
-	if f := must(s.GetFile(ctx, first.ID)); f.Status != FileStatusDeleted {
-		t.Fatalf("first status = %s", f.Status)
+	if ok := must(s.HasActiveFile(ctx, p.ID, "/same.bin")); !ok {
+		t.Fatal("expected HasActiveFile to be true for stored file")
 	}
+	// Duplicate active key must fail with ErrConflict (not supersede).
+	_, err := s.CreateFile(ctx, FileRecord{PoolID: p.ID, ObjectKey: "same.bin", SizeBytes: 20})
+	wantErr(t, err, ErrConflict)
+	if f := must(s.GetFile(ctx, first.ID)); f.Status != FileStatusStored {
+		t.Fatalf("first status = %s, want stored", f.Status)
+	}
+	// Explicit soft-delete allows re-uploading the same key cleanly.
+	check(t, s.SoftDeleteFile(ctx, p.ID, first.ID))
+	if ok := must(s.HasActiveFile(ctx, p.ID, "same.bin")); ok {
+		t.Fatal("expected HasActiveFile to be false after soft delete")
+	}
+	second := archive(t, s, p.ID, "same.bin", t0.Add(time.Hour), frag{"AAA001L6", 20})
 	if second.Status != FileStatusStored || must(s.GetTape(ctx, "AAA001L6")).LiveBytes != 20 {
 		t.Fatalf("second = %+v", second)
 	}
-	// Out-of-order completion of an older upload must not supersede a newer stored version.
-	older := archive(t, s, p.ID, "same.bin", t0.Add(30*time.Minute), frag{"AAA001L6", 15})
-	if f := must(s.GetFile(ctx, second.ID)); f.Status != FileStatusStored {
-		t.Fatalf("newer file was superseded by older upload: status=%s", f.Status)
+	// Failed files also do not block re-upload, while staging files DO block.
+	failed := must(s.CreateFile(ctx, FileRecord{PoolID: p.ID, ObjectKey: "retry.bin", SizeBytes: 15}))
+	_, err = s.CreateFile(ctx, FileRecord{PoolID: p.ID, ObjectKey: "retry.bin", SizeBytes: 15})
+	wantErr(t, err, ErrConflict)
+	check(t, s.SetFileStatus(ctx, failed.ID, FileStatusFailed))
+	retried := must(s.CreateFile(ctx, FileRecord{PoolID: p.ID, ObjectKey: "retry.bin", SizeBytes: 15}))
+	if retried.Status != FileStatusStaging {
+		t.Fatalf("retried = %+v", retried)
 	}
-	if older.Status != FileStatusStored {
-		t.Fatalf("older = %+v", older)
+}
+
+func TestSoftDeleteBatch(t *testing.T) {
+	s := newStore(t)
+	ctx := context.Background()
+	syncSlots(t, s, "AAA001L6")
+	p := setupPool(t, s, "vm", "AAA001L6")
+	other := setupPool(t, s, "other")
+
+	a := archive(t, s, p.ID, "dir/a.bin", t0, frag{"AAA001L6", 100})
+	b := archive(t, s, p.ID, "dir/sub/b.bin", t0, frag{"AAA001L6", 50})
+	c := archive(t, s, p.ID, "top.bin", t0, frag{"AAA001L6", 25})
+	keep := archive(t, s, p.ID, "keep.bin", t0, frag{"AAA001L6", 10})
+	staging := must(s.CreateFile(ctx, FileRecord{PoolID: p.ID, ObjectKey: "inflight.bin", SizeBytes: 5}))
+
+	// Empty / invalid requests fail with ErrInvalid.
+	_, err := s.SoftDeleteBatch(ctx, p.ID, nil, nil)
+	wantErr(t, err, ErrInvalid)
+	_, err = s.SoftDeleteBatch(ctx, p.ID, nil, []string{"/"})
+	wantErr(t, err, ErrInvalid)
+	_, err = s.SoftDeleteBatch(ctx, p.ID, []string{""}, nil)
+	wantErr(t, err, ErrInvalid)
+
+	// In-flight staging file rejects the entire batch atomically (no partial delete).
+	_, err = s.SoftDeleteBatch(ctx, p.ID, []string{c.ID, staging.ID}, []string{"dir/"})
+	wantErr(t, err, ErrConflict)
+	if got := must(s.GetFile(ctx, c.ID)); got.Status != FileStatusStored {
+		t.Fatalf("failed batch should roll back, c status = %s", got.Status)
+	}
+
+	// Foreign pool / missing file ID fails with ErrNotFound.
+	_, err = s.SoftDeleteBatch(ctx, other.ID, []string{c.ID}, nil)
+	wantErr(t, err, ErrNotFound)
+	_, err = s.SoftDeleteBatch(ctx, p.ID, []string{"no-such-file"}, nil)
+	wantErr(t, err, ErrNotFound)
+
+	// Mixed explicit IDs + prefix with overlap (a is in both fileIDs and dir/) counts each file once.
+	n := must(s.SoftDeleteBatch(ctx, p.ID, []string{a.ID, c.ID, c.ID}, []string{"/dir/", "dir"}))
+	if n != 3 {
+		t.Fatalf("deleted_count = %d, want 3", n)
+	}
+	for _, id := range []string{a.ID, b.ID, c.ID} {
+		if got := must(s.GetFile(ctx, id)); got.Status != FileStatusDeleted {
+			t.Fatalf("file %s status = %s, want deleted", id, got.Status)
+		}
+	}
+	if got := must(s.GetFile(ctx, keep.ID)); got.Status != FileStatusStored {
+		t.Fatalf("keep status = %s, want stored", got.Status)
+	}
+	if tp := must(s.GetTape(ctx, "AAA001L6")); tp.LiveBytes != 10 {
+		t.Fatalf("live_bytes after batch delete = %d, want 10", tp.LiveBytes)
 	}
 }
 

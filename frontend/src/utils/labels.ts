@@ -45,6 +45,7 @@ const LOG_ACTION_KEYS: Record<string, TranslationKey> = {
   'file.upload': 'logAction.file.upload',
   'file.restore': 'logAction.file.restore',
   'file.delete': 'logAction.file.delete',
+  'file.batch_delete': 'logAction.file.batch_delete',
   'folder.delete': 'logAction.folder.delete',
   'hardware.sync': 'logAction.hardware.sync',
   'hardware.load': 'logAction.hardware.load',

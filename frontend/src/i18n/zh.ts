@@ -273,6 +273,14 @@ export const zhMessages: Record<TranslationKey, string> = {
   'files.softDeleteFolderExplain':
     '“{{prefix}}”下的所有活跃文件将被软删除（不触发物理磁带I/O），物理空间将在FIFO自动逐出或重整磁带时回收。',
   'files.folderDeleted': '已软删除“{{prefix}}”下的{{count}}个文件。',
+  'files.selectAllAria': '全选当前页项目',
+  'files.selectItemAria': '选择{{name}}',
+  'files.batchDeleteButton': '批量删除（{{count}}）',
+  'files.clearSelection': '取消选择',
+  'files.batchDeleteTitle': '删除已选中的{{count}}项？',
+  'files.batchDeleteConfirm':
+    '将从目录软删除{{files}}个文件和{{folders}}个目录（不触发物理磁带I/O），其占用的物理空间将在FIFO自动逐出或重整磁带时自动回收。',
+  'files.batchDeleted': '已软删除{{count}}个文件。',
 
   // Upload Dialog
   'upload.title': '上传文件至{{pool}}',
@@ -399,6 +407,7 @@ export const zhMessages: Record<TranslationKey, string> = {
   'logAction.file.upload': '上传文件',
   'logAction.file.restore': '提交文件恢复',
   'logAction.file.delete': '删除文件',
+  'logAction.file.batch_delete': '批量删除文件',
   'logAction.folder.delete': '删除目录',
   'logAction.hardware.sync': '同步硬件状态',
   'logAction.hardware.load': '提交装带任务',

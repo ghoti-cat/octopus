@@ -385,4 +385,99 @@ describe('pool detail workflows', () => {
     });
     expect(await screen.findByRole('link', { name: /View Task Queue/i })).toBeInTheDocument();
   });
+
+  it('supports checkbox selection and batch delete of mixed folders and stored files', async () => {
+    vi.spyOn(window.navigator, 'language', 'get').mockReturnValue('en-US');
+    window.localStorage.setItem(API_KEY_STORAGE_KEY, 'oct_admin');
+    const user = userEvent.setup();
+    let batchPayload: unknown = null;
+    let deleted = false;
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
+      const url = String(input);
+      const method = init?.method ?? 'GET';
+      if (url.endsWith('/api/v1/auth/me')) return Promise.resolve(jsonResponse(adminMe));
+      if (url.endsWith('/api/v1/pools/vm-backups')) {
+        return Promise.resolve(jsonResponse(poolDetailFixture));
+      }
+      if (method === 'POST' && url.endsWith('/api/v1/pools/vm-backups/files/batch-delete')) {
+        batchPayload = JSON.parse(String(init?.body ?? '{}'));
+        deleted = true;
+        return Promise.resolve(jsonResponse({ deleted_count: 2 }));
+      }
+      if (url.includes('/api/v1/pools/vm-backups/files')) {
+        if (deleted) {
+          return Promise.resolve(jsonResponse({ prefix: '', folders: [], files: [], total: 0 }));
+        }
+        return Promise.resolve(
+          jsonResponse({
+            prefix: '',
+            folders: [{ prefix: 'pve/', name: 'pve', file_count: 1, total_bytes: 20_000_000 }],
+            files: [
+              {
+                id: 'f-stored',
+                pool_id: 'p1',
+                pool_name: 'vm-backups',
+                object_key: 'readme.txt',
+                size_bytes: 1024,
+                sha256: 'abc',
+                content_type: 'text/plain',
+                compression: false,
+                status: 'stored',
+                available: true,
+                unavailable_reason: '',
+                missing_volumes: [],
+                fragment_count: 1,
+                volume_tags: ['OCT001L6'],
+                created_at: '2026-12-08T00:00:00Z',
+              },
+              {
+                id: 'f-staging',
+                pool_id: 'p1',
+                pool_name: 'vm-backups',
+                object_key: 'uploading.bin',
+                size_bytes: 2048,
+                sha256: 'def',
+                content_type: 'application/octet-stream',
+                compression: false,
+                status: 'staging',
+                available: false,
+                unavailable_reason: '',
+                missing_volumes: [],
+                fragment_count: 0,
+                volume_tags: [],
+                created_at: '2026-12-08T00:00:00Z',
+              },
+            ],
+            total: 2,
+          }),
+        );
+      }
+      return Promise.resolve(jsonResponse({}, 404));
+    });
+
+    renderPoolDetail();
+
+    const folderCb = await screen.findByLabelText('Select pve/');
+    const storedCb = screen.getByLabelText('Select readme.txt');
+    const stagingCb = screen.getByLabelText('Select uploading.bin');
+    expect(stagingCb).toBeDisabled();
+
+    await user.click(folderCb);
+    await user.click(storedCb);
+
+    const batchBtn = screen.getByRole('button', { name: 'Delete Selected (2)' });
+    await user.click(batchBtn);
+
+    expect(await screen.findByText('Delete 2 selected item(s)?')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Delete' }));
+
+    await waitFor(() => {
+      expect(batchPayload).toEqual({
+        file_ids: ['f-stored'],
+        prefixes: ['pve/'],
+      });
+    });
+    expect(await screen.findByText('Soft-deleted 2 file(s).')).toBeInTheDocument();
+  });
 });

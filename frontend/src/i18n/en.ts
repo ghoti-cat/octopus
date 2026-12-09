@@ -279,6 +279,14 @@ export const enMessages = {
   'files.softDeleteFolderExplain':
     'All active files under "{{prefix}}" will be soft-deleted from the catalog without physical tape I/O. Space is reclaimed via FIFO eviction or Tape Reorganization.',
   'files.folderDeleted': 'Soft-deleted {{count}} file(s) under "{{prefix}}".',
+  'files.selectAllAria': 'Select all items',
+  'files.selectItemAria': 'Select {{name}}',
+  'files.batchDeleteButton': 'Delete Selected ({{count}})',
+  'files.clearSelection': 'Clear',
+  'files.batchDeleteTitle': 'Delete {{count}} selected item(s)?',
+  'files.batchDeleteConfirm':
+    'Soft-delete {{files}} file(s) and {{folders}} folder(s) from the catalog without touching physical tape. Space is reclaimed via FIFO eviction or Tape Reorganization.',
+  'files.batchDeleted': 'Soft-deleted {{count}} file(s).',
 
   // Upload Dialog
   'upload.title': 'Upload File to {{pool}}',
@@ -408,6 +416,7 @@ export const enMessages = {
   'logAction.file.upload': 'Upload File',
   'logAction.file.restore': 'Queue File Restore',
   'logAction.file.delete': 'Delete File',
+  'logAction.file.batch_delete': 'Batch Delete Files',
   'logAction.folder.delete': 'Delete Folder',
   'logAction.hardware.sync': 'Sync Hardware',
   'logAction.hardware.load': 'Queue Load Tape',

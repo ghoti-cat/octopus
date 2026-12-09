@@ -120,6 +120,11 @@ func (e *Engine) SubmitArchive(ctx context.Context, poolID, objectKey, contentTy
 	if err != nil {
 		return store.Task{}, store.FileRecord{}, err
 	}
+	if exists, err := e.store.HasActiveFile(ctx, pool.ID, key); err != nil {
+		return store.Task{}, store.FileRecord{}, err
+	} else if exists {
+		return store.Task{}, store.FileRecord{}, fmt.Errorf("%w: file %q already exists in pool %q; delete it before uploading again", store.ErrConflict, key, pool.Name)
+	}
 	staged, err := e.StageUpload(ctx, body)
 	if err != nil {
 		return store.Task{}, store.FileRecord{}, err
