@@ -1,0 +1,433 @@
+package engine
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"slices"
+
+	"github.com/ghoti-cat/octopus/internal/store"
+	"github.com/ghoti-cat/octopus/internal/tape"
+)
+
+// ErrNothingToReorganize is returned when a pool has no reclaimable space
+// worth reorganizing.
+var ErrNothingToReorganize = errors.New("engine: nothing to reorganize")
+
+var (
+	errNoDest  = errors.New("engine: no destination tape available")
+	errAborted = errors.New("engine: stream aborted")
+)
+
+// SubmitReorganize plans and queues a reorganize_pool task.
+func (e *Engine) SubmitReorganize(ctx context.Context, poolID string, force bool) (store.Task, ReorganizePlan, error) {
+	plan, err := e.PlanReorganize(ctx, poolID, force)
+	if err != nil {
+		return store.Task{}, ReorganizePlan{}, err
+	}
+	if !plan.CanReorganize {
+		return store.Task{}, plan, ErrNothingToReorganize
+	}
+	task, err := e.store.CreateTask(ctx, store.Task{
+		Type: store.TaskTypeReorganizePool, PoolID: plan.PoolID, TotalBytes: plan.EstimatedBytesToMove, Stage: "queued",
+	})
+	if err != nil {
+		return store.Task{}, ReorganizePlan{}, err
+	}
+	e.mu.Lock()
+	e.reorgForce[task.ID] = force
+	e.mu.Unlock()
+	e.Wake()
+	return task, plan, nil
+}
+
+// reorg is the state of one running reorganize_pool task.
+type reorg struct {
+	e      *Engine
+	task   store.Task
+	pool   store.Pool
+	w      *spanWriter
+	dir    string
+	active string
+	// keepStaging preserves staged payloads after a failure while they are
+	// the only copy (a source tape staged for in-place rewrite).
+	keepStaging bool
+}
+
+func (e *Engine) runReorganize(ctx context.Context, task store.Task) error {
+	e.mu.Lock()
+	force := e.reorgForce[task.ID]
+	delete(e.reorgForce, task.ID)
+	e.mu.Unlock()
+	pool, err := e.store.GetPool(ctx, task.PoolID)
+	if err != nil {
+		return err
+	}
+	unlock, err := e.sched.lockPool(ctx, pool.ID, task.ID)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	infos, err := e.loadTapeInfos(ctx, pool.ID)
+	if err != nil {
+		return err
+	}
+	plan := planReorganize(pool, infos, force)
+	if !plan.CanReorganize {
+		e.setStage(ctx, task.ID, "nothing_to_do")
+		return nil
+	}
+	r := &reorg{
+		e: e, task: task, pool: pool,
+		dir: filepath.Join(e.opts.StagingDir, reorgDir, task.ID),
+	}
+	r.w = &spanWriter{
+		e: e, task: task, pool: pool, prog: e.newProgress(ctx, task.ID, plan.EstimatedBytesToMove),
+		dests: &destQueue{e: e},
+	}
+	defer func() { e.unmount(r.w.lease) }()
+	defer r.cleanup()
+	if err := os.MkdirAll(r.dir, 0o750); err != nil {
+		return fmt.Errorf("engine: create reorganize staging dir: %w", err)
+	}
+
+	e.setStage(ctx, task.ID, "zero_io_reclaim")
+	for _, tag := range plan.ZeroIOTapes {
+		if err := e.store.ResetTapeBlankInCatalog(ctx, tag, true); err != nil {
+			return fmt.Errorf("engine: reset %s to blank: %w", tag, err)
+		}
+	}
+	for _, tag := range plan.destinations {
+		r.w.dests.push(tag)
+	}
+	for i, tag := range plan.SourceTapes {
+		stageFirst := i == 0 && len(plan.destinations) == 0
+		if err := r.evacuate(ctx, tag, stageFirst); err != nil {
+			return fmt.Errorf("engine: evacuate %s: %w", tag, err)
+		}
+	}
+	r.w.prog.flush()
+	return r.reorder(ctx)
+}
+
+func (r *reorg) cleanup() {
+	if r.keepStaging {
+		slog.Error("reorganize failed with staged payloads as the only copy; keeping staging dir", "dir", r.dir)
+		return
+	}
+	if err := os.RemoveAll(r.dir); err != nil {
+		slog.Warn("remove reorganize staging dir", "dir", r.dir, "error", err)
+	}
+}
+
+// evacuate moves every live fragment off one source tape and returns the tape
+// to the destination queue as blank. Fragments stream drive-to-drive while a
+// second compatible drive and a destination are available; the remainder is
+// staged on disk. With stageFirst (no destination at all) the source is
+// staged and rewritten in place from BOT.
+func (r *reorg) evacuate(ctx context.Context, tag string, stageFirst bool) error {
+	e := r.e
+	frags, err := e.store.ListLiveFragmentsOnTape(ctx, tag)
+	if err != nil {
+		return err
+	}
+	src, err := e.store.GetTape(ctx, tag)
+	if err != nil {
+		return err
+	}
+	e.unmount(r.w.lease)
+	r.w.lease = nil
+	srcLease, err := e.mount(ctx, r.task.ID, src, true)
+	if err != nil {
+		return err
+	}
+	defer func() { e.unmount(srcLease) }()
+
+	remaining := frags
+	if !stageFirst && r.w.dests.has(ctx) {
+		remaining, err = r.moveDirect(ctx, srcLease, remaining)
+		if err != nil {
+			return err
+		}
+	}
+	rewrite := false
+	if len(remaining) > 0 {
+		e.setStage(ctx, r.task.ID, "staging_to_disk")
+		paths, err := r.stage(ctx, srcLease, remaining)
+		if err != nil {
+			return err
+		}
+		e.unmount(srcLease)
+		srcLease = nil
+		if rewrite, err = r.writeFromStaging(ctx, tag, remaining, paths, stageFirst); err != nil {
+			return err
+		}
+	}
+	if rewrite {
+		return nil
+	}
+	if _, err := e.store.PurgeDeadRecordsOnTape(ctx, tag); err != nil {
+		return err
+	}
+	if err := e.store.ResetTapeBlankInCatalog(ctx, tag, false); err != nil {
+		return err
+	}
+	r.w.dests.push(tag)
+	return nil
+}
+
+// writeFromStaging writes staged fragments of source tape tag to the
+// destination queue. When no destination remains (or stageFirst is set) the
+// source itself is reset for an in-place rewrite from BOT; rewrite reports
+// whether that happened.
+func (r *reorg) writeFromStaging(ctx context.Context, tag string, frags []store.LiveFragment, paths []string, stageFirst bool) (rewrite bool, err error) {
+	e := r.e
+	rewriteSrc := func(ctx context.Context) error {
+		if rewrite {
+			return errNoDest
+		}
+		rewrite = true
+		r.keepStaging = true
+		slog.Info("staging source tape for in-place rewrite", "task", r.task.ID, "volume", tag)
+		if err := e.store.StageTapeForRewrite(ctx, tag); err != nil {
+			return err
+		}
+		r.w.dests.push(tag)
+		return nil
+	}
+	if stageFirst || !r.w.dests.has(ctx) {
+		if err := rewriteSrc(ctx); err != nil {
+			return rewrite, err
+		}
+	}
+	e.setStage(ctx, r.task.ID, "writing_from_staging")
+	for i, lf := range frags {
+		wctx := ctx
+		if rewrite {
+			wctx = context.WithoutCancel(ctx) // the staged copy is the only copy
+		}
+		if err := r.writeStaged(wctx, lf, paths[i], rewriteSrc); err != nil {
+			return rewrite, err
+		}
+	}
+	r.keepStaging = false
+	return rewrite, nil
+}
+
+// moveDirect streams fragments from the source drive straight into a
+// destination tape in another drive. It stops (returning the fragments not
+// moved) when no second drive or destination is available.
+func (r *reorg) moveDirect(ctx context.Context, srcLease *lease, frags []store.LiveFragment) ([]store.LiveFragment, error) {
+	r.w.noWait = true
+	defer func() { r.w.noWait = false }()
+	for len(frags) > 0 {
+		r.e.setStage(ctx, r.task.ID, "streaming_drive_to_drive")
+		err := r.relocate(ctx, frags[0], r.directSource(srcLease, frags[0]), nil)
+		if errors.Is(err, errBusy) || errors.Is(err, errNoDest) {
+			slog.Info("drive-to-drive streaming unavailable, falling back to staging", "task", r.task.ID, "reason", err)
+			return frags, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		r.e.relocated.direct.Add(1)
+		frags = frags[1:]
+	}
+	return nil, nil
+}
+
+// directSource reads a fragment payload from the source drive through a pipe,
+// discarding the first skip bytes, and verifies it against the catalog.
+func (r *reorg) directSource(srcLease *lease, lf store.LiveFragment) payloadSource {
+	return func(ctx context.Context, skip int64) (io.Reader, func(bool) error, error) {
+		d := srcLease.drive
+		if err := d.SeekFile(ctx, lf.Fragment.TapeFileNumber); err != nil {
+			return nil, nil, fmt.Errorf("engine: seek %s file %d: %w", lf.Fragment.VolumeTag, lf.Fragment.TapeFileNumber, err)
+		}
+		rc, err := d.OpenRead(ctx)
+		if err != nil {
+			return nil, nil, fmt.Errorf("engine: open %s for read: %w", lf.Fragment.VolumeTag, err)
+		}
+		pr, pw := io.Pipe()
+		errc := make(chan error, 1)
+		go func() {
+			hdr, n, sum, err := tape.ReadFragment(ctx, rc, &skipWriter{skip: skip, w: pw}, r.e.opts.BlockSize, nil)
+			if err == nil {
+				err = verifyFragment(lf.File, lf.Fragment, hdr, n, sum)
+			}
+			_ = rc.Close()
+			pw.CloseWithError(err)
+			errc <- err
+		}()
+		finish := func(complete bool) error {
+			_ = pr.CloseWithError(errAborted)
+			err := <-errc
+			if complete {
+				return err
+			}
+			return nil
+		}
+		return pr, finish, nil
+	}
+}
+
+// stage copies verified fragment payloads from the source tape to disk.
+func (r *reorg) stage(ctx context.Context, srcLease *lease, frags []store.LiveFragment) ([]string, error) {
+	paths := make([]string, 0, len(frags))
+	for _, lf := range frags {
+		path := filepath.Join(r.dir, fmt.Sprintf("fragment-%d.bin", lf.Fragment.ID))
+		if err := r.stageOne(ctx, srcLease, lf, path); err != nil {
+			return nil, err
+		}
+		paths = append(paths, path)
+	}
+	return paths, nil
+}
+
+func (r *reorg) stageOne(ctx context.Context, srcLease *lease, lf store.LiveFragment, path string) (err error) {
+	f, err := os.Create(path)
+	if err != nil {
+		return fmt.Errorf("engine: create staged fragment: %w", err)
+	}
+	defer func() {
+		if cerr := f.Close(); err == nil && cerr != nil {
+			err = cerr
+		}
+	}()
+	if err := r.e.readFragment(ctx, srcLease.drive, lf.File, lf.Fragment, f, nil); err != nil {
+		return err
+	}
+	return f.Sync()
+}
+
+func (r *reorg) writeStaged(ctx context.Context, lf store.LiveFragment, path string, onNoDest func(context.Context) error) error {
+	f, err := os.Open(path)
+	if err != nil {
+		return fmt.Errorf("engine: open staged fragment: %w", err)
+	}
+	defer func() { _ = f.Close() }()
+	if err := r.relocate(ctx, lf, fileSource(f, 0, lf.Fragment.SizeBytes), onNoDest); err != nil {
+		return err
+	}
+	r.e.relocated.staged.Add(1)
+	if err := os.Remove(path); err != nil {
+		slog.Warn("remove staged fragment", "path", path, "error", err)
+	}
+	return nil
+}
+
+// relocate writes one live fragment (splitting it across destination tapes
+// on ENOSPC) with fresh headers and atomically repoints its catalog row.
+func (r *reorg) relocate(ctx context.Context, lf store.LiveFragment, src payloadSource, onNoDest func(context.Context) error) error {
+	hdr := fragmentHeader(r.pool.Name, lf.File)
+	hdr.FragmentIndex, hdr.FragmentOffset = lf.Fragment.FragmentIndex, lf.Fragment.FragmentOffset
+	var placements []store.FragmentPlacement
+	var done int64
+	for {
+		shifted := func(ctx context.Context, skip int64) (io.Reader, func(bool) error, error) { return src(ctx, done+skip) }
+		h := hdr
+		h.FragmentOffset += done
+		n, err := r.w.write(ctx, shifted, h, func(p store.FragmentPlacement, _ int64, _ int) error {
+			placements = append(placements, p)
+			return nil
+		})
+		done += n
+		if err == nil {
+			break
+		}
+		if errors.Is(err, errNoDest) && onNoDest != nil {
+			if nerr := onNoDest(ctx); nerr == nil {
+				continue
+			}
+		}
+		return err
+	}
+	if err := r.e.store.RelocateFragment(ctx, lf.Fragment.ID, placements); err != nil {
+		return err
+	}
+	if len(placements) > 0 {
+		r.active = placements[len(placements)-1].VolumeTag
+	}
+	return nil
+}
+
+// reorder applies the optimal pool_seq: data tapes by oldest live file, the
+// active writable tape, other writable tapes, then blank tapes.
+func (r *reorg) reorder(ctx context.Context) error {
+	r.e.setStage(ctx, r.task.ID, "reordering_pool")
+	infos, err := r.e.loadTapeInfos(ctx, r.pool.ID)
+	if err != nil {
+		return err
+	}
+	states := make([]seqState, 0, len(infos))
+	for _, ti := range infos {
+		states = append(states, seqState{
+			tag: ti.t.VolumeTag, seq: ti.t.PoolSeq, status: ti.t.Status, hasData: ti.hasData(), oldest: ti.oldest,
+		})
+	}
+	return r.e.store.ReorderPoolTapes(ctx, r.pool.ID, orderPoolSeq(states, r.active))
+}
+
+// destQueue is the ordered list of reorganize destination tapes.
+type destQueue struct {
+	e    *Engine
+	tags []string
+}
+
+// current returns the first destination with free space, dropping exhausted
+// or unavailable ones.
+func (q *destQueue) current(ctx context.Context) (store.Tape, error) {
+	for len(q.tags) > 0 {
+		t, err := q.e.store.GetTape(ctx, q.tags[0])
+		if err != nil {
+			return store.Tape{}, err
+		}
+		writable := t.Status == store.TapeStatusBlank ||
+			(t.Status == store.TapeStatusWritable && t.CapacityBytes-t.UsedBytes > store.FragmentOverheadBytes)
+		if t.Available && writable {
+			return t, nil
+		}
+		q.tags = q.tags[1:]
+	}
+	return store.Tape{}, errNoDest
+}
+
+func (q *destQueue) has(ctx context.Context) bool {
+	_, err := q.current(ctx)
+	return err == nil
+}
+
+func (q *destQueue) drop(tag string) {
+	q.tags = slices.DeleteFunc(q.tags, func(t string) bool { return t == tag })
+}
+
+func (q *destQueue) push(tag string) {
+	if !slices.Contains(q.tags, tag) {
+		q.tags = append(q.tags, tag)
+	}
+}
+
+// skipWriter discards the first skip bytes written to it.
+type skipWriter struct {
+	skip int64
+	w    io.Writer
+}
+
+func (s *skipWriter) Write(p []byte) (int, error) {
+	n := len(p)
+	if s.skip > 0 {
+		k := min(int64(len(p)), s.skip)
+		s.skip -= k
+		p = p[k:]
+	}
+	if len(p) > 0 {
+		if _, err := s.w.Write(p); err != nil {
+			return 0, err
+		}
+	}
+	return n, nil
+}

@@ -1,0 +1,186 @@
+# Octopus Architecture
+
+## 1. Package Structure
+
+- `cmd/octopus`: CLI flag parsing (`-config`), startup initialization, graceful shutdown.
+- `internal/config`: TOML parsing and validation.
+- `internal/store`: Authoritative SQLite catalog (`modernc.org/sqlite`, WAL mode): pools, ordered pool tapes, files, fragments, tasks, and API keys, plus file availability, pseudo-folder listing, soft delete, eviction, and relocation helpers.
+- `internal/tape`:
+  - 4096-byte self-describing on-tape fragment header (`OCTOPUS1`) + streaming payload reader/writer.
+  - `Changer` and `Drive` interfaces with two implementations:
+    - `linux`: `mtx` for robotic slot/drive operations, `mt` (`mt-st`) + Linux `st` ioctls for rewind/offline/fsf/eod/weof/compression, and `/dev/nst*` for direct block streaming.
+    - `mock`: Disk-backed virtual changer and tape files enforcing finite per-tape capacity (`syscall.ENOSPC`) for deterministic tests and local development.
+- `internal/engine`: Background worker scheduling drives, executing `archive`, `restore`, `scan_tape`, and `reorganize_pool` tasks, spanning files across cartridges on `ENOSPC`, and recycling cartridges via `auto_evict_oldest`.
+- `internal/api`: API key authentication, `/api/v1` REST handlers, short-lived HMAC download tokens for browser streaming, and embedded SPA static file serving (`web/`).
+- `frontend`: React 19 + TypeScript + MUI v6 console (`light`/`dark`/`system` theme, `en`/`zh` i18n).
+
+---
+
+## 2. Configuration (`TOML`)
+
+```toml
+[server]
+listen_addr = "0.0.0.0:8080"
+
+[storage]
+database_path = "/var/lib/octopus/octopus.db"
+staging_dir = "/var/lib/octopus/staging"
+restore_retention_hours = 24
+
+[auth]
+bootstrap_api_key = "" # Overridden by OCTOPUS_BOOTSTRAP_API_KEY; auto-generated on first boot if empty
+
+[hardware]
+driver = "linux"       # "linux" or "mock"
+mtx_binary = "mtx"
+mt_binary = "mt"
+changer_device = "/dev/sg2"
+default_tape_capacity_bytes = 2500000000000
+block_size_bytes = 262144
+command_timeout_sec = 600
+
+[hardware.mock]
+root_dir = "/var/lib/octopus/mock-library"
+slot_count = 8
+tape_capacity_bytes = 67108864
+initial_tapes = ["OCT001L6", "OCT002L6", "OCT003L6", "CCTV01L5", "CLNU00L1", ""]
+
+[[hardware.drives]]
+id = "drive-0"
+changer_address = 0
+device = "/dev/nst0"
+supported_media = ["L6", "L5"]
+enabled = true
+```
+
+---
+
+## 3. On-Tape Format & Multi-Tape Spanning
+
+Each archived file (or file fragment when spanning multiple tapes) occupies **one native tape file** terminated by an EOF filemark (`weof 1`):
+
+1. **4096-Byte Header Block**:
+   - `0..7`: Magic `"OCTOPUS1"` (8 bytes)
+   - `8..11`: Big-endian `uint32` JSON byte length `L` (`1 <= L <= 4052`)
+   - `12..43`: 32-byte SHA-256 checksum of the JSON metadata
+   - `44..44+L`: UTF-8 JSON metadata:
+     ```json
+     {
+       "version": 1,
+       "pool_name": "vm-backups",
+       "volume_tag": "OCT001L6",
+       "tape_file_number": 0,
+       "file_id": "550e8400-e29b-41d4-a716-446655440000",
+       "object_key": "pve/vm-101.vma.zst",
+       "content_type": "application/zstd",
+       "total_file_size": 10737418240,
+       "file_sha256": "e3b0c442...",
+       "fragment_index": 0,
+       "fragment_offset": 0,
+       "compression": true,
+       "created_at": "2026-12-08T21:35:00Z"
+     }
+     ```
+   - Remaining bytes up to `4096`: zero-padded.
+2. **Raw Payload Stream**:
+   - The file bytes stream directly in `block_size_bytes` chunks (`256 KiB` default) until the file completes or the drive returns `ENOSPC` (Early Warning EOT), followed by one EOF filemark.
+   - Keeping raw bytes after the 4 KiB header aligns directly with native tape file divisions and even allows emergency recovery via standard `dd bs=4096 skip=1`.
+3. **Spanning on `ENOSPC`**:
+   - If `write()` hits `ENOSPC` after committing `B` payload bytes (`B > 0`), the worker writes an EOF filemark, records fragment `k` (`offset`, `size_bytes = B`), marks the current cartridge `full`, loads the next writable cartridge in the pool, seeks the staged source file to `offset + B`, and writes fragment `k+1` starting with its own 4 KiB header.
+4. **Catalog Recovery (`scan_tape`)**:
+   - Rewinds a cartridge and reads sequential tape files until EOD, parsing each 4 KiB header and counting/hashing payload bytes up to the filemark to reconstruct pools, files, and fragments in SQLite.
+
+---
+
+## 4. Catalog Model & Tape Lifecycle
+
+SQLite is the authoritative index. Physical tape is append-only: Octopus never writes deletion markers (tombstones) to tape and never mounts a cartridge just to erase it.
+
+- **Cartridge Identification**: Tracked by `VolumeTag` barcode. Slots holding cartridges with an empty `VolumeTag` (`reason: "unlabeled_media"`) or a `CLN*` prefix (`reason: "cleaning_cartridge"`) are flagged `unsupported: true` in hardware status, are never cataloged in `tapes`, and are rejected from pool assignment and drive loading.
+- **Write Order (`pool_seq`)**: Each pool tape has an integer `pool_seq`. Adding tapes (`AssignTapesToPool`) appends them to the end (`pool_seq = MAX(pool_seq) + 1`); tapes already in another pool are rejected. Archive writes pick the first `writable` tape with free space in `pool_seq` order, then the first `blank` tape, skipping offline and damaged tapes. `ReorderPoolTapes` rewrites `pool_seq = 1..N` atomically.
+- **Tape Status**: stored lifecycle `blank` | `writable` | `full` | `damaged`. The API reports `status: "offline"` (and `available: false`) while `location_type == "offline"` and the tape is not damaged; the stored lifecycle is kept underneath.
+- **Hardware Sync**: `SyncDiscoveredTapes` upserts every labeled data cartridge with its current `location_type`/`location_address`. Known cartridges missing from the snapshot become `location_type = "offline"` while keeping `pool_id`, `pool_seq`, `used_bytes`, `live_bytes`, and `next_file_number`. When the cartridge reappears in a slot or drive its files become available again immediately.
+- **Byte Accounting**: `used_bytes` grows by `fragment size + 4096` (header block) for every written fragment and only drops when the tape is reset to blank. `live_bytes` is recomputed from fragments of `archiving` and `stored` files. `dead_bytes = max(0, used_bytes - live_bytes)` is reported per tape and per pool.
+- **Dynamic File Availability**: A `stored` file is `available: false` when any fragment lies on an offline tape (`unavailable_reason: "missing_tape"`) or a damaged tape (`"damaged_tape"`), listing those tapes in `missing_volumes`; incomplete fragment coverage (e.g. after a partial `scan_tape`) yields `"missing_fragments"`, and non-stored files report `"not_stored"`. Restores of unavailable files are rejected with `409`.
+- **Soft Delete**: Deleting a file or a folder prefix only sets `status = "deleted"` and `deleted_at` in SQLite and lowers `live_bytes` of its tapes; `used_bytes` and `next_file_number` stay untouched. Space is reclaimed later by FIFO eviction or reorganization.
+- **Zero-I/O Blank Reset**: `ResetTapeBlankInCatalog` (allowed only when no live fragments remain) sets `status = "blank"`, `used_bytes = live_bytes = next_file_number = 0`, purges dead file records whose fragments lived only on that tape, and optionally moves the tape to the `pool_seq` tail. No tape I/O happens; residual data is overwritten lazily: the next write to a blank tape (`next_file_number == 0`) rewinds to BOT and writes forward, and the new end-of-data makes old files unreachable.
+- **Confirmed Tape Removal / Deletion**: `PreviewTapeImpact` lists every non-deleted file with at least one fragment on the tape (including files spanning other tapes). After explicit confirmation, `RemoveTapeFromPoolConfirmed` / `DeleteTapeConfirmed` permanently delete those files and all their fragments, recompute `live_bytes` on sibling tapes (their `used_bytes` and `next_file_number` are untouched), and either unassign the tape (`pool_id = NULL`, reset to blank) or delete the tape row.
+- **Pseudo-Folders**: Object keys are normalized (leading `/` trimmed, repeated `/` collapsed, `.`/`..` segments and trailing `/` rejected). Listing with `delimiter=/` returns direct child folders (`prefix`, `name`, `file_count`, `total_bytes`) plus files directly under `prefix`; with `q` or no delimiter it returns matching files recursively. Deleted and evicted files are hidden unless `include_deleted=true`. Storing a file soft-deletes an older stored file with the same key.
+- **Hardware Compression (`pool.compression`)**: Before writing a fragment, the worker configures drive hardware compression (`MTCOMPRESSION` / `mt compression 0|1`) to match the pool setting.
+- **FIFO Oldest-File Eviction (`pool.auto_evict_oldest`)**: When an archive needs space and no `writable`/`blank` tape is usable, the worker evicts the pool's oldest `stored` files (`created_at ASC, id ASC`, `status = "evicted"`) until a `full`, present, healthy tape without in-flight archive fragments reaches `live_bytes == 0`. That tape is reset to blank at the `pool_seq` tail (zero I/O) and written from BOT. If nothing can be freed the eviction transaction rolls back.
+
+---
+
+## 5. Pool Reorganization (`reorganize_pool`)
+
+Reclaims dead space left by soft deletes with minimum data movement. `PlanReorganize(pool, force)` is a dry run; executing it creates a `reorganize_pool` task. Only present, healthy pool tapes participate.
+
+1. **Zero-I/O Reclaim**: Tapes with `live_bytes == 0 && used_bytes > 0` are reset to blank in SQLite and moved to the `pool_seq` tail without mounting.
+2. **Greedy Candidate Selection**: Tapes with `dead_bytes == 0` are never touched. Fragmented tapes (`dead_bytes > 0 && live_bytes > 0`) are ranked by `dead_bytes / live_bytes` descending and selected only while packing their live bytes (plus clean writable tail space) frees at least one whole tape or grows usable writable tail capacity by at least 20% of a tape (`force=true` selects every fragmented tape). Work happens per fragment, so fragments of spanned files on untouched tapes are never rewritten.
+3. **Execution**: Sources are processed by `live_bytes ASC`. Destinations are a clean `writable` tape (append after its existing data) or a `blank` tape. With no destination available, only the smallest source is staged to `staging_dir` and marked blank (`StageTapeForRewrite`), becoming the first destination. With two free compatible drives, fragments stream drive-to-drive through a bounded buffer; with one drive they batch through `staging_dir`. Each relocated fragment gets a fresh `OCTOPUS1` header plus `WriteEOF(1)` and an atomic catalog update (`RelocateFragment`); a copy that hits `ENOSPC` is split into several placements across tapes. Evacuated sources are purged of dead records and reset to blank (no erase) and become the next destinations.
+4. **`pool_seq` Order**: untouched and newly packed `full` tapes first (by oldest live file `created_at`, preserving FIFO), then at most one partially filled `writable` tape, then all `blank` tapes.
+
+Fragment identity is `(file_id, fragment_offset)` and fragments are read in offset order. Split placements keep the original `fragment_index`, so restore verifies each header's `file_id`, `fragment_offset`, and `fragment_index` against the catalog and never needs to rewrite headers on untouched tapes.
+
+---
+
+## 6. SQLite Schema (`internal/store`)
+
+Single connection (`SetMaxOpenConns(1)`), `PRAGMA journal_mode=WAL; synchronous=NORMAL; foreign_keys=ON; busy_timeout=5000`. Timestamps are stored as UTC Unix nanoseconds.
+
+- `pools`: `id`, `name` (unique), `description`, `compression`, `auto_evict_oldest`, `created_at`, `updated_at`
+- `tapes`: `volume_tag` (PK), `pool_id`, `pool_seq`, `media_type`, `status` (`blank` | `writable` | `full` | `damaged`), `capacity_bytes`, `used_bytes`, `live_bytes`, `next_file_number`, `location_type` (`slot` | `drive` | `import_export` | `offline`), `location_address`, `last_seen_at`, `updated_at`
+- `files`: `id`, `pool_id`, `object_key`, `size_bytes`, `sha256`, `content_type`, `compression`, `status` (`staging` | `archiving` | `stored` | `deleted` | `evicted` | `failed`), `created_at`, `stored_at`, `deleted_at`
+- `file_fragments`: `id`, `file_id`, `fragment_index`, `volume_tag`, `tape_file_number`, `fragment_offset`, `size_bytes`, `fragment_sha256`, `created_at`; unique `(file_id, fragment_offset)`
+- `tasks`: `id`, `type` (`archive` | `restore` | `scan_tape` | `reorganize_pool`), `pool_id`, `pool_name`, `file_id`, `object_key`, `target_volume_tag`, `status` (`queued` | `running` | `succeeded` | `failed` | `cancelled`), `stage`, `progress_bytes`, `total_bytes`, `speed_bps`, `drive_id`, `volume_tag`, `staging_path`, `download_expires_at`, `error_message`, `created_at`, `started_at`, `finished_at`, `updated_at`
+- `api_keys`: `id`, `name`, `key_prefix`, `key_hash` (SHA-256, unique), `role` (`full_access` | `pool_scoped`), `last_used_at`, `created_at`
+- `api_key_permissions`: `api_key_id`, `pool_id`, `can_read`, `can_write`
+
+---
+
+## 7. REST API (`/api/v1`)
+
+Errors return `{"error": {"code": "...", "message": "..."}}`. Auth uses `Authorization: Bearer <key>` or `X-API-Key: <key>`. `{pool}` accepts a pool id or name.
+
+### System & Auth
+- `GET /api/v1/healthz` -> `{"status": "ok"}`
+- `GET /api/v1/auth/me` -> `{id, name, key_prefix, role, permissions: [{pool_id, pool_name, can_read, can_write}], created_at}`
+- `GET /api/v1/overview` -> `{pools: Pool[], drives: DriveState[], recent_tasks: Task[], staging: {path, free_bytes, total_bytes, staged_bytes}, tape_counts: {total, usable, unsupported, offline}}`
+
+### Pools & Tapes
+- `GET /api/v1/pools` -> `{pools: Pool[]}` (`Pool` includes `tape_count`, `file_count`, `total_capacity_bytes`, `used_bytes`, `live_bytes`, `dead_bytes`)
+- `POST /api/v1/pools` -> `{name, description, compression, auto_evict_oldest}` -> `201` `Pool` [`full_access`]
+- `GET /api/v1/pools/{pool}` -> `{pool: Pool, tapes: Tape[]}` (tapes ordered by `pool_seq`)
+- `PATCH /api/v1/pools/{pool}` -> `{description?, compression?, auto_evict_oldest?}` -> `200` `Pool` [`full_access`]
+- `DELETE /api/v1/pools/{pool}` -> `204` (`409` while live files remain) [`full_access`]
+- `POST /api/v1/pools/{pool}/tapes` -> `{volume_tags: string[]}` -> `200` `{tapes: Tape[]}` (appended to the end of `pool_seq`) [`full_access`]
+- `GET /api/v1/pools/{pool}/tapes/{volumeTag}/removal-impact` -> `{volume_tag, affected_files: FileRecord[], requires_confirm}` [`full_access`]
+- `DELETE /api/v1/pools/{pool}/tapes/{volumeTag}?confirm=true` -> `204` (`409` when affected files exist without `confirm=true`) [`full_access`]
+- `GET|POST /api/v1/pools/{pool}/reorganize/plan` (`?force=true` or `{force}`) -> `{pool_id, pool_name, can_reorganize, strategy, zero_io_tapes, source_tapes, target_tapes, estimated_bytes_to_move, estimated_bytes_reclaimed, blank_tapes_freed, proposed_pool_seq}` [`full_access`]
+- `POST /api/v1/pools/{pool}/reorganize` (`{force?}`) -> `202` `{task: Task, plan}` [`full_access`]
+
+### Files & Async Tasks
+- `GET /api/v1/pools/{pool}/files?prefix=&delimiter=/&q=&include_deleted=false&limit=100&offset=0` -> `{prefix, folders: [{prefix, name, file_count, total_bytes}], files: FileRecord[], total}` [`can_read`]
+- `POST /api/v1/pools/{pool}/files?key=<objectKey>&content_type=<mime>` (raw stream or `multipart/form-data` `file` + `key`) -> `202` `{task: Task, file: FileRecord}` [`can_write`]
+- `GET /api/v1/pools/{pool}/files/{fileId}` -> `FileRecord` (`available`, `unavailable_reason`, `missing_volumes`, `fragment_count`, `volume_tags`, `fragments`) [`can_read`]
+- `DELETE /api/v1/pools/{pool}/files/{fileId}` -> `204` (soft delete) [`can_write`]
+- `POST /api/v1/pools/{pool}/folders/delete` -> `{prefix}` -> `{deleted_count}` (soft delete under prefix) [`can_write`]
+- `POST /api/v1/pools/{pool}/files/{fileId}/restore` -> `202` `{task: Task}` (`409` when `available` is false) [`can_read`]
+- `GET /api/v1/tasks?pool=&type=&status=` -> `{tasks: Task[]}`
+- `GET /api/v1/tasks/{taskId}` -> `Task` (includes `download_ready: boolean`)
+- `POST /api/v1/tasks/{taskId}/cancel` -> `Task`
+- `POST /api/v1/tasks/{taskId}/download-token` -> `{token: string, url: string, expires_at: string}` (HMAC-signed short-lived URL token for direct browser downloads) [`can_read`]
+- `GET /api/v1/tasks/{taskId}/download` (header key or `?token=`) -> `http.ServeContent` stream with `Range` support
+
+### Hardware & API Keys [`full_access`]
+- `GET /api/v1/hardware` -> `{driver, changer_device, drives: DriveState[], slots: SlotState[], tapes: Tape[]}`
+- `POST /api/v1/hardware/sync` -> refreshes `mtx status`, reconciles tape locations, returns the same shape
+- `POST /api/v1/hardware/drives/{driveId}/load` -> `{slot: number}`
+- `POST /api/v1/hardware/drives/{driveId}/unload` -> `{slot?: number}`
+- `PATCH /api/v1/tapes/{volumeTag}` -> `{status}` (`damaged` | `writable` | `full` | `blank`)
+- `GET /api/v1/tapes/{volumeTag}/delete-impact` -> `{volume_tag, affected_files: FileRecord[], requires_confirm}`
+- `DELETE /api/v1/tapes/{volumeTag}?confirm=true` -> `204`
+- `POST /api/v1/tapes/{volumeTag}/scan` -> `202` `{task: Task}`
+- `GET /api/v1/keys` -> `{keys: APIKey[]}`
+- `POST /api/v1/keys` -> `{name, role, permissions}` -> `201` `{key: APIKey, raw_key: string}`
+- `DELETE /api/v1/keys/{keyId}` -> `204` (`409` for the last `full_access` key)

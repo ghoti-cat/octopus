@@ -1,0 +1,199 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+)
+
+const (
+	defaultTaskLimit = 200
+	maxTaskLimit     = 1000
+)
+
+const taskColumns = `id, type, pool_id, pool_name, file_id, object_key, target_volume_tag, status, stage,
+	progress_bytes, total_bytes, speed_bps, drive_id, volume_tag, staging_path, download_expires_at,
+	error_message, created_at, started_at, finished_at, updated_at`
+
+var (
+	taskTypes    = []string{TaskTypeArchive, TaskTypeRestore, TaskTypeScanTape, TaskTypeReorganizePool}
+	taskStatuses = []string{TaskStatusQueued, TaskStatusRunning, TaskStatusSucceeded, TaskStatusFailed, TaskStatusCancelled}
+)
+
+func (s *Store) scanTask(row interface{ Scan(...any) error }) (Task, error) {
+	var t Task
+	var expires, started, finished sql.NullInt64
+	var created, updated int64
+	err := row.Scan(&t.ID, &t.Type, &t.PoolID, &t.PoolName, &t.FileID, &t.ObjectKey, &t.TargetVolumeTag, &t.Status,
+		&t.Stage, &t.ProgressBytes, &t.TotalBytes, &t.SpeedBps, &t.DriveID, &t.VolumeTag, &t.StagingPath, &expires,
+		&t.ErrorMessage, &created, &started, &finished, &updated)
+	if err != nil {
+		return Task{}, err
+	}
+	t.DownloadExpiresAt = fromNullNanos(expires)
+	t.CreatedAt = fromNanos(created)
+	t.StartedAt = fromNullNanos(started)
+	t.FinishedAt = fromNullNanos(finished)
+	t.UpdatedAt = fromNanos(updated)
+	t.DownloadReady = t.Type == TaskTypeRestore && t.Status == TaskStatusSucceeded && t.StagingPath != "" &&
+		t.DownloadExpiresAt != nil && t.DownloadExpiresAt.After(s.now())
+	return t, nil
+}
+
+func (s *Store) getTask(ctx context.Context, q querier, id string) (Task, error) {
+	t, err := s.scanTask(q.QueryRowContext(ctx, `SELECT `+taskColumns+` FROM tasks WHERE id = ?`, id))
+	return t, notFound(err, "task "+id)
+}
+
+func saveTask(ctx context.Context, q querier, t *Task) error {
+	_, err := q.ExecContext(ctx, `INSERT OR REPLACE INTO tasks (`+taskColumns+`)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		t.ID, t.Type, t.PoolID, t.PoolName, t.FileID, t.ObjectKey, t.TargetVolumeTag, t.Status, t.Stage,
+		t.ProgressBytes, t.TotalBytes, t.SpeedBps, t.DriveID, t.VolumeTag, t.StagingPath, toNullNanos(t.DownloadExpiresAt),
+		t.ErrorMessage, toNanos(t.CreatedAt), toNullNanos(t.StartedAt), toNullNanos(t.FinishedAt), toNanos(t.UpdatedAt))
+	if err != nil {
+		return fmt.Errorf("save task: %w", err)
+	}
+	return nil
+}
+
+// CreateTask inserts a queued task with a generated ID. PoolName is filled
+// from PoolID when empty.
+func (s *Store) CreateTask(ctx context.Context, t Task) (Task, error) {
+	if !slices.Contains(taskTypes, t.Type) {
+		return Task{}, fmt.Errorf("%w: task type %q", ErrInvalid, t.Type)
+	}
+	var out Task
+	err := s.withTx(ctx, func(tx *sql.Tx) error {
+		if t.PoolID != "" && t.PoolName == "" {
+			pool, err := getPool(ctx, tx, t.PoolID)
+			if err != nil {
+				return err
+			}
+			t.PoolID, t.PoolName = pool.ID, pool.Name
+		}
+		t.ID = uuid.NewString()
+		t.Status = TaskStatusQueued
+		t.CreatedAt = s.now()
+		t.UpdatedAt = t.CreatedAt
+		t.StartedAt, t.FinishedAt = nil, nil
+		if err := saveTask(ctx, tx, &t); err != nil {
+			return err
+		}
+		var err error
+		out, err = s.getTask(ctx, tx, t.ID)
+		return err
+	})
+	return out, err
+}
+
+// GetTask returns one task.
+func (s *Store) GetTask(ctx context.Context, id string) (Task, error) {
+	return s.getTask(ctx, s.db, id)
+}
+
+// ListTasks returns tasks matching f, newest first.
+func (s *Store) ListTasks(ctx context.Context, f TaskFilter) ([]Task, error) {
+	var conds []string
+	var args []any
+	for _, kv := range []struct{ col, val string }{
+		{"pool_id", f.PoolID},
+		{"type", f.Type},
+		{"status", f.Status},
+	} {
+		if kv.val != "" {
+			conds = append(conds, kv.col+" = ?")
+			args = append(args, kv.val)
+		}
+	}
+	query := `SELECT ` + taskColumns + ` FROM tasks`
+	if len(conds) > 0 {
+		query += ` WHERE ` + strings.Join(conds, " AND ")
+	}
+	limit := f.Limit
+	if limit <= 0 {
+		limit = defaultTaskLimit
+	}
+	query += ` ORDER BY created_at DESC, id LIMIT ?`
+	return s.queryTasks(ctx, query, append(args, min(limit, maxTaskLimit))...)
+}
+
+func (s *Store) queryTasks(ctx context.Context, query string, args ...any) ([]Task, error) {
+	rows, err := s.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer closeQuietly(rows)
+	tasks := []Task{}
+	for rows.Next() {
+		t, err := s.scanTask(rows)
+		if err != nil {
+			return nil, err
+		}
+		tasks = append(tasks, t)
+	}
+	return tasks, rows.Err()
+}
+
+// UpdateTask applies fn to the stored task inside a transaction and saves
+// it. StartedAt is set on the first transition to running and FinishedAt on
+// the first transition to a terminal status.
+func (s *Store) UpdateTask(ctx context.Context, id string, fn func(*Task) error) (Task, error) {
+	var out Task
+	err := s.withTx(ctx, func(tx *sql.Tx) error {
+		t, err := s.getTask(ctx, tx, id)
+		if err != nil {
+			return err
+		}
+		if err := fn(&t); err != nil {
+			return err
+		}
+		if !slices.Contains(taskStatuses, t.Status) {
+			return fmt.Errorf("%w: task status %q", ErrInvalid, t.Status)
+		}
+		now := s.now()
+		t.ID = id
+		t.UpdatedAt = now
+		if t.Status == TaskStatusRunning && t.StartedAt == nil {
+			t.StartedAt = &now
+		}
+		if isTerminal(t.Status) && t.FinishedAt == nil {
+			t.FinishedAt = &now
+		}
+		if err := saveTask(ctx, tx, &t); err != nil {
+			return err
+		}
+		out, err = s.getTask(ctx, tx, id)
+		return err
+	})
+	return out, err
+}
+
+func isTerminal(status string) bool {
+	return status == TaskStatusSucceeded || status == TaskStatusFailed || status == TaskStatusCancelled
+}
+
+// FailInterruptedTasks marks tasks left running by a previous process as
+// failed and returns how many were updated.
+func (s *Store) FailInterruptedTasks(ctx context.Context) (int, error) {
+	now := s.now().UnixNano()
+	res, err := s.db.ExecContext(ctx, `UPDATE tasks SET status = 'failed', error_message = 'interrupted by service restart',
+		finished_at = ?, updated_at = ? WHERE status = 'running'`, now, now)
+	if err != nil {
+		return 0, fmt.Errorf("fail interrupted tasks: %w", err)
+	}
+	n, err := res.RowsAffected()
+	return int(n), err
+}
+
+// ListExpiredDownloads returns tasks whose staged download expired at or
+// before now and still reference a staging path.
+func (s *Store) ListExpiredDownloads(ctx context.Context, now time.Time) ([]Task, error) {
+	return s.queryTasks(ctx, `SELECT `+taskColumns+` FROM tasks
+		WHERE staging_path != '' AND download_expires_at IS NOT NULL AND download_expires_at <= ? ORDER BY created_at`, toNanos(now))
+}

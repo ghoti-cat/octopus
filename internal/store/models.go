@@ -1,0 +1,311 @@
+package store
+
+import (
+	"errors"
+	"fmt"
+	"slices"
+	"time"
+)
+
+// Sentinel errors returned (wrapped) by Store methods.
+var (
+	ErrNotFound = errors.New("not found")
+	ErrConflict = errors.New("conflict")
+	ErrInvalid  = errors.New("invalid argument")
+	// ErrNoEvictableTape wraps ErrConflict when FIFO eviction cannot free a
+	// tape; the eviction transaction is rolled back.
+	ErrNoEvictableTape = fmt.Errorf("%w: no evictable tape", ErrConflict)
+)
+
+// FragmentOverheadBytes is the on-tape header block written before each
+// fragment payload; it is added to tapes.used_bytes for every written fragment.
+const FragmentOverheadBytes = 4096
+
+// Tape lifecycle statuses. TapeStatusOffline is never stored: it is reported
+// in Tape.Status while the cartridge is absent from the library and not damaged.
+const (
+	TapeStatusBlank    = "blank"
+	TapeStatusWritable = "writable"
+	TapeStatusFull     = "full"
+	TapeStatusDamaged  = "damaged"
+	TapeStatusOffline  = "offline"
+)
+
+// Tape location types.
+const (
+	LocationSlot         = "slot"
+	LocationDrive        = "drive"
+	LocationImportExport = "import_export"
+	LocationOffline      = "offline"
+)
+
+// File statuses.
+const (
+	FileStatusStaging   = "staging"
+	FileStatusArchiving = "archiving"
+	FileStatusStored    = "stored"
+	FileStatusDeleted   = "deleted"
+	FileStatusEvicted   = "evicted"
+	FileStatusFailed    = "failed"
+)
+
+// File unavailability reasons.
+const (
+	ReasonMissingTape      = "missing_tape"
+	ReasonDamagedTape      = "damaged_tape"
+	ReasonMissingFragments = "missing_fragments"
+	ReasonNotStored        = "not_stored"
+)
+
+// Task types.
+const (
+	TaskTypeArchive        = "archive"
+	TaskTypeRestore        = "restore"
+	TaskTypeScanTape       = "scan_tape"
+	TaskTypeReorganizePool = "reorganize_pool"
+)
+
+// Task statuses.
+const (
+	TaskStatusQueued    = "queued"
+	TaskStatusRunning   = "running"
+	TaskStatusSucceeded = "succeeded"
+	TaskStatusFailed    = "failed"
+	TaskStatusCancelled = "cancelled" //nolint:misspell // Established REST/UI contract value.
+)
+
+// API key roles.
+const (
+	RoleFullAccess = "full_access"
+	RolePoolScoped = "pool_scoped"
+)
+
+// Pool is a named group of tapes with aggregated catalog statistics.
+type Pool struct {
+	ID                 string    `json:"id"`
+	Name               string    `json:"name"`
+	Description        string    `json:"description"`
+	Compression        bool      `json:"compression"`
+	AutoEvictOldest    bool      `json:"auto_evict_oldest"`
+	TapeCount          int       `json:"tape_count"`
+	FileCount          int       `json:"file_count"`
+	TotalCapacityBytes int64     `json:"total_capacity_bytes"`
+	UsedBytes          int64     `json:"used_bytes"`
+	LiveBytes          int64     `json:"live_bytes"`
+	DeadBytes          int64     `json:"dead_bytes"`
+	CreatedAt          time.Time `json:"created_at"`
+	UpdatedAt          time.Time `json:"updated_at"`
+}
+
+// PoolInput holds the fields for CreatePool.
+type PoolInput struct {
+	Name            string `json:"name"`
+	Description     string `json:"description"`
+	Compression     bool   `json:"compression"`
+	AutoEvictOldest bool   `json:"auto_evict_oldest"`
+}
+
+// PoolUpdate holds optional fields for UpdatePool; nil fields are unchanged.
+type PoolUpdate struct {
+	Description     *string `json:"description,omitempty"`
+	Compression     *bool   `json:"compression,omitempty"`
+	AutoEvictOldest *bool   `json:"auto_evict_oldest,omitempty"`
+}
+
+// Tape is a labeled data cartridge known to the catalog.
+type Tape struct {
+	VolumeTag string `json:"volume_tag"`
+	PoolID    string `json:"pool_id"`
+	PoolName  string `json:"pool_name"`
+	PoolSeq   int    `json:"pool_seq"`
+	MediaType string `json:"media_type"`
+	// Status is the lifecycle status, reported as "offline" while the
+	// cartridge is absent (location_type "offline") and not damaged.
+	Status          string `json:"status"`
+	CapacityBytes   int64  `json:"capacity_bytes"`
+	UsedBytes       int64  `json:"used_bytes"`
+	LiveBytes       int64  `json:"live_bytes"`
+	DeadBytes       int64  `json:"dead_bytes"`
+	NextFileNumber  int    `json:"next_file_number"`
+	LocationType    string `json:"location_type"`
+	LocationAddress int    `json:"location_address"`
+	// Available reports that the cartridge is present and not damaged.
+	Available  bool       `json:"available"`
+	LastSeenAt *time.Time `json:"last_seen_at"`
+	UpdatedAt  time.Time  `json:"updated_at"`
+	// StoredStatus is the persisted lifecycle status (never "offline").
+	StoredStatus string `json:"-"`
+}
+
+// DiscoveredTape is one labeled cartridge seen in a hardware inventory.
+type DiscoveredTape struct {
+	VolumeTag       string
+	MediaType       string
+	CapacityBytes   int64
+	LocationType    string
+	LocationAddress int
+}
+
+// FileFragment is one contiguous part of a file stored as one tape file.
+type FileFragment struct {
+	ID             int64     `json:"id"`
+	FileID         string    `json:"file_id"`
+	FragmentIndex  int       `json:"fragment_index"`
+	VolumeTag      string    `json:"volume_tag"`
+	TapeFileNumber int       `json:"tape_file_number"`
+	FragmentOffset int64     `json:"fragment_offset"`
+	SizeBytes      int64     `json:"size_bytes"`
+	FragmentSHA256 string    `json:"fragment_sha256"`
+	CreatedAt      time.Time `json:"created_at"`
+}
+
+// FileRecord is an archived object with its fragments and availability.
+type FileRecord struct {
+	ID                string         `json:"id"`
+	PoolID            string         `json:"pool_id"`
+	PoolName          string         `json:"pool_name"`
+	ObjectKey         string         `json:"object_key"`
+	SizeBytes         int64          `json:"size_bytes"`
+	SHA256            string         `json:"sha256"`
+	ContentType       string         `json:"content_type"`
+	Compression       bool           `json:"compression"`
+	Status            string         `json:"status"`
+	Available         bool           `json:"available"`
+	UnavailableReason string         `json:"unavailable_reason"`
+	MissingVolumes    []string       `json:"missing_volumes"`
+	FragmentCount     int            `json:"fragment_count"`
+	VolumeTags        []string       `json:"volume_tags"`
+	Fragments         []FileFragment `json:"fragments"`
+	CreatedAt         time.Time      `json:"created_at"`
+	StoredAt          *time.Time     `json:"stored_at"`
+	DeletedAt         *time.Time     `json:"deleted_at"`
+}
+
+// FileListParams selects files for ListPoolFiles.
+type FileListParams struct {
+	PoolID         string
+	Prefix         string
+	Delimiter      string
+	Query          string
+	IncludeDeleted bool
+	Limit          int
+	Offset         int
+}
+
+// FolderEntry is a virtual folder derived from "/" in object keys.
+type FolderEntry struct {
+	Prefix     string `json:"prefix"`
+	Name       string `json:"name"`
+	FileCount  int    `json:"file_count"`
+	TotalBytes int64  `json:"total_bytes"`
+}
+
+// FileListResult is one page of ListPoolFiles; Total counts matching files.
+type FileListResult struct {
+	Prefix  string        `json:"prefix"`
+	Folders []FolderEntry `json:"folders"`
+	Files   []FileRecord  `json:"files"`
+	Total   int           `json:"total"`
+}
+
+// LiveFragment is a stored file's fragment together with its file metadata,
+// as needed to rewrite the fragment header during reorganization.
+type LiveFragment struct {
+	Fragment FileFragment
+	File     FileRecord
+}
+
+// FragmentPlacement is one destination piece of a relocated fragment.
+type FragmentPlacement struct {
+	VolumeTag      string
+	TapeFileNumber int
+	SizeBytes      int64
+	FragmentSHA256 string
+}
+
+// ScannedFragment is a fragment header and payload summary read by scan_tape.
+type ScannedFragment struct {
+	PoolName       string
+	VolumeTag      string
+	TapeFileNumber int
+	FileID         string
+	ObjectKey      string
+	ContentType    string
+	TotalFileSize  int64
+	FileSHA256     string
+	FragmentIndex  int
+	FragmentOffset int64
+	Compression    bool
+	CreatedAt      time.Time
+	SizeBytes      int64
+	FragmentSHA256 string
+}
+
+// Task is an asynchronous engine job.
+type Task struct {
+	ID                string     `json:"id"`
+	Type              string     `json:"type"`
+	PoolID            string     `json:"pool_id"`
+	PoolName          string     `json:"pool_name"`
+	FileID            string     `json:"file_id"`
+	ObjectKey         string     `json:"object_key"`
+	TargetVolumeTag   string     `json:"target_volume_tag"`
+	Status            string     `json:"status"`
+	Stage             string     `json:"stage"`
+	ProgressBytes     int64      `json:"progress_bytes"`
+	TotalBytes        int64      `json:"total_bytes"`
+	SpeedBps          int64      `json:"speed_bps"`
+	DriveID           string     `json:"drive_id"`
+	VolumeTag         string     `json:"volume_tag"`
+	StagingPath       string     `json:"-"`
+	DownloadExpiresAt *time.Time `json:"download_expires_at"`
+	DownloadReady     bool       `json:"download_ready"`
+	ErrorMessage      string     `json:"error_message"`
+	CreatedAt         time.Time  `json:"created_at"`
+	StartedAt         *time.Time `json:"started_at"`
+	FinishedAt        *time.Time `json:"finished_at"`
+	UpdatedAt         time.Time  `json:"updated_at"`
+}
+
+// TaskFilter selects tasks for ListTasks; empty fields match everything.
+type TaskFilter struct {
+	PoolID string
+	Type   string
+	Status string
+	Limit  int
+}
+
+// APIKeyPermission grants a pool_scoped key access to one pool.
+type APIKeyPermission struct {
+	PoolID   string `json:"pool_id"`
+	PoolName string `json:"pool_name"`
+	CanRead  bool   `json:"can_read"`
+	CanWrite bool   `json:"can_write"`
+}
+
+// APIKey is an API credential; the raw key is never stored.
+type APIKey struct {
+	ID          string             `json:"id"`
+	Name        string             `json:"name"`
+	KeyPrefix   string             `json:"key_prefix"`
+	Role        string             `json:"role"`
+	Permissions []APIKeyPermission `json:"permissions"`
+	LastUsedAt  *time.Time         `json:"last_used_at"`
+	CreatedAt   time.Time          `json:"created_at"`
+}
+
+// CanRead reports whether the key may read files in poolID.
+func (k APIKey) CanRead(poolID string) bool {
+	return k.allowed(poolID, func(p APIKeyPermission) bool { return p.CanRead })
+}
+
+// CanWrite reports whether the key may write files in poolID.
+func (k APIKey) CanWrite(poolID string) bool {
+	return k.allowed(poolID, func(p APIKeyPermission) bool { return p.CanWrite })
+}
+
+func (k APIKey) allowed(poolID string, check func(APIKeyPermission) bool) bool {
+	return k.Role == RoleFullAccess || slices.ContainsFunc(k.Permissions, func(p APIKeyPermission) bool {
+		return p.PoolID == poolID && check(p)
+	})
+}

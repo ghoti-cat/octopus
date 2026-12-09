@@ -1,0 +1,38 @@
+# Octopus Production Configuration (Linux SCSI Tape Library)
+
+[server]
+listen_addr = "0.0.0.0:8080"
+
+[storage]
+database_path = "/var/lib/octopus/octopus.db"
+staging_dir = "/var/lib/octopus/staging"
+restore_retention_hours = 24
+
+[auth]
+# Overridden by OCTOPUS_BOOTSTRAP_API_KEY when set; auto-generated on first boot if empty.
+bootstrap_api_key = ""
+
+[hardware]
+driver = "linux"
+mtx_binary = "mtx"
+mt_binary = "mt"
+changer_device = "/dev/sg2"
+default_tape_capacity_bytes = 2500000000000
+block_size_bytes = 262144
+command_timeout_sec = 600
+
+[[hardware.drives]]
+id = "drive-0"
+changer_address = 0
+device = "/dev/nst0"
+supported_media = ["L6", "L5"]
+enabled = true
+
+# Optional second drive inside a multi-drive changer (keep disabled for single-drive libraries
+# or standalone SCSI drives whose changer_address is not managed by changer_device).
+[[hardware.drives]]
+id = "drive-1"
+changer_address = 1
+device = "/dev/nst1"
+supported_media = ["L5"]
+enabled = false

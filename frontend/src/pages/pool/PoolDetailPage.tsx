@@ -1,0 +1,238 @@
+import { useCallback, useEffect, useState } from 'react';
+import { Link as RouterLink, useParams } from 'react-router-dom';
+import Alert from '@mui/material/Alert';
+import Box from '@mui/material/Box';
+import Button from '@mui/material/Button';
+import Card from '@mui/material/Card';
+import CardContent from '@mui/material/CardContent';
+import Chip from '@mui/material/Chip';
+import Stack from '@mui/material/Stack';
+import Tab from '@mui/material/Tab';
+import Tabs from '@mui/material/Tabs';
+import Typography from '@mui/material/Typography';
+import ArrowBackIcon from '@mui/icons-material/ArrowBack';
+import AutoFixHighOutlinedIcon from '@mui/icons-material/AutoFixHighOutlined';
+import EditOutlinedIcon from '@mui/icons-material/EditOutlined';
+import RefreshIcon from '@mui/icons-material/Refresh';
+import { api } from '../../api/client';
+import type { PoolDetailResponse, Task } from '../../api/types';
+import { useAuth } from '../../auth/context';
+import { CapacityBar } from '../../components/CapacityBar';
+import { FeedbackAlert } from '../../components/FeedbackAlert';
+import { PageHeader } from '../../components/PageHeader';
+import { useI18n } from '../../i18n/context';
+import { errorMessage } from '../../utils/format';
+import { PoolFormDialog } from '../PoolFormDialog';
+import { PoolFileBrowser } from './PoolFileBrowser';
+import { PoolTapeQueue } from './PoolTapeQueue';
+import { ReorganizeDialog } from './ReorganizeDialog';
+
+interface NoticeState {
+  message: string;
+  showTaskLink: boolean;
+}
+
+export function PoolDetailPage() {
+  const { poolName = '' } = useParams<{ poolName: string }>();
+  const decodedName = decodeURIComponent(poolName);
+  const { t } = useI18n();
+  const { isFullAccess } = useAuth();
+
+  const [detail, setDetail] = useState<PoolDetailResponse | null>(null);
+  const [tab, setTab] = useState<'files' | 'tapes'>('files');
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<NoticeState | null>(null);
+  const [editOpen, setEditOpen] = useState(false);
+  const [reorgOpen, setReorgOpen] = useState(false);
+
+  const load = useCallback(async () => {
+    if (!decodedName) return;
+    setLoading(true);
+    try {
+      const res = await api.getPool(decodedName);
+      setDetail(res);
+      setError(null);
+    } catch (err: unknown) {
+      setError(errorMessage(err));
+    } finally {
+      setLoading(false);
+    }
+  }, [decodedName]);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  const handleNotify = useCallback((message: string, showTaskLink = false) => {
+    setNotice({ message, showTaskLink });
+  }, []);
+
+  const handleReorgStarted = (task: Task) => {
+    handleNotify(t('reorg.started', { taskId: task.id }), true);
+    void load();
+  };
+
+  const pool = detail?.pool;
+  const hasNoTapes = Boolean(detail && detail.tapes.length === 0);
+
+  return (
+    <Box>
+      <PageHeader
+        title={pool?.name ?? decodedName}
+        subtitle={pool?.description || undefined}
+        actions={
+          <>
+            <Button component={RouterLink} to="/pools" variant="text" startIcon={<ArrowBackIcon />}>
+              {t('common.back')}
+            </Button>
+            <Button
+              variant="outlined"
+              startIcon={<RefreshIcon />}
+              onClick={() => void load()}
+              disabled={loading}
+            >
+              {t('common.refresh')}
+            </Button>
+            {isFullAccess && pool && (
+              <Button
+                variant="outlined"
+                startIcon={<EditOutlinedIcon />}
+                onClick={() => setEditOpen(true)}
+              >
+                {t('common.edit')}
+              </Button>
+            )}
+          </>
+        }
+      />
+
+      <FeedbackAlert
+        error={error}
+        success={notice?.message}
+        successAction={notice?.showTaskLink ? { label: t('tasks.viewQueue'), to: '/tasks' } : null}
+        onClearError={() => setError(null)}
+        onClearSuccess={() => setNotice(null)}
+      />
+
+      {hasNoTapes && (
+        <Alert
+          severity="warning"
+          sx={{ mb: 2.5 }}
+          action={
+            isFullAccess && tab !== 'tapes' ? (
+              <Button size="small" color="inherit" onClick={() => setTab('tapes')}>
+                {t('poolDetail.addTapesShortcut')}
+              </Button>
+            ) : undefined
+          }
+        >
+          {t('poolDetail.noTapesWarning')}
+        </Alert>
+      )}
+
+      {pool && (
+        <Card sx={{ mb: 3 }}>
+          <CardContent>
+            <Stack
+              direction={{ xs: 'column', md: 'row' }}
+              justifyContent="space-between"
+              alignItems={{ xs: 'flex-start', md: 'center' }}
+              spacing={2}
+            >
+              <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap alignItems="center">
+                <Chip
+                  size="small"
+                  color={pool.compression ? 'primary' : 'default'}
+                  variant={pool.compression ? 'filled' : 'outlined'}
+                  label={`${t('pools.policy.compression')}: ${
+                    pool.compression ? t('common.enabled') : t('common.disabled')
+                  }`}
+                />
+                <Chip
+                  size="small"
+                  color={pool.auto_evict_oldest ? 'warning' : 'default'}
+                  variant={pool.auto_evict_oldest ? 'filled' : 'outlined'}
+                  label={`${t('pools.policy.autoEvict')}: ${
+                    pool.auto_evict_oldest ? t('common.enabled') : t('common.disabled')
+                  }`}
+                />
+                <Typography variant="body2" color="text.secondary" sx={{ ml: 1 }}>
+                  {pool.tape_count} {t('pools.col.tapes')} · {pool.file_count}{' '}
+                  {t('pools.col.files')}
+                </Typography>
+              </Stack>
+
+              <Stack
+                direction={{ xs: 'column', sm: 'row' }}
+                spacing={1.5}
+                alignItems={{ xs: 'stretch', sm: 'center' }}
+                sx={{ width: { xs: '100%', md: 'auto' } }}
+              >
+                <Box sx={{ minWidth: 240, width: { xs: '100%', sm: 300 } }}>
+                  <CapacityBar
+                    liveBytes={pool.live_bytes}
+                    usedBytes={pool.used_bytes}
+                    totalBytes={pool.total_capacity_bytes}
+                  />
+                </Box>
+                {isFullAccess && pool.dead_bytes > 0 && (
+                  <Button
+                    size="small"
+                    variant="outlined"
+                    color="warning"
+                    startIcon={<AutoFixHighOutlinedIcon />}
+                    onClick={() => setReorgOpen(true)}
+                  >
+                    {t('poolDetail.reorgShortcut')}
+                  </Button>
+                )}
+              </Stack>
+            </Stack>
+          </CardContent>
+        </Card>
+      )}
+
+      <Box sx={{ borderBottom: 1, borderColor: 'divider', mb: 2.5 }}>
+        <Tabs value={tab} onChange={(_, next: 'files' | 'tapes') => setTab(next)}>
+          <Tab value="files" label={t('poolDetail.tab.files')} />
+          <Tab
+            value="tapes"
+            label={`${t('poolDetail.tab.tapes')} (${detail?.tapes.length ?? 0})`}
+          />
+        </Tabs>
+      </Box>
+
+      {tab === 'files' ? (
+        <PoolFileBrowser
+          poolName={decodedName}
+          onChanged={() => void load()}
+          onNotify={handleNotify}
+        />
+      ) : (
+        <PoolTapeQueue
+          poolName={decodedName}
+          tapes={detail?.tapes ?? []}
+          onChanged={() => void load()}
+          onNotify={handleNotify}
+        />
+      )}
+
+      {pool && (
+        <PoolFormDialog
+          open={editOpen}
+          editing={pool}
+          onClose={() => setEditOpen(false)}
+          onSaved={() => void load()}
+        />
+      )}
+
+      <ReorganizeDialog
+        open={reorgOpen}
+        poolName={decodedName}
+        onClose={() => setReorgOpen(false)}
+        onStarted={handleReorgStarted}
+      />
+    </Box>
+  );
+}

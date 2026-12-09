@@ -1,0 +1,720 @@
+package engine
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"math/rand/v2"
+	"os"
+	"path/filepath"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/ghoti-cat/octopus/internal/store"
+	"github.com/ghoti-cat/octopus/internal/tape"
+)
+
+const (
+	testBlock = 4096
+	// testCap holds 16 blocks: two 28 KiB fragments (header + 7 blocks each).
+	testCap   = 16 * testBlock
+	smallFile = 7 * testBlock
+)
+
+type rig struct {
+	t    *testing.T
+	ctx  context.Context
+	root string
+	st   *store.Store
+	lib  *tape.MockLibrary
+	eng  *Engine
+}
+
+type rigConfig struct {
+	tapes  []string
+	drives int
+	root   string // reuse an existing mock library and staging root
+}
+
+func newRig(t *testing.T, cfg rigConfig) *rig {
+	t.Helper()
+	ctx := t.Context()
+	root := cfg.root
+	if root == "" {
+		root = t.TempDir()
+	}
+	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "octopus.db"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	drives := make([]tape.MockDriveConfig, 0, cfg.drives)
+	for i := range cfg.drives {
+		drives = append(drives, tape.MockDriveConfig{ID: fmt.Sprintf("drive-%d", i), ChangerAddress: i})
+	}
+	lib, err := tape.NewMockLibrary(tape.MockConfig{
+		RootDir: filepath.Join(root, "mock"), SlotCount: len(cfg.tapes) + 4, TapeCapacityBytes: testCap,
+		InitialTapes: cfg.tapes, Drives: drives,
+	})
+	if err != nil {
+		t.Fatalf("mock library: %v", err)
+	}
+	eng, err := New(st, lib, lib.Drives(), Options{
+		StagingDir: filepath.Join(root, "staging"), BlockSize: testBlock, RestoreRetention: time.Hour,
+		ProgressInterval: time.Millisecond, PollInterval: 20 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatalf("engine: %v", err)
+	}
+	if err := eng.Start(ctx); err != nil {
+		t.Fatalf("start engine: %v", err)
+	}
+	t.Cleanup(eng.Close)
+	return &rig{t: t, ctx: ctx, root: root, st: st, lib: lib, eng: eng}
+}
+
+func (r *rig) pool(name string, autoEvict bool, tags ...string) store.Pool {
+	r.t.Helper()
+	p, err := r.st.CreatePool(r.ctx, store.PoolInput{Name: name, AutoEvictOldest: autoEvict})
+	if err != nil {
+		r.t.Fatalf("create pool: %v", err)
+	}
+	if _, err := r.st.AssignTapesToPool(r.ctx, p.ID, tags); err != nil {
+		r.t.Fatalf("assign tapes: %v", err)
+	}
+	return p
+}
+
+func testData(n int, seed uint64) []byte {
+	rng := rand.New(rand.NewPCG(seed, seed^0x9e3779b97f4a7c15))
+	b := make([]byte, n)
+	for i := range b {
+		b[i] = byte(rng.Uint32())
+	}
+	return b
+}
+
+func (r *rig) wait(id, want string) store.Task {
+	r.t.Helper()
+	deadline := time.Now().Add(30 * time.Second)
+	for time.Now().Before(deadline) {
+		task, err := r.st.GetTask(r.ctx, id)
+		if err != nil {
+			r.t.Fatalf("get task: %v", err)
+		}
+		switch task.Status {
+		case store.TaskStatusSucceeded, store.TaskStatusFailed, store.TaskStatusCancelled:
+			if task.Status != want {
+				r.t.Fatalf("task %s (%s) ended %s, want %s: %s", id, task.Type, task.Status, want, task.ErrorMessage)
+			}
+			return task
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	r.t.Fatalf("task %s did not finish", id)
+	return store.Task{}
+}
+
+func (r *rig) archive(pool store.Pool, key string, data []byte) store.FileRecord {
+	r.t.Helper()
+	task, file, err := r.eng.SubmitArchive(r.ctx, pool.ID, key, "application/octet-stream", bytes.NewReader(data))
+	if err != nil {
+		r.t.Fatalf("submit archive: %v", err)
+	}
+	r.wait(task.ID, store.TaskStatusSucceeded)
+	return r.file(file.ID)
+}
+
+func (r *rig) file(id string) store.FileRecord {
+	r.t.Helper()
+	f, err := r.st.GetFile(r.ctx, id)
+	if err != nil {
+		r.t.Fatalf("get file: %v", err)
+	}
+	return f
+}
+
+func (r *rig) tape(tag string) store.Tape {
+	r.t.Helper()
+	t, err := r.st.GetTape(r.ctx, tag)
+	if err != nil {
+		r.t.Fatalf("get tape: %v", err)
+	}
+	return t
+}
+
+func (r *rig) restore(f store.FileRecord, want []byte) {
+	r.t.Helper()
+	task, err := r.eng.SubmitRestore(r.ctx, f.PoolID, f.ID)
+	if err != nil {
+		r.t.Fatalf("submit restore: %v", err)
+	}
+	task = r.wait(task.ID, store.TaskStatusSucceeded)
+	if !task.DownloadReady {
+		r.t.Fatalf("restore task not download ready")
+	}
+	_, path, err := r.eng.DownloadPath(r.ctx, task.ID)
+	if err != nil {
+		r.t.Fatalf("download path: %v", err)
+	}
+	got, err := os.ReadFile(path)
+	if err != nil {
+		r.t.Fatalf("read restore: %v", err)
+	}
+	if !bytes.Equal(got, want) {
+		r.t.Fatalf("restored %s: %d bytes differ from original %d bytes", f.ObjectKey, len(got), len(want))
+	}
+	sum := sha256.Sum256(got)
+	if hex.EncodeToString(sum[:]) != f.SHA256 {
+		r.t.Fatalf("restored SHA-256 mismatch")
+	}
+}
+
+func (r *rig) softDelete(f store.FileRecord) {
+	r.t.Helper()
+	if err := r.st.SoftDeleteFile(r.ctx, f.PoolID, f.ID); err != nil {
+		r.t.Fatalf("soft delete: %v", err)
+	}
+}
+
+// unloadAll returns every loaded cartridge to a slot.
+func (r *rig) unloadAll() {
+	r.t.Helper()
+	for _, d := range r.lib.Drives() {
+		if _, err := r.eng.UnloadDrive(r.ctx, d.ID(), 0); err != nil && !errors.Is(err, tape.ErrDriveEmpty) {
+			r.t.Fatalf("unload %s: %v", d.ID(), err)
+		}
+	}
+}
+
+func (r *rig) tapeFiles(tag string) []string {
+	r.t.Helper()
+	entries, err := os.ReadDir(filepath.Join(r.root, "mock", "tapes", tag))
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		r.t.Fatalf("read tape dir: %v", err)
+	}
+	var out []string
+	for _, e := range entries {
+		info, err := e.Info()
+		if err != nil {
+			r.t.Fatalf("stat: %v", err)
+		}
+		out = append(out, fmt.Sprintf("%s:%d:%d", e.Name(), info.Size(), info.ModTime().UnixNano()))
+	}
+	return out
+}
+
+func (r *rig) poolSeq(poolID string) []string {
+	r.t.Helper()
+	tapes, err := r.st.ListPoolTapes(r.ctx, poolID)
+	if err != nil {
+		r.t.Fatalf("list pool tapes: %v", err)
+	}
+	out := make([]string, len(tapes))
+	for i, t := range tapes {
+		out[i] = t.VolumeTag
+	}
+	return out
+}
+
+func (r *rig) reorganize(poolID string, force bool) ReorganizePlan {
+	r.t.Helper()
+	task, plan, err := r.eng.SubmitReorganize(r.ctx, poolID, force)
+	if err != nil {
+		r.t.Fatalf("submit reorganize: %v", err)
+	}
+	r.wait(task.ID, store.TaskStatusSucceeded)
+	return plan
+}
+
+func fragmentPlaces(f store.FileRecord) []string {
+	out := make([]string, len(f.Fragments))
+	for i, fr := range f.Fragments {
+		out[i] = fmt.Sprintf("%d@%d:%s#%d", fr.FragmentIndex, fr.FragmentOffset, fr.VolumeTag, fr.TapeFileNumber)
+	}
+	return out
+}
+
+func TestArchiveSpansTapesOnENOSPCAndRestoreVerifies(t *testing.T) {
+	r := newRig(t, rigConfig{tapes: []string{"OCT001L6", "OCT002L6"}, drives: 1})
+	p := r.pool("vm", false, "OCT001L6", "OCT002L6")
+	data := testData(25*testBlock+123, 1)
+	f := r.archive(p, "/pve/vm-101.vma", data)
+
+	if f.Status != store.FileStatusStored || f.ObjectKey != "pve/vm-101.vma" {
+		t.Fatalf("file = %s %q", f.Status, f.ObjectKey)
+	}
+	want := []string{"0@0:OCT001L6#0", fmt.Sprintf("1@%d:OCT002L6#0", 15*testBlock)}
+	if got := fragmentPlaces(f); !slices.Equal(got, want) {
+		t.Fatalf("fragments = %v, want %v", got, want)
+	}
+	if st := r.tape("OCT001L6").Status; st != store.TapeStatusFull {
+		t.Fatalf("first tape status = %s, want full", st)
+	}
+	if st := r.tape("OCT002L6").Status; st != store.TapeStatusWritable {
+		t.Fatalf("second tape status = %s, want writable", st)
+	}
+	r.restore(f, data)
+	if entries, _ := os.ReadDir(filepath.Join(r.root, "staging", uploadsDir)); len(entries) != 0 {
+		t.Fatalf("staged upload not removed: %d entries", len(entries))
+	}
+}
+
+func TestArchiveFailsWithoutWritableTape(t *testing.T) {
+	r := newRig(t, rigConfig{tapes: []string{"OCT001L6"}, drives: 1})
+	p := r.pool("vm", false, "OCT001L6")
+	r.archive(p, "a", testData(smallFile, 1))
+	r.archive(p, "b", testData(smallFile, 2))
+	task, file, err := r.eng.SubmitArchive(r.ctx, p.ID, "c", "", bytes.NewReader(testData(smallFile, 3)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	task = r.wait(task.ID, store.TaskStatusFailed)
+	if f := r.file(file.ID); f.Status != store.FileStatusFailed {
+		t.Fatalf("file status = %s, want failed (%s)", f.Status, task.ErrorMessage)
+	}
+}
+
+func TestScanTapeRebuildsCatalogOnFreshDatabase(t *testing.T) {
+	tags := []string{"OCT001L6", "OCT002L6"}
+	r := newRig(t, rigConfig{tapes: tags, drives: 1})
+	p := r.pool("vm-backups", false, tags...)
+	big := testData(20*testBlock, 7)
+	small := testData(3*testBlock+5, 8)
+	fBig := r.archive(p, "pve/big.bin", big)
+	fSmall := r.archive(p, "pve/small.bin", small)
+	r.unloadAll()
+	r.eng.Close()
+
+	fresh := newRig(t, rigConfig{tapes: tags, drives: 1, root: r.root})
+	for _, tag := range tags {
+		task, err := fresh.eng.SubmitScan(fresh.ctx, tag)
+		if err != nil {
+			t.Fatalf("submit scan: %v", err)
+		}
+		fresh.wait(task.ID, store.TaskStatusSucceeded)
+	}
+	pool, err := fresh.st.GetPool(fresh.ctx, "vm-backups")
+	if err != nil {
+		t.Fatalf("pool not rebuilt: %v", err)
+	}
+	if got := fresh.poolSeq(pool.ID); !slices.Equal(got, tags) {
+		t.Fatalf("pool tapes = %v", got)
+	}
+	for _, c := range []struct {
+		orig store.FileRecord
+		data []byte
+	}{{fBig, big}, {fSmall, small}} {
+		f := fresh.file(c.orig.ID)
+		if f.Status != store.FileStatusStored || f.SHA256 != c.orig.SHA256 || f.ObjectKey != c.orig.ObjectKey {
+			t.Fatalf("rebuilt file = %+v", f)
+		}
+		if got, want := fragmentPlaces(f), fragmentPlaces(c.orig); !slices.Equal(got, want) {
+			t.Fatalf("rebuilt fragments = %v, want %v", got, want)
+		}
+		fresh.restore(f, c.data)
+	}
+	t2 := fresh.tape("OCT002L6")
+	if want := r.tape("OCT002L6"); t2.NextFileNumber != want.NextFileNumber || t2.UsedBytes != want.UsedBytes {
+		t.Fatalf("rebuilt tape counters next=%d used=%d, want next=%d used=%d", t2.NextFileNumber, t2.UsedBytes, want.NextFileNumber, want.UsedBytes)
+	}
+}
+
+func TestUnlabeledAndCleaningCartridgesRejected(t *testing.T) {
+	r := newRig(t, rigConfig{tapes: []string{"OCT001L6", "", "CLNU00L1"}, drives: 1})
+	tapes, err := r.st.ListTapes(r.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(tapes) != 1 || tapes[0].VolumeTag != "OCT001L6" {
+		t.Fatalf("catalog tapes = %+v, want only OCT001L6", tapes)
+	}
+	p := r.pool("vm", false, "OCT001L6")
+	if _, err := r.st.AssignTapesToPool(r.ctx, p.ID, []string{"CLNU00L1"}); err == nil {
+		t.Fatal("cleaning cartridge assigned to pool")
+	}
+	hw, err := r.eng.Hardware(r.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reasons := map[int]string{}
+	for _, s := range hw.Changer.Slots {
+		if s.Unsupported {
+			reasons[s.Address] = s.Reason
+		}
+	}
+	if reasons[2] != tape.ReasonUnlabeled || reasons[3] != tape.ReasonCleaning {
+		t.Fatalf("unsupported slots = %v", reasons)
+	}
+	for _, slot := range []int{2, 3} {
+		if _, err := r.eng.LoadDrive(r.ctx, "drive-0", slot); !errors.Is(err, tape.ErrUnsupportedMedia) {
+			t.Fatalf("load slot %d: err = %v, want ErrUnsupportedMedia", slot, err)
+		}
+	}
+	if _, err := r.eng.LoadDrive(r.ctx, "drive-0", 1); err != nil {
+		t.Fatalf("load data cartridge: %v", err)
+	}
+	if _, err := r.eng.LoadDrive(r.ctx, "missing", 1); !errors.Is(err, ErrDriveNotFound) {
+		t.Fatalf("unknown drive err = %v", err)
+	}
+}
+
+func TestAutoEvictOldestReusesWholeTapeFromBOT(t *testing.T) {
+	r := newRig(t, rigConfig{tapes: []string{"OCT001L6", "OCT002L6"}, drives: 1})
+	p := r.pool("cctv", true, "OCT001L6", "OCT002L6")
+	var files []store.FileRecord
+	var datas [][]byte
+	for i := range 5 {
+		d := testData(smallFile, uint64(10+i))
+		datas = append(datas, d)
+		files = append(files, r.archive(p, fmt.Sprintf("cam/%d.mp4", i), d))
+		time.Sleep(5 * time.Millisecond) // distinct created_at for FIFO order
+	}
+	// The two oldest files were evicted; their records are purged together
+	// with the reset tape's catalog state.
+	for i := range 2 {
+		if _, err := r.st.GetFile(r.ctx, files[i].ID); !errors.Is(err, store.ErrNotFound) {
+			t.Fatalf("evicted file %d still in catalog: %v", i, err)
+		}
+	}
+	for i := 2; i < 5; i++ {
+		if got := r.file(files[i].ID).Status; got != store.FileStatusStored {
+			t.Fatalf("file %d status = %s, want stored", i, got)
+		}
+	}
+	if got := fragmentPlaces(r.file(files[4].ID)); !slices.Equal(got, []string{"0@0:OCT001L6#0"}) {
+		t.Fatalf("newest file fragments = %v, want BOT of OCT001L6", got)
+	}
+	if got := r.poolSeq(p.ID); !slices.Equal(got, []string{"OCT002L6", "OCT001L6"}) {
+		t.Fatalf("pool_seq = %v, want recycled tape at tail", got)
+	}
+	if n := len(r.tapeFiles("OCT001L6")); n != 1 {
+		t.Fatalf("recycled tape has %d tape files, want 1 (BOT overwrite)", n)
+	}
+	r.restore(r.file(files[2].ID), datas[2])
+	r.restore(r.file(files[4].ID), datas[4])
+}
+
+func TestSoftDeleteAndZeroIOBlankResetLeaveTapeUntouched(t *testing.T) {
+	r := newRig(t, rigConfig{tapes: []string{"OCT001L6", "OCT002L6"}, drives: 1})
+	p := r.pool("vm", false, "OCT001L6", "OCT002L6")
+	f1 := r.archive(p, "a.bin", testData(smallFile, 1))
+	r.unloadAll()
+	before := r.tapeFiles("OCT001L6")
+	r.softDelete(f1)
+	if got := r.tapeFiles("OCT001L6"); !slices.Equal(got, before) {
+		t.Fatalf("soft delete touched tape: %v -> %v", before, got)
+	}
+	if tp := r.tape("OCT001L6"); tp.LiveBytes != 0 || tp.UsedBytes == 0 || tp.NextFileNumber != 1 {
+		t.Fatalf("after soft delete tape = %+v", tp)
+	}
+
+	plan := r.reorganize(p.ID, false)
+	if plan.Strategy != StrategyZeroIO || !slices.Equal(plan.ZeroIOTapes, []string{"OCT001L6"}) {
+		t.Fatalf("plan = %+v", plan)
+	}
+	tp := r.tape("OCT001L6")
+	if tp.Status != store.TapeStatusBlank || tp.UsedBytes != 0 || tp.NextFileNumber != 0 {
+		t.Fatalf("after reset tape = %+v", tp)
+	}
+	if got := r.tapeFiles("OCT001L6"); !slices.Equal(got, before) {
+		t.Fatalf("zero-I/O reset touched tape: %v -> %v", before, got)
+	}
+	hw, err := r.eng.Hardware(r.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if hw.Drives[0].Loaded {
+		t.Fatalf("zero-I/O reset mounted a tape: %+v", hw.Drives[0])
+	}
+	if got := r.poolSeq(p.ID); !slices.Equal(got, []string{"OCT002L6", "OCT001L6"}) {
+		t.Fatalf("pool_seq = %v", got)
+	}
+	// The next write to the blank tape rewinds to BOT and overwrites residue.
+	if err := r.st.SetTapeStatus(r.ctx, "OCT002L6", store.TapeStatusFull); err != nil {
+		t.Fatal(err)
+	}
+	data := testData(3*testBlock, 2)
+	f2 := r.archive(p, "b.bin", data)
+	if got := fragmentPlaces(f2); !slices.Equal(got, []string{"0@0:OCT001L6#0"}) {
+		t.Fatalf("fragments = %v", got)
+	}
+	if n := len(r.tapeFiles("OCT001L6")); n != 1 {
+		t.Fatalf("tape files = %d, want 1", n)
+	}
+	r.restore(f2, data)
+}
+
+// fragmentedPool fills two tapes with two files each and soft-deletes the
+// first file on each, leaving 50% dead space per tape.
+func fragmentedPool(r *rig, tags ...string) (store.Pool, []store.FileRecord, [][]byte) {
+	p := r.pool("vm", false, tags...)
+	var files []store.FileRecord
+	var datas [][]byte
+	for i := range 4 {
+		d := testData(smallFile, uint64(100+i))
+		datas = append(datas, d)
+		files = append(files, r.archive(p, fmt.Sprintf("f%d", i), d))
+		time.Sleep(5 * time.Millisecond)
+	}
+	r.softDelete(files[0])
+	r.softDelete(files[2])
+	return p, files, datas
+}
+
+func TestReorganizeTwoDrivesStreamsDriveToDrive(t *testing.T) {
+	r := newRig(t, rigConfig{tapes: []string{"OCT001L6", "OCT002L6", "OCT003L6"}, drives: 2})
+	p, files, datas := fragmentedPool(r, "OCT001L6", "OCT002L6", "OCT003L6")
+
+	plan, err := r.eng.PlanReorganize(r.ctx, p.ID, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if plan.Strategy != StrategyPackToBlank || !slices.Equal(plan.SourceTapes, []string{"OCT001L6", "OCT002L6"}) ||
+		!slices.Equal(plan.TargetTapes, []string{"OCT003L6"}) || plan.BlankTapesFreed != 1 ||
+		!slices.Equal(plan.ProposedPoolSeq, []string{"OCT003L6", "OCT001L6", "OCT002L6"}) {
+		t.Fatalf("plan = %+v", plan)
+	}
+	r.reorganize(p.ID, false)
+	if d, s := r.eng.relocated.direct.Load(), r.eng.relocated.staged.Load(); d != 2 || s != 0 {
+		t.Fatalf("relocated direct=%d staged=%d, want 2/0", d, s)
+	}
+	if got := r.poolSeq(p.ID); !slices.Equal(got, []string{"OCT003L6", "OCT001L6", "OCT002L6"}) {
+		t.Fatalf("pool_seq = %v", got)
+	}
+	for _, tag := range []string{"OCT001L6", "OCT002L6"} {
+		if tp := r.tape(tag); tp.Status != store.TapeStatusBlank || tp.UsedBytes != 0 {
+			t.Fatalf("evacuated %s = %+v", tag, tp)
+		}
+		if len(r.tapeFiles(tag)) == 0 {
+			t.Fatalf("evacuated %s was physically erased", tag)
+		}
+	}
+	if tp := r.tape("OCT003L6"); tp.Status != store.TapeStatusWritable && tp.Status != store.TapeStatusFull {
+		t.Fatalf("target = %+v", tp)
+	}
+	for _, i := range []int{1, 3} {
+		f := r.file(files[i].ID)
+		if f.Fragments[0].VolumeTag != "OCT003L6" {
+			t.Fatalf("file %d not relocated: %v", i, fragmentPlaces(f))
+		}
+		r.restore(f, datas[i])
+	}
+	if _, err := r.st.GetFile(r.ctx, files[0].ID); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("dead record not purged: %v", err)
+	}
+}
+
+func TestReorganizeOneDriveFallsBackToStaging(t *testing.T) {
+	r := newRig(t, rigConfig{tapes: []string{"OCT001L6", "OCT002L6", "OCT003L6"}, drives: 1})
+	p, files, datas := fragmentedPool(r, "OCT001L6", "OCT002L6", "OCT003L6")
+	r.reorganize(p.ID, true)
+	if d, s := r.eng.relocated.direct.Load(), r.eng.relocated.staged.Load(); d != 0 || s != 2 {
+		t.Fatalf("relocated direct=%d staged=%d, want 0/2", d, s)
+	}
+	if got := r.poolSeq(p.ID); !slices.Equal(got, []string{"OCT003L6", "OCT001L6", "OCT002L6"}) {
+		t.Fatalf("pool_seq = %v", got)
+	}
+	r.restore(r.file(files[1].ID), datas[1])
+	r.restore(r.file(files[3].ID), datas[3])
+	if entries, _ := os.ReadDir(filepath.Join(r.root, "staging", reorgDir)); len(entries) != 0 {
+		t.Fatalf("reorganize staging not cleaned: %d entries", len(entries))
+	}
+}
+
+func TestReorganizeStagesMinSourceWhenNoDestination(t *testing.T) {
+	r := newRig(t, rigConfig{tapes: []string{"OCT001L6", "OCT002L6"}, drives: 1})
+	p, files, datas := fragmentedPool(r, "OCT001L6", "OCT002L6")
+	plan := r.reorganize(p.ID, false)
+	if plan.Strategy != StrategyStageMinSource || !slices.Equal(plan.TargetTapes, []string{"OCT001L6"}) {
+		t.Fatalf("plan = %+v", plan)
+	}
+	f1, f3 := r.file(files[1].ID), r.file(files[3].ID)
+	if got := append(fragmentPlaces(f1), fragmentPlaces(f3)...); !slices.Equal(got, []string{"0@0:OCT001L6#0", "0@0:OCT001L6#1"}) {
+		t.Fatalf("fragments = %v", got)
+	}
+	if tp := r.tape("OCT002L6"); tp.Status != store.TapeStatusBlank {
+		t.Fatalf("OCT002L6 = %+v", tp)
+	}
+	if got := r.poolSeq(p.ID); !slices.Equal(got, []string{"OCT001L6", "OCT002L6"}) {
+		t.Fatalf("pool_seq = %v", got)
+	}
+	r.restore(f1, datas[1])
+	r.restore(f3, datas[3])
+}
+
+func TestReorganizeRelocatesSpannedFragmentOnly(t *testing.T) {
+	r := newRig(t, rigConfig{tapes: []string{"OCT001L6", "OCT002L6", "OCT003L6"}, drives: 2})
+	p := r.pool("vm", false, "OCT001L6", "OCT002L6", "OCT003L6")
+	f0 := r.archive(p, "old.bin", testData(smallFile, 1))
+	spanData := testData(12*testBlock, 2)
+	span := r.archive(p, "span.bin", spanData)
+	tailData := testData(smallFile, 3)
+	tail := r.archive(p, "tail.bin", tailData)
+	if got := fragmentPlaces(span); !slices.Equal(got, []string{"0@0:OCT001L6#1", "1@28672:OCT002L6#0"}) {
+		t.Fatalf("span fragments = %v", got)
+	}
+	r.softDelete(f0)
+
+	plan := r.reorganize(p.ID, false)
+	if plan.Strategy != StrategyAppendToWritable || !slices.Equal(plan.SourceTapes, []string{"OCT001L6"}) {
+		t.Fatalf("plan = %+v", plan)
+	}
+	got := r.file(span.ID)
+	// Fragment 0 is split across the clean writable tail of OCT002L6 and the
+	// blank OCT003L6; fragment 1 on the untouched tape is never rewritten.
+	want := []string{"0@0:OCT002L6#2", "0@4096:OCT003L6#0", "1@28672:OCT002L6#0"}
+	if p := fragmentPlaces(got); !slices.Equal(p, want) {
+		t.Fatalf("span fragments = %v, want %v", p, want)
+	}
+	r.restore(got, spanData)
+	r.restore(r.file(tail.ID), tailData)
+	if got := r.poolSeq(p.ID); !slices.Equal(got, []string{"OCT002L6", "OCT003L6", "OCT001L6"}) {
+		t.Fatalf("pool_seq = %v", got)
+	}
+}
+
+func TestPlanSkipsTapesBelowBenefitThresholdUnlessForced(t *testing.T) {
+	mk := func(tag string, seq int, live, used int64, frags int, status string) *tapeInfo {
+		return &tapeInfo{
+			t:      store.Tape{VolumeTag: tag, PoolSeq: seq, LiveBytes: live, UsedBytes: used, CapacityBytes: 1000_000, Status: status, Available: true},
+			usable: true, liveFrags: frags, reclaimable: max(0, used-live-int64(frags)*store.FragmentOverheadBytes),
+			oldest: time.Unix(int64(seq), 0),
+		}
+	}
+	infos := []*tapeInfo{
+		mk("A", 1, 900_000, 950_000, 1, store.TapeStatusFull),     // ~46 KB dead: below 20%
+		mk("B", 2, 500_000, 600_000, 1, store.TapeStatusWritable), // ~96 KB dead: below 20%
+		mk("C", 3, 0, 0, 0, store.TapeStatusBlank),
+	}
+	plan := planReorganize(store.Pool{ID: "p", Name: "p"}, infos, false)
+	if plan.CanReorganize || len(plan.SourceTapes) != 0 {
+		t.Fatalf("plan = %+v, want nothing to do", plan)
+	}
+	forced := planReorganize(store.Pool{ID: "p", Name: "p"}, infos, true)
+	if !forced.CanReorganize || !slices.Equal(forced.SourceTapes, []string{"B", "A"}) {
+		t.Fatalf("forced plan = %+v", forced)
+	}
+}
+
+func TestRestoreRejectsUnavailableFileAndRecovers(t *testing.T) {
+	r := newRig(t, rigConfig{tapes: []string{"OCT001L6", "OCT002L6"}, drives: 1})
+	p := r.pool("vm", false, "OCT001L6", "OCT002L6")
+	data := testData(20*testBlock, 5)
+	f := r.archive(p, "span.bin", data)
+	r.unloadAll()
+	if err := r.lib.RemoveCartridge("OCT002L6"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.eng.SyncHardware(r.ctx); err != nil {
+		t.Fatal(err)
+	}
+	_, err := r.eng.SubmitRestore(r.ctx, p.ID, f.ID)
+	ue, ok := errors.AsType[*UnavailableError](err)
+	if !ok || !slices.Equal(ue.MissingVolumes, []string{"OCT002L6"}) {
+		t.Fatalf("restore err = %v, want UnavailableError for OCT002L6", err)
+	}
+	if err := r.lib.InsertCartridge(2, "OCT002L6"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.eng.SyncHardware(r.ctx); err != nil {
+		t.Fatal(err)
+	}
+	r.restore(r.file(f.ID), data)
+}
+
+func TestCancelQueuedArchive(t *testing.T) {
+	r := newRig(t, rigConfig{tapes: []string{"OCT001L6"}, drives: 1})
+	p := r.pool("vm", false, "OCT001L6")
+	unlock, err := r.eng.sched.lockPool(r.ctx, p.ID, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	task, file, err := r.eng.SubmitArchive(r.ctx, p.ID, "a", "", bytes.NewReader(testData(100, 1)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.eng.Cancel(r.ctx, task.ID); err != nil {
+		t.Fatal(err)
+	}
+	unlock()
+	r.wait(task.ID, store.TaskStatusCancelled)
+	if f := r.file(file.ID); f.Status != store.FileStatusFailed {
+		t.Fatalf("file status = %s", f.Status)
+	}
+	if _, err := r.eng.Cancel(r.ctx, task.ID); !errors.Is(err, ErrTaskFinished) {
+		t.Fatalf("second cancel err = %v", err)
+	}
+}
+
+func TestSkipWriter(t *testing.T) {
+	var buf bytes.Buffer
+	w := &skipWriter{skip: 5, w: &buf}
+	for _, s := range []string{"abc", "defgh", "ij"} {
+		if n, err := w.Write([]byte(s)); err != nil || n != len(s) {
+			t.Fatalf("write %q = %d, %v", s, n, err)
+		}
+	}
+	if buf.String() != "fghij" {
+		t.Fatalf("got %q", buf.String())
+	}
+}
+
+func TestSchedulerExcludesDriveAbsentFromChangerAndValidatesUnloadSlot(t *testing.T) {
+	ctx := t.Context()
+	root := t.TempDir()
+	st, err := store.Open(ctx, filepath.Join(root, "octopus.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+
+	lib, err := tape.NewMockLibrary(tape.MockConfig{
+		RootDir: filepath.Join(root, "mock"), SlotCount: 4, TapeCapacityBytes: testCap,
+		InitialTapes: []string{"OCT001L5", "OCT002L5"},
+		Drives:       []tape.MockDriveConfig{{ID: "drive-0", ChangerAddress: 0, SupportedMedia: []string{"L6", "L5"}}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ghost, err := tape.NewLinuxDrive(tape.LinuxDriveConfig{
+		ID: "drive-standalone", ChangerAddress: 99, Device: "/dev/nst99", SupportedMedia: []string{"L5"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	drives := append(lib.Drives(), ghost)
+	eng, err := New(st, lib, drives, Options{
+		StagingDir: filepath.Join(root, "staging"), BlockSize: testBlock, PollInterval: 20 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := eng.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(eng.Close)
+
+	rg := &rig{t: t, ctx: ctx, root: root, st: st, lib: lib, eng: eng}
+	p := rg.pool("hw-pool", false, "OCT001L5", "OCT002L5")
+	// Archive onto both tapes: even when drive-0 holds OCT001L5 and ghost
+	// appears "empty", scheduling must stay on drive-0 and never touch ghost.
+	d1 := testData(smallFile, 1)
+	d2 := testData(12*testBlock, 2)
+	f1 := rg.archive(p, "a.bin", d1)
+	f2 := rg.archive(p, "b.bin", d2)
+	rg.restore(f1, d1)
+	rg.restore(f2, d2)
+
+	// Unloading into an occupied or invalid slot must fail cleanly.
+	if _, err := eng.UnloadDrive(ctx, "drive-0", 1); !errors.Is(err, tape.ErrSlotFull) {
+		t.Fatalf("unload into occupied slot = %v, want ErrSlotFull", err)
+	}
+	if _, err := eng.UnloadDrive(ctx, "drive-0", 99); !errors.Is(err, tape.ErrInvalidAddress) {
+		t.Fatalf("unload into invalid slot = %v, want ErrInvalidAddress", err)
+	}
+}

@@ -1,0 +1,310 @@
+import { render, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { MemoryRouter, Route, Routes } from 'react-router-dom';
+import { describe, expect, it, vi } from 'vitest';
+import { AuthProvider } from '../auth/AuthProvider';
+import { API_KEY_STORAGE_KEY } from '../auth/context';
+import { I18nProvider } from '../i18n/I18nProvider';
+import { PoolDetailPage } from '../pages/pool/PoolDetailPage';
+import { ThemeModeProvider } from '../theme/ThemeModeProvider';
+
+function jsonResponse(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { 'Content-Type': 'application/json' },
+  });
+}
+
+function renderPoolDetail(poolName = 'vm-backups') {
+  return render(
+    <I18nProvider>
+      <ThemeModeProvider>
+        <AuthProvider>
+          <MemoryRouter initialEntries={[`/pools/${poolName}`]}>
+            <Routes>
+              <Route path="/pools/:poolName" element={<PoolDetailPage />} />
+            </Routes>
+          </MemoryRouter>
+        </AuthProvider>
+      </ThemeModeProvider>
+    </I18nProvider>,
+  );
+}
+
+const adminMe = {
+  id: 'k1',
+  name: 'Admin',
+  key_prefix: 'oct_admi',
+  role: 'full_access',
+  permissions: [],
+  created_at: '2026-12-08T00:00:00Z',
+};
+
+const poolDetailFixture = {
+  pool: {
+    id: 'p1',
+    name: 'vm-backups',
+    description: 'Proxmox VE nightly backups',
+    compression: false,
+    auto_evict_oldest: true,
+    created_at: '2026-12-08T00:00:00Z',
+    updated_at: '2026-12-08T00:00:00Z',
+    tape_count: 2,
+    file_count: 2,
+    total_capacity_bytes: 200_000_000,
+    used_bytes: 120_000_000,
+    live_bytes: 70_000_000,
+    dead_bytes: 50_000_000,
+  },
+  tapes: [
+    {
+      volume_tag: 'OCT001L6',
+      pool_id: 'p1',
+      pool_seq: 1,
+      media_type: 'L6',
+      status: 'full',
+      capacity_bytes: 100_000_000,
+      used_bytes: 95_000_000,
+      live_bytes: 45_000_000,
+      next_file_number: 5,
+      location_type: 'slot',
+      location_address: 1,
+      last_seen_at: '2026-12-08T00:00:00Z',
+      updated_at: '2026-12-08T00:00:00Z',
+    },
+    {
+      volume_tag: 'OCT002L6',
+      pool_id: 'p1',
+      pool_seq: 2,
+      media_type: 'L6',
+      status: 'writable',
+      capacity_bytes: 100_000_000,
+      used_bytes: 25_000_000,
+      live_bytes: 25_000_000,
+      next_file_number: 2,
+      location_type: 'slot',
+      location_address: 2,
+      last_seen_at: '2026-12-08T00:00:00Z',
+      updated_at: '2026-12-08T00:00:00Z',
+    },
+  ],
+};
+
+describe('pool detail workflows', () => {
+  it('navigates pseudo-folder breadcrumbs and disables Restore on unavailable files', async () => {
+    vi.spyOn(window.navigator, 'language', 'get').mockReturnValue('en-US');
+    window.localStorage.setItem(API_KEY_STORAGE_KEY, 'oct_admin');
+    const user = userEvent.setup();
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation((input) => {
+      const url = String(input);
+      if (url.endsWith('/api/v1/auth/me')) return Promise.resolve(jsonResponse(adminMe));
+      if (url.endsWith('/api/v1/pools/vm-backups')) {
+        return Promise.resolve(jsonResponse(poolDetailFixture));
+      }
+      if (url.includes('/api/v1/pools/vm-backups/files')) {
+        if (url.includes('prefix=pve%2F')) {
+          return Promise.resolve(
+            jsonResponse({
+              prefix: 'pve/',
+              folders: [],
+              files: [
+                {
+                  id: 'f1',
+                  pool_id: 'p1',
+                  pool_name: 'vm-backups',
+                  object_key: 'pve/vm-101.vma.zst',
+                  size_bytes: 20_000_000,
+                  sha256: 'abc123',
+                  content_type: 'application/zstd',
+                  compression: false,
+                  status: 'stored',
+                  available: false,
+                  unavailable_reason: 'missing_tape',
+                  missing_volumes: ['OCT009L6'],
+                  fragment_count: 2,
+                  volume_tags: ['OCT001L6', 'OCT009L6'],
+                  created_at: '2026-12-08T00:00:00Z',
+                },
+              ],
+              total: 1,
+            }),
+          );
+        }
+        return Promise.resolve(
+          jsonResponse({
+            prefix: '',
+            folders: [{ prefix: 'pve/', name: 'pve', file_count: 1, total_bytes: 20_000_000 }],
+            files: [],
+            total: 0,
+          }),
+        );
+      }
+      return Promise.resolve(jsonResponse({}, 404));
+    });
+
+    renderPoolDetail();
+
+    const folderBtn = await screen.findByRole('button', { name: 'pve/' });
+    await user.click(folderBtn);
+
+    expect(await screen.findByText('vm-101.vma.zst')).toBeInTheDocument();
+    expect(screen.getByText('Unavailable')).toBeInTheDocument();
+    expect(screen.getByText('OCT009L6')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Restore pve/vm-101.vma.zst' })).toBeDisabled();
+  });
+
+  it('lists affected and spanned files before confirming tape removal from pool', async () => {
+    vi.spyOn(window.navigator, 'language', 'get').mockReturnValue('en-US');
+    window.localStorage.setItem(API_KEY_STORAGE_KEY, 'oct_admin');
+    const user = userEvent.setup();
+    let deleteConfirmedUrl = '';
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
+      const url = String(input);
+      const method = init?.method ?? 'GET';
+      if (url.endsWith('/api/v1/auth/me')) return Promise.resolve(jsonResponse(adminMe));
+      if (url.endsWith('/api/v1/pools/vm-backups')) {
+        return Promise.resolve(jsonResponse(poolDetailFixture));
+      }
+      if (url.includes('/api/v1/pools/vm-backups/files')) {
+        return Promise.resolve(jsonResponse({ prefix: '', folders: [], files: [], total: 0 }));
+      }
+      if (url.endsWith('/api/v1/pools/vm-backups/tapes/OCT001L6/removal-impact')) {
+        return Promise.resolve(
+          jsonResponse({
+            volume_tag: 'OCT001L6',
+            requires_confirm: true,
+            affected_files: [
+              {
+                id: 'f-spanned',
+                pool_id: 'p1',
+                pool_name: 'vm-backups',
+                object_key: 'pve/spanned-backup.vma.zst',
+                size_bytes: 80_000_000,
+                sha256: 'deadbeef',
+                content_type: 'application/zstd',
+                compression: false,
+                status: 'stored',
+                available: true,
+                unavailable_reason: '',
+                missing_volumes: [],
+                fragment_count: 2,
+                volume_tags: ['OCT001L6', 'OCT002L6'],
+                created_at: '2026-12-08T00:00:00Z',
+              },
+            ],
+          }),
+        );
+      }
+      if (
+        method === 'DELETE' &&
+        url.endsWith('/api/v1/pools/vm-backups/tapes/OCT001L6?confirm=true')
+      ) {
+        deleteConfirmedUrl = url;
+        return Promise.resolve(new Response(null, { status: 204 }));
+      }
+      return Promise.resolve(jsonResponse({}, 404));
+    });
+
+    renderPoolDetail();
+
+    await user.click(await screen.findByRole('tab', { name: /Ordered Tape Queue/i }));
+    await user.click(await screen.findByRole('button', { name: 'Remove OCT001L6' }));
+
+    expect(await screen.findByText('pve/spanned-backup.vma.zst')).toBeInTheDocument();
+    expect(screen.getByText('Spanned (2 tapes)')).toBeInTheDocument();
+
+    const confirmBtn = screen.getByRole('button', { name: 'Remove Cartridge' });
+    expect(confirmBtn).toBeDisabled();
+
+    await user.click(screen.getByRole('checkbox'));
+    expect(confirmBtn).toBeEnabled();
+    await user.click(confirmBtn);
+
+    await waitFor(() => {
+      expect(deleteConfirmedUrl).toBe('/api/v1/pools/vm-backups/tapes/OCT001L6?confirm=true');
+    });
+  });
+
+  it('previews Reorganize Tapes dry-run plan and triggers reorganization', async () => {
+    vi.spyOn(window.navigator, 'language', 'get').mockReturnValue('en-US');
+    window.localStorage.setItem(API_KEY_STORAGE_KEY, 'oct_admin');
+    const user = userEvent.setup();
+    let triggeredForce: boolean | null = null;
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
+      const url = String(input);
+      const method = init?.method ?? 'GET';
+      if (url.endsWith('/api/v1/auth/me')) return Promise.resolve(jsonResponse(adminMe));
+      if (url.endsWith('/api/v1/pools/vm-backups')) {
+        return Promise.resolve(jsonResponse(poolDetailFixture));
+      }
+      if (url.includes('/api/v1/pools/vm-backups/files')) {
+        return Promise.resolve(jsonResponse({ prefix: '', folders: [], files: [], total: 0 }));
+      }
+      if (url.includes('/api/v1/pools/vm-backups/reorganize/plan')) {
+        const isForce = url.includes('force=true');
+        return Promise.resolve(
+          jsonResponse({
+            pool_id: 'p1',
+            pool_name: 'vm-backups',
+            can_reorganize: true,
+            strategy: isForce ? 'stage_min_source' : 'append_to_writable',
+            zero_io_tapes: ['OCT003L6'],
+            source_tapes: ['OCT001L6'],
+            target_tapes: ['OCT002L6'],
+            estimated_bytes_to_move: 45_000_000,
+            estimated_bytes_reclaimed: 50_000_000,
+            blank_tapes_freed: 1,
+            proposed_pool_seq: ['OCT002L6', 'OCT001L6', 'OCT003L6'],
+          }),
+        );
+      }
+      if (method === 'POST' && url.endsWith('/api/v1/pools/vm-backups/reorganize')) {
+        const parsed = JSON.parse(String(init?.body ?? '{}')) as { force?: boolean };
+        triggeredForce = Boolean(parsed.force);
+        return Promise.resolve(
+          jsonResponse(
+            {
+              task: {
+                id: 'task-reorg-1',
+                type: 'reorganize_pool',
+                status: 'queued',
+                stage: 'queued',
+                progress_bytes: 0,
+                total_bytes: 45_000_000,
+                speed_bps: 0,
+                created_at: '2026-12-08T00:00:00Z',
+                updated_at: '2026-12-08T00:00:00Z',
+              },
+              plan: {},
+            },
+            202,
+          ),
+        );
+      }
+      return Promise.resolve(jsonResponse({}, 404));
+    });
+
+    renderPoolDetail();
+
+    await user.click(await screen.findByRole('tab', { name: /Ordered Tape Queue/i }));
+    const reorgButtons = await screen.findAllByRole('button', { name: 'Reorganize Tapes' });
+    await user.click(reorgButtons[0]!);
+
+    expect(await screen.findByText('Append to Writable Tape')).toBeInTheDocument();
+    expect(screen.getByText('OCT003L6')).toBeInTheDocument();
+    expect(screen.getByText('#1 OCT002L6')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('checkbox'));
+    expect(await screen.findByText('Stage Smallest Tape & Rewrite')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Start Reorganization' }));
+
+    await waitFor(() => {
+      expect(triggeredForce).toBe(true);
+    });
+    expect(await screen.findByRole('link', { name: /View Task Queue/i })).toBeInTheDocument();
+  });
+});

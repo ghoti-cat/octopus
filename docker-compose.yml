@@ -1,0 +1,22 @@
+services:
+  octopus:
+    build: .
+    image: octopus:latest
+    container_name: octopus
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    group_add:
+      - "tape"
+    devices:
+      - "/dev/sg2:/dev/sg2"
+      - "/dev/nst0:/dev/nst0"
+      # Uncomment for multi-drive tape libraries:
+      # - "/dev/nst1:/dev/nst1"
+    volumes:
+      - "/etc/octopus:/etc/octopus"
+      - "/var/lib/octopus:/var/lib/octopus"
+      # Optional: mount a dedicated fast SSD/NVMe volume at /var/lib/octopus/staging
+    environment:
+      # Optional: set an initial full_access API key on first startup
+      - "OCTOPUS_BOOTSTRAP_API_KEY=${OCTOPUS_BOOTSTRAP_API_KEY:-}"

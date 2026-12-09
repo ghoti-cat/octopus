@@ -1,0 +1,278 @@
+// Package config loads and validates the Octopus TOML configuration file.
+package config
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"strings"
+	"time"
+
+	"github.com/BurntSushi/toml"
+	"github.com/ghoti-cat/octopus/internal/tape"
+)
+
+// Environment variables recognized by the configuration loader.
+const (
+	EnvConfigPath      = "OCTOPUS_CONFIG"
+	EnvBootstrapAPIKey = "OCTOPUS_BOOTSTRAP_API_KEY"
+)
+
+// DefaultPath is the configuration file used when neither an explicit path nor
+// OCTOPUS_CONFIG is provided.
+const DefaultPath = "/etc/octopus/octopus.toml"
+
+// Supported hardware drivers.
+const (
+	DriverLinux = "linux"
+	DriverMock  = "mock"
+)
+
+// MinBlockSizeBytes is the smallest accepted tape block size.
+const MinBlockSizeBytes = 4096
+
+// Config is the root Octopus configuration.
+type Config struct {
+	Server   ServerConfig   `toml:"server"`
+	Storage  StorageConfig  `toml:"storage"`
+	Auth     AuthConfig     `toml:"auth"`
+	Hardware HardwareConfig `toml:"hardware"`
+}
+
+// ServerConfig configures the HTTP listener.
+type ServerConfig struct {
+	ListenAddr string `toml:"listen_addr"`
+}
+
+// StorageConfig configures the SQLite catalog and staging directory.
+type StorageConfig struct {
+	DatabasePath          string `toml:"database_path"`
+	StagingDir            string `toml:"staging_dir"`
+	RestoreRetentionHours int    `toml:"restore_retention_hours"`
+}
+
+// RestoreRetention returns how long restored files stay downloadable.
+func (s StorageConfig) RestoreRetention() time.Duration {
+	return time.Duration(s.RestoreRetentionHours) * time.Hour
+}
+
+// AuthConfig configures API key bootstrap.
+type AuthConfig struct {
+	BootstrapAPIKey string `toml:"bootstrap_api_key"`
+}
+
+// HardwareConfig configures the tape library driver and drives.
+type HardwareConfig struct {
+	Driver                   string        `toml:"driver"`
+	MtxBinary                string        `toml:"mtx_binary"`
+	MtBinary                 string        `toml:"mt_binary"`
+	ChangerDevice            string        `toml:"changer_device"`
+	DefaultTapeCapacityBytes int64         `toml:"default_tape_capacity_bytes"`
+	BlockSizeBytes           int           `toml:"block_size_bytes"`
+	CommandTimeoutSec        int           `toml:"command_timeout_sec"`
+	Mock                     MockConfig    `toml:"mock"`
+	Drives                   []DriveConfig `toml:"drives"`
+}
+
+// CommandTimeout returns the timeout applied to external hardware commands.
+func (h HardwareConfig) CommandTimeout() time.Duration {
+	return time.Duration(h.CommandTimeoutSec) * time.Second
+}
+
+// EnabledDrives returns the drives with enabled = true.
+func (h HardwareConfig) EnabledDrives() []DriveConfig {
+	var out []DriveConfig
+	for _, d := range h.Drives {
+		if d.Enabled {
+			out = append(out, d)
+		}
+	}
+	return out
+}
+
+// MockConfig configures the disk-backed mock tape library.
+type MockConfig struct {
+	RootDir           string   `toml:"root_dir"`
+	SlotCount         int      `toml:"slot_count"`
+	TapeCapacityBytes int64    `toml:"tape_capacity_bytes"`
+	InitialTapes      []string `toml:"initial_tapes"`
+}
+
+// DriveConfig describes one tape drive. Enabled defaults to true when omitted.
+type DriveConfig struct {
+	ID             string   `toml:"id"`
+	ChangerAddress int      `toml:"changer_address"`
+	Device         string   `toml:"device"`
+	SupportedMedia []string `toml:"supported_media"`
+	Enabled        bool     `toml:"enabled"`
+}
+
+// Default returns a configuration populated with default values.
+func Default() Config {
+	return Config{
+		Server: ServerConfig{ListenAddr: "0.0.0.0:8080"},
+		Storage: StorageConfig{
+			DatabasePath:          "/var/lib/octopus/octopus.db",
+			StagingDir:            "/var/lib/octopus/staging",
+			RestoreRetentionHours: 24,
+		},
+		Hardware: HardwareConfig{
+			Driver:                   DriverLinux,
+			MtxBinary:                "mtx",
+			MtBinary:                 "mt",
+			DefaultTapeCapacityBytes: 2_500_000_000_000,
+			BlockSizeBytes:           256 * 1024,
+			CommandTimeoutSec:        600,
+			Mock: MockConfig{
+				RootDir:           "/var/lib/octopus/mock-library",
+				SlotCount:         8,
+				TapeCapacityBytes: 64 * 1024 * 1024,
+			},
+		},
+	}
+}
+
+// ResolvePath returns explicit when set, otherwise OCTOPUS_CONFIG, otherwise
+// DefaultPath.
+func ResolvePath(explicit string) string {
+	if explicit != "" {
+		return explicit
+	}
+	if env := os.Getenv(EnvConfigPath); env != "" {
+		return env
+	}
+	return DefaultPath
+}
+
+// Load reads, parses, and validates the configuration file at path.
+func Load(path string) (*Config, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("read config: %w", err)
+	}
+	cfg, err := Parse(data)
+	if err != nil {
+		return nil, fmt.Errorf("config %s: %w", path, err)
+	}
+	return cfg, nil
+}
+
+// Parse decodes TOML data on top of the defaults, applies environment
+// overrides, and validates the result.
+func Parse(data []byte) (*Config, error) {
+	cfg := Default()
+	if _, err := toml.Decode(string(data), &cfg); err != nil {
+		return nil, fmt.Errorf("parse toml: %w", err)
+	}
+	// Decode the drive enabled flags separately to default omitted ones to true.
+	var flags struct {
+		Hardware struct {
+			Drives []struct {
+				Enabled *bool `toml:"enabled"`
+			} `toml:"drives"`
+		} `toml:"hardware"`
+	}
+	if _, err := toml.Decode(string(data), &flags); err != nil {
+		return nil, fmt.Errorf("parse toml: %w", err)
+	}
+	for i, f := range flags.Hardware.Drives {
+		if i < len(cfg.Hardware.Drives) && f.Enabled == nil {
+			cfg.Hardware.Drives[i].Enabled = true
+		}
+	}
+	if key := os.Getenv(EnvBootstrapAPIKey); key != "" {
+		cfg.Auth.BootstrapAPIKey = key
+	}
+	if err := cfg.Validate(); err != nil {
+		return nil, err
+	}
+	return &cfg, nil
+}
+
+// Validate reports every configuration problem found, joined into one error.
+func (c *Config) Validate() error {
+	var errs []error
+	add := func(format string, args ...any) {
+		errs = append(errs, fmt.Errorf(format, args...))
+	}
+	if strings.TrimSpace(c.Server.ListenAddr) == "" {
+		add("server.listen_addr is required")
+	}
+	if strings.TrimSpace(c.Storage.DatabasePath) == "" {
+		add("storage.database_path is required")
+	}
+	if strings.TrimSpace(c.Storage.StagingDir) == "" {
+		add("storage.staging_dir is required")
+	}
+	if c.Storage.RestoreRetentionHours <= 0 {
+		add("storage.restore_retention_hours must be positive")
+	}
+	h := c.Hardware
+	switch h.Driver {
+	case DriverLinux:
+		if strings.TrimSpace(h.ChangerDevice) == "" {
+			add("hardware.changer_device is required for the linux driver")
+		}
+	case DriverMock:
+		if strings.TrimSpace(h.Mock.RootDir) == "" {
+			add("hardware.mock.root_dir is required for the mock driver")
+		}
+		if h.Mock.SlotCount <= 0 {
+			add("hardware.mock.slot_count must be positive")
+		}
+		if h.Mock.TapeCapacityBytes <= 0 {
+			add("hardware.mock.tape_capacity_bytes must be positive")
+		}
+	default:
+		add("hardware.driver must be %q or %q, got %q", DriverLinux, DriverMock, h.Driver)
+	}
+	if h.BlockSizeBytes < MinBlockSizeBytes {
+		add("hardware.block_size_bytes must be >= %d", MinBlockSizeBytes)
+	}
+	if h.DefaultTapeCapacityBytes <= 0 {
+		add("hardware.default_tape_capacity_bytes must be positive")
+	}
+	if h.CommandTimeoutSec <= 0 {
+		add("hardware.command_timeout_sec must be positive")
+	}
+	errs = append(errs, validateDrives(h.Driver, h.Drives)...)
+	return errors.Join(errs...)
+}
+
+func validateDrives(driver string, drives []DriveConfig) []error {
+	var errs []error
+	ids := map[string]bool{}
+	devices := map[string]bool{}
+	addrs := map[int]bool{}
+	for i, d := range drives {
+		if !d.Enabled {
+			continue
+		}
+		name := fmt.Sprintf("hardware.drives[%d]", i)
+		if d.ID == "" {
+			errs = append(errs, fmt.Errorf("%s.id is required", name))
+		} else if ids[d.ID] {
+			errs = append(errs, fmt.Errorf("%s.id %q is duplicated", name, d.ID))
+		}
+		if d.Device == "" {
+			errs = append(errs, fmt.Errorf("%s.device is required", name))
+		} else if devices[d.Device] {
+			errs = append(errs, fmt.Errorf("%s.device %q is duplicated", name, d.Device))
+		}
+		if addrs[d.ChangerAddress] {
+			errs = append(errs, fmt.Errorf("%s.changer_address %d is duplicated", name, d.ChangerAddress))
+		}
+		if d.ChangerAddress < 0 {
+			errs = append(errs, fmt.Errorf("%s.changer_address must be >= 0", name))
+		}
+		if driver == DriverLinux && d.Device != "" {
+			if err := tape.ValidateNonRewindingDevice(d.Device); err != nil {
+				errs = append(errs, fmt.Errorf("%s.device: %w", name, err))
+			}
+		}
+		ids[d.ID] = true
+		devices[d.Device] = true
+		addrs[d.ChangerAddress] = true
+	}
+	return errs
+}

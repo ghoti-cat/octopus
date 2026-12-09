@@ -1,0 +1,762 @@
+package store
+
+import (
+	"context"
+	"errors"
+	"path/filepath"
+	"slices"
+	"testing"
+	"time"
+)
+
+var t0 = time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+
+type frag struct {
+	tag  string
+	size int64
+}
+
+func newStore(t *testing.T) *Store {
+	t.Helper()
+	s, err := Open(context.Background(), filepath.Join(t.TempDir(), "catalog.db"))
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+	return s
+}
+
+// must panics on error; a panic fails the running test with a stack trace.
+func must[T any](v T, err error) T {
+	if err != nil {
+		panic(err)
+	}
+	return v
+}
+
+func check(t *testing.T, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+}
+
+func wantErr(t *testing.T, err, target error) {
+	t.Helper()
+	if !errors.Is(err, target) {
+		t.Fatalf("err = %v, want %v", err, target)
+	}
+}
+
+func syncSlots(t *testing.T, s *Store, tags ...string) {
+	t.Helper()
+	var d []DiscoveredTape
+	for i, tag := range tags {
+		d = append(d, DiscoveredTape{VolumeTag: tag, MediaType: "L6", CapacityBytes: 10_000, LocationType: LocationSlot, LocationAddress: i + 1})
+	}
+	check(t, s.SyncDiscoveredTapes(context.Background(), d))
+}
+
+// setupPool creates a pool and assigns the given (already synced) tapes.
+func setupPool(t *testing.T, s *Store, name string, tags ...string) Pool {
+	t.Helper()
+	ctx := context.Background()
+	p := must(s.CreatePool(ctx, PoolInput{Name: name, Compression: true}))
+	if len(tags) > 0 {
+		must(s.AssignTapesToPool(ctx, p.ID, tags))
+	}
+	return p
+}
+
+// archive stores a file whose fragments are written in order at each tape's
+// next file number.
+func archive(t *testing.T, s *Store, poolID, key string, created time.Time, frags ...frag) FileRecord {
+	t.Helper()
+	ctx := context.Background()
+	var size int64
+	for _, f := range frags {
+		size += f.size
+	}
+	f := must(s.CreateFile(ctx, FileRecord{PoolID: poolID, ObjectKey: key, SizeBytes: size, CreatedAt: created}))
+	check(t, s.SetFileStatus(ctx, f.ID, FileStatusArchiving))
+	var off int64
+	for i, fr := range frags {
+		tape := must(s.GetTape(ctx, fr.tag))
+		must(s.AddFragment(ctx, FileFragment{FileID: f.ID, FragmentIndex: i, VolumeTag: fr.tag,
+			TapeFileNumber: tape.NextFileNumber, FragmentOffset: off, SizeBytes: fr.size}))
+		off += fr.size
+	}
+	check(t, s.SetFileStatus(ctx, f.ID, FileStatusStored))
+	return must(s.GetFile(ctx, f.ID))
+}
+
+func ids(files []FileRecord) []string {
+	out := []string{}
+	for _, f := range files {
+		out = append(out, f.ID)
+	}
+	slices.Sort(out)
+	return out
+}
+
+func sortedIDs(v ...string) []string {
+	slices.Sort(v)
+	return v
+}
+
+func TestOpenAppliesPragmas(t *testing.T) {
+	s := newStore(t)
+	ctx := context.Background()
+	var mode string
+	var fk int
+	check(t, s.db.QueryRowContext(ctx, "PRAGMA journal_mode").Scan(&mode))
+	check(t, s.db.QueryRowContext(ctx, "PRAGMA foreign_keys").Scan(&fk))
+	if mode != "wal" || fk != 1 {
+		t.Fatalf("journal_mode=%s foreign_keys=%d", mode, fk)
+	}
+}
+
+func TestPoolLifecycle(t *testing.T) {
+	s := newStore(t)
+	ctx := context.Background()
+	syncSlots(t, s, "AAA001L6")
+	p := setupPool(t, s, "vm-backups", "AAA001L6")
+	_, err := s.CreatePool(ctx, PoolInput{Name: "vm-backups"})
+	wantErr(t, err, ErrConflict)
+	_, err = s.CreatePool(ctx, PoolInput{Name: "bad name/"})
+	wantErr(t, err, ErrInvalid)
+
+	byName := must(s.GetPool(ctx, "vm-backups"))
+	if byName.ID != p.ID || byName.TapeCount != 1 || byName.TotalCapacityBytes != 10_000 || !byName.Compression {
+		t.Fatalf("pool = %+v", byName)
+	}
+	desc, off := "nightly", false
+	upd := must(s.UpdatePool(ctx, p.ID, PoolUpdate{Description: &desc, Compression: &off}))
+	if upd.Description != "nightly" || upd.Compression {
+		t.Fatalf("updated = %+v", upd)
+	}
+	if pools := must(s.ListPools(ctx)); len(pools) != 1 {
+		t.Fatalf("pools = %d", len(pools))
+	}
+	_, err = s.GetPool(ctx, "missing")
+	wantErr(t, err, ErrNotFound)
+
+	f := archive(t, s, p.ID, "a.bin", t0, frag{"AAA001L6", 100})
+	wantErr(t, s.DeletePool(ctx, p.ID), ErrConflict)
+	check(t, s.SoftDeleteFile(ctx, p.ID, f.ID))
+	check(t, s.DeletePool(ctx, p.ID))
+	tape := must(s.GetTape(ctx, "AAA001L6"))
+	if tape.PoolID != "" || tape.Status != TapeStatusBlank || tape.UsedBytes != 0 {
+		t.Fatalf("tape after pool delete = %+v", tape)
+	}
+	_, err = s.GetFile(ctx, f.ID)
+	wantErr(t, err, ErrNotFound)
+}
+
+func TestAssignTapesAppendAndReorder(t *testing.T) {
+	s := newStore(t)
+	ctx := context.Background()
+	syncSlots(t, s, "AAA001L6", "AAA002L6", "AAA003L6", "CLNU00L1", "", "BBB001L6")
+	if all := must(s.ListTapes(ctx)); len(all) != 4 {
+		t.Fatalf("cleaning/unlabeled tapes must not be cataloged, got %d", len(all))
+	}
+	p := setupPool(t, s, "cctv", "AAA002L6", "AAA001L6")
+	tapes := must(s.AssignTapesToPool(ctx, p.ID, []string{"AAA003L6", "AAA001L6"}))
+	got := []string{}
+	for _, tp := range tapes {
+		got = append(got, tp.VolumeTag)
+	}
+	if want := []string{"AAA002L6", "AAA001L6", "AAA003L6"}; !slices.Equal(got, want) || tapes[2].PoolSeq != 3 {
+		t.Fatalf("order = %v (seq %d), want %v", got, tapes[2].PoolSeq, want)
+	}
+
+	other := setupPool(t, s, "other")
+	tests := []struct {
+		name string
+		tags []string
+		want error
+	}{
+		{"cleaning", []string{"CLNU00L1"}, ErrInvalid},
+		{"unlabeled", []string{" "}, ErrInvalid},
+		{"unknown", []string{"ZZZ999L6"}, ErrNotFound},
+		{"foreign pool", []string{"AAA001L6"}, ErrConflict},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := s.AssignTapesToPool(ctx, other.ID, tt.tags)
+			wantErr(t, err, tt.want)
+		})
+	}
+
+	check(t, s.ReorderPoolTapes(ctx, p.ID, []string{"AAA003L6", "AAA002L6", "AAA001L6"}))
+	tapes = must(s.ListPoolTapes(ctx, p.ID))
+	if tapes[0].VolumeTag != "AAA003L6" || tapes[0].PoolSeq != 1 || tapes[2].PoolSeq != 3 {
+		t.Fatalf("reordered = %+v", tapes)
+	}
+	wantErr(t, s.ReorderPoolTapes(ctx, p.ID, []string{"AAA003L6", "AAA002L6"}), ErrInvalid)
+	wantErr(t, s.ReorderPoolTapes(ctx, p.ID, []string{"AAA003L6", "AAA003L6", "AAA001L6"}), ErrInvalid)
+}
+
+func TestSyncOfflineAndDamagedAvailability(t *testing.T) {
+	s := newStore(t)
+	ctx := context.Background()
+	syncSlots(t, s, "AAA001L6", "AAA002L6")
+	p := setupPool(t, s, "vm", "AAA001L6", "AAA002L6")
+	f := archive(t, s, p.ID, "vm-101.vma", t0, frag{"AAA001L6", 300}, frag{"AAA002L6", 200})
+	if !f.Available || f.FragmentCount != 2 || !slices.Equal(f.VolumeTags, []string{"AAA001L6", "AAA002L6"}) {
+		t.Fatalf("file = %+v", f)
+	}
+
+	syncSlots(t, s, "AAA001L6") // AAA002L6 removed from the library
+	tape := must(s.GetTape(ctx, "AAA002L6"))
+	if tape.Status != TapeStatusOffline || tape.StoredStatus != TapeStatusWritable || tape.Available ||
+		tape.PoolID != p.ID || tape.PoolSeq != 2 || tape.UsedBytes != 200+FragmentOverheadBytes || tape.LiveBytes != 200 {
+		t.Fatalf("offline tape = %+v", tape)
+	}
+	f = must(s.GetFile(ctx, f.ID))
+	if f.Available || f.UnavailableReason != ReasonMissingTape || !slices.Equal(f.MissingVolumes, []string{"AAA002L6"}) {
+		t.Fatalf("file with missing tape = %+v", f)
+	}
+
+	check(t, s.SyncDiscoveredTapes(ctx, []DiscoveredTape{
+		{VolumeTag: "AAA001L6", LocationType: LocationSlot, LocationAddress: 1},
+		{VolumeTag: "AAA002L6", LocationType: LocationDrive, LocationAddress: 0},
+	}))
+	if f = must(s.GetFile(ctx, f.ID)); !f.Available || len(f.MissingVolumes) != 0 {
+		t.Fatalf("file after tape returned = %+v", f)
+	}
+	if tape = must(s.GetTape(ctx, "AAA002L6")); tape.LocationType != LocationDrive || tape.Status != TapeStatusWritable {
+		t.Fatalf("returned tape = %+v", tape)
+	}
+
+	check(t, s.SetTapeStatus(ctx, "AAA001L6", TapeStatusDamaged))
+	f = must(s.GetFile(ctx, f.ID))
+	if f.Available || f.UnavailableReason != ReasonDamagedTape || !slices.Equal(f.MissingVolumes, []string{"AAA001L6"}) {
+		t.Fatalf("file with damaged tape = %+v", f)
+	}
+	check(t, s.SetTapeStatus(ctx, "AAA001L6", TapeStatusFull))
+	if f = must(s.GetFile(ctx, f.ID)); !f.Available {
+		t.Fatalf("file after repair = %+v", f)
+	}
+	wantErr(t, s.SetTapeStatus(ctx, "AAA001L6", "lost"), ErrInvalid)
+	wantErr(t, s.SetTapeStatus(ctx, "NOPE01L6", TapeStatusFull), ErrNotFound)
+	wantErr(t, s.SetTapeStatus(ctx, "AAA001L6", TapeStatusBlank), ErrConflict)
+}
+
+func TestAddFragmentCounters(t *testing.T) {
+	s := newStore(t)
+	ctx := context.Background()
+	syncSlots(t, s, "AAA001L6", "BBB001L6")
+	p := setupPool(t, s, "vm", "AAA001L6")
+	f := must(s.CreateFile(ctx, FileRecord{PoolID: "vm", ObjectKey: "/x//y.bin", SizeBytes: 500}))
+	if f.ObjectKey != "x/y.bin" || f.Status != FileStatusStaging || f.Available || f.UnavailableReason != ReasonNotStored {
+		t.Fatalf("created = %+v", f)
+	}
+	check(t, s.SetFileStatus(ctx, f.ID, FileStatusArchiving))
+	fr := must(s.AddFragment(ctx, FileFragment{FileID: f.ID, VolumeTag: "AAA001L6", TapeFileNumber: 0, SizeBytes: 500}))
+	if fr.ID == 0 {
+		t.Fatal("fragment id not assigned")
+	}
+	tape := must(s.GetTape(ctx, "AAA001L6"))
+	if tape.UsedBytes != 500+FragmentOverheadBytes || tape.LiveBytes != 500 || tape.NextFileNumber != 1 || tape.Status != TapeStatusWritable {
+		t.Fatalf("tape = %+v", tape)
+	}
+	_, err := s.AddFragment(ctx, FileFragment{FileID: f.ID, VolumeTag: "BBB001L6", FragmentOffset: 500})
+	wantErr(t, err, ErrConflict)
+	_, err = s.AddFragment(ctx, FileFragment{FileID: f.ID, VolumeTag: "AAA001L6", FragmentOffset: -1})
+	wantErr(t, err, ErrInvalid)
+
+	check(t, s.SetFileStatus(ctx, f.ID, FileStatusFailed))
+	if tape = must(s.GetTape(ctx, "AAA001L6")); tape.LiveBytes != 0 || tape.DeadBytes != 500+FragmentOverheadBytes {
+		t.Fatalf("tape after failure = %+v", tape)
+	}
+	wantErr(t, s.SetFileStatus(ctx, f.ID, FileStatusDeleted), ErrInvalid)
+	wantErr(t, s.SetFileStatus(ctx, "missing", FileStatusFailed), ErrNotFound)
+	if pool := must(s.GetPool(ctx, p.ID)); pool.FileCount != 0 || pool.DeadBytes != 500+FragmentOverheadBytes {
+		t.Fatalf("pool = %+v", pool)
+	}
+}
+
+func TestNormalizeObjectKey(t *testing.T) {
+	tests := []struct {
+		in, want string
+		err      bool
+	}{
+		{"/pve//node1/vm.vma", "pve/node1/vm.vma", false},
+		{"a", "a", false},
+		{"", "", true},
+		{"/", "", true},
+		{"a/", "", true},
+		{"a/../b", "", true},
+		{"./a", "", true},
+		{"a\x00b", "", true},
+	}
+	for _, tt := range tests {
+		got, err := NormalizeObjectKey(tt.in)
+		if (err != nil) != tt.err || got != tt.want {
+			t.Errorf("NormalizeObjectKey(%q) = %q, %v", tt.in, got, err)
+		}
+	}
+}
+
+func TestListPoolFilesPseudoFolders(t *testing.T) {
+	s := newStore(t)
+	ctx := context.Background()
+	syncSlots(t, s, "AAA001L6")
+	p := setupPool(t, s, "vm", "AAA001L6")
+	for i, key := range []string{"/pve//node1/vm-101.vma", "pve/node1/vm-102.vma", "pve/node2/a.log", "pve/top.txt", "root.txt", "pve/old.txt"} {
+		archive(t, s, p.ID, key, t0.Add(time.Duration(i)*time.Hour), frag{"AAA001L6", 10})
+	}
+	old := must(s.ListPoolFiles(ctx, FileListParams{PoolID: p.ID, Query: "old.txt"}))
+	check(t, s.SoftDeleteFile(ctx, p.ID, old.Files[0].ID))
+
+	tests := []struct {
+		name    string
+		params  FileListParams
+		folders []string
+		files   []string
+		total   int
+	}{
+		{"root", FileListParams{Delimiter: "/"}, []string{"pve/"}, []string{"root.txt"}, 1},
+		{"pve", FileListParams{Prefix: "/pve", Delimiter: "/"}, []string{"pve/node1/", "pve/node2/"}, []string{"pve/top.txt"}, 1},
+		{"pve with deleted", FileListParams{Prefix: "pve/", Delimiter: "/", IncludeDeleted: true}, []string{"pve/node1/", "pve/node2/"}, []string{"pve/old.txt", "pve/top.txt"}, 2},
+		{"query recursive", FileListParams{Query: "VM-", Delimiter: "/"}, nil, []string{"pve/node1/vm-101.vma", "pve/node1/vm-102.vma"}, 2},
+		{"recursive prefix", FileListParams{Prefix: "pve/node1"}, nil, []string{"pve/node1/vm-101.vma", "pve/node1/vm-102.vma"}, 2},
+		{"paged", FileListParams{Prefix: "pve", Limit: 1, Offset: 1}, nil, []string{"pve/node1/vm-102.vma"}, 4},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			tt.params.PoolID = "vm"
+			res := must(s.ListPoolFiles(ctx, tt.params))
+			var folders, files []string
+			for _, f := range res.Folders {
+				folders = append(folders, f.Prefix)
+			}
+			for _, f := range res.Files {
+				files = append(files, f.ObjectKey)
+			}
+			if !slices.Equal(folders, tt.folders) || !slices.Equal(files, tt.files) || res.Total != tt.total {
+				t.Fatalf("folders=%v files=%v total=%d", folders, files, res.Total)
+			}
+		})
+	}
+	root := must(s.ListPoolFiles(ctx, FileListParams{PoolID: p.ID, Delimiter: "/"}))
+	if f := root.Folders[0]; f.Name != "pve" || f.FileCount != 4 || f.TotalBytes != 40 {
+		t.Fatalf("folder entry = %+v", f)
+	}
+	_, err := s.ListPoolFiles(ctx, FileListParams{PoolID: p.ID, Delimiter: "|"})
+	wantErr(t, err, ErrInvalid)
+	_, err = s.ListPoolFiles(ctx, FileListParams{PoolID: p.ID, Prefix: "../etc"})
+	wantErr(t, err, ErrInvalid)
+}
+
+func TestSoftDeleteKeepsTapeCounters(t *testing.T) {
+	s := newStore(t)
+	ctx := context.Background()
+	syncSlots(t, s, "AAA001L6")
+	p := setupPool(t, s, "vm", "AAA001L6")
+	a := archive(t, s, p.ID, "dir/a", t0, frag{"AAA001L6", 100})
+	archive(t, s, p.ID, "dir/sub/b", t0, frag{"AAA001L6", 50})
+	c := archive(t, s, p.ID, "c", t0, frag{"AAA001L6", 25})
+	before := must(s.GetTape(ctx, "AAA001L6"))
+
+	check(t, s.SoftDeleteFile(ctx, p.ID, a.ID))
+	check(t, s.SoftDeleteFile(ctx, p.ID, a.ID)) // idempotent
+	a = must(s.GetFile(ctx, a.ID))
+	if a.Status != FileStatusDeleted || a.DeletedAt == nil || a.Available {
+		t.Fatalf("deleted file = %+v", a)
+	}
+	n := must(s.SoftDeletePrefix(ctx, "vm", "/dir/"))
+	if n != 1 {
+		t.Fatalf("prefix deleted %d", n)
+	}
+	after := must(s.GetTape(ctx, "AAA001L6"))
+	if after.LiveBytes != 25 || after.UsedBytes != before.UsedBytes || after.NextFileNumber != before.NextFileNumber {
+		t.Fatalf("before=%+v after=%+v", before, after)
+	}
+	_, err := s.SoftDeletePrefix(ctx, p.ID, "/")
+	wantErr(t, err, ErrInvalid)
+
+	other := setupPool(t, s, "other")
+	wantErr(t, s.SoftDeleteFile(ctx, other.ID, c.ID), ErrNotFound)
+	staging := must(s.CreateFile(ctx, FileRecord{PoolID: p.ID, ObjectKey: "up.bin"}))
+	wantErr(t, s.SoftDeleteFile(ctx, p.ID, staging.ID), ErrConflict)
+}
+
+func TestMarkFileStoredSupersedesSameKey(t *testing.T) {
+	s := newStore(t)
+	ctx := context.Background()
+	syncSlots(t, s, "AAA001L6")
+	p := setupPool(t, s, "vm", "AAA001L6")
+	first := archive(t, s, p.ID, "same.bin", t0, frag{"AAA001L6", 10})
+	second := archive(t, s, p.ID, "same.bin", t0.Add(time.Hour), frag{"AAA001L6", 20})
+	if f := must(s.GetFile(ctx, first.ID)); f.Status != FileStatusDeleted {
+		t.Fatalf("first status = %s", f.Status)
+	}
+	if second.Status != FileStatusStored || must(s.GetTape(ctx, "AAA001L6")).LiveBytes != 20 {
+		t.Fatalf("second = %+v", second)
+	}
+}
+
+func TestTapeImpactRemovalAndDeletion(t *testing.T) {
+	s := newStore(t)
+	ctx := context.Background()
+	syncSlots(t, s, "AAA001L6", "AAA002L6")
+	p := setupPool(t, s, "vm", "AAA001L6", "AAA002L6")
+	spanned := archive(t, s, p.ID, "spanned", t0, frag{"AAA001L6", 100}, frag{"AAA002L6", 60})
+	onlyA := archive(t, s, p.ID, "only-a", t0, frag{"AAA001L6", 10})
+	onlyB := archive(t, s, p.ID, "only-b", t0, frag{"AAA002L6", 30})
+	deadA := archive(t, s, p.ID, "dead-a", t0, frag{"AAA001L6", 5})
+	check(t, s.SoftDeleteFile(ctx, p.ID, deadA.ID))
+	usedB := must(s.GetTape(ctx, "AAA002L6")).UsedBytes
+
+	impact := must(s.PreviewTapeImpact(ctx, "AAA001L6"))
+	if got, want := ids(impact), sortedIDs(spanned.ID, onlyA.ID); !slices.Equal(got, want) {
+		t.Fatalf("impact = %v, want %v", got, want)
+	}
+	_, err := s.PreviewTapeImpact(ctx, "NOPE01L6")
+	wantErr(t, err, ErrNotFound)
+	other := setupPool(t, s, "other")
+	_, err = s.RemoveTapeFromPoolConfirmed(ctx, other.ID, "AAA001L6")
+	wantErr(t, err, ErrNotFound)
+
+	removed := must(s.RemoveTapeFromPoolConfirmed(ctx, p.ID, "AAA001L6"))
+	if !slices.Equal(ids(removed), ids(impact)) {
+		t.Fatalf("removed = %v", ids(removed))
+	}
+	for _, id := range []string{spanned.ID, onlyA.ID, deadA.ID} {
+		_, err := s.GetFile(ctx, id)
+		wantErr(t, err, ErrNotFound)
+	}
+	b := must(s.GetTape(ctx, "AAA002L6"))
+	if b.LiveBytes != 30 || b.UsedBytes != usedB || b.NextFileNumber != 2 {
+		t.Fatalf("sibling tape = %+v", b)
+	}
+	a := must(s.GetTape(ctx, "AAA001L6"))
+	if a.PoolID != "" || a.PoolSeq != 0 || a.Status != TapeStatusBlank || a.UsedBytes != 0 {
+		t.Fatalf("removed tape = %+v", a)
+	}
+
+	deleted := must(s.DeleteTapeConfirmed(ctx, "AAA002L6"))
+	if !slices.Equal(ids(deleted), []string{onlyB.ID}) {
+		t.Fatalf("deleted = %v", ids(deleted))
+	}
+	_, err = s.GetTape(ctx, "AAA002L6")
+	wantErr(t, err, ErrNotFound)
+	_, err = s.DeleteTapeConfirmed(ctx, "AAA002L6")
+	wantErr(t, err, ErrNotFound)
+}
+
+func TestEvictOldestFilesUntilTapeEmpty(t *testing.T) {
+	s := newStore(t)
+	ctx := context.Background()
+	syncSlots(t, s, "AAA001L6", "AAA002L6", "AAA003L6")
+	p := setupPool(t, s, "cctv", "AAA001L6", "AAA002L6", "AAA003L6")
+
+	_, _, err := s.EvictOldestFilesUntilTapeEmpty(ctx, p.ID)
+	wantErr(t, err, ErrNoEvictableTape)
+
+	f1 := archive(t, s, p.ID, "cam/1", t0, frag{"AAA001L6", 100})
+	f2 := archive(t, s, p.ID, "cam/2", t0.Add(time.Hour), frag{"AAA001L6", 100}, frag{"AAA002L6", 50})
+	f3 := archive(t, s, p.ID, "cam/3", t0.Add(2*time.Hour), frag{"AAA002L6", 100})
+	check(t, s.SetTapeStatus(ctx, "AAA001L6", TapeStatusFull))
+	check(t, s.SetTapeStatus(ctx, "AAA002L6", TapeStatusFull))
+
+	tape, evicted, err := s.EvictOldestFilesUntilTapeEmpty(ctx, p.ID)
+	check(t, err)
+	if tape.VolumeTag != "AAA001L6" || tape.Status != TapeStatusBlank || tape.UsedBytes != 0 || tape.NextFileNumber != 0 || tape.PoolSeq != 4 {
+		t.Fatalf("reset tape = %+v", tape)
+	}
+	if got := ids(evicted); !slices.Equal(got, sortedIDs(f1.ID, f2.ID)) || evicted[0].Status != FileStatusEvicted {
+		t.Fatalf("evicted = %v", got)
+	}
+	_, err = s.GetFile(ctx, f1.ID) // purged: its only fragment was on the reset tape
+	wantErr(t, err, ErrNotFound)
+	if f := must(s.GetFile(ctx, f2.ID)); f.Status != FileStatusEvicted || !slices.Equal(f.VolumeTags, []string{"AAA002L6"}) {
+		t.Fatalf("spanned evicted file = %+v", f)
+	}
+	if f := must(s.GetFile(ctx, f3.ID)); f.Status != FileStatusStored {
+		t.Fatalf("f3 = %+v", f)
+	}
+	if b := must(s.GetTape(ctx, "AAA002L6")); b.LiveBytes != 100 {
+		t.Fatalf("sibling live = %d", b.LiveBytes)
+	}
+}
+
+func TestEvictSkipsTapesWithInFlightArchives(t *testing.T) {
+	s := newStore(t)
+	ctx := context.Background()
+	syncSlots(t, s, "AAA001L6")
+	p := setupPool(t, s, "cctv", "AAA001L6")
+	old := archive(t, s, p.ID, "old", t0, frag{"AAA001L6", 10})
+	f := must(s.CreateFile(ctx, FileRecord{PoolID: p.ID, ObjectKey: "inflight", SizeBytes: 20}))
+	check(t, s.SetFileStatus(ctx, f.ID, FileStatusArchiving))
+	must(s.AddFragment(ctx, FileFragment{FileID: f.ID, VolumeTag: "AAA001L6", TapeFileNumber: 1, SizeBytes: 20}))
+	check(t, s.SetTapeStatus(ctx, "AAA001L6", TapeStatusFull))
+	_, _, err := s.EvictOldestFilesUntilTapeEmpty(ctx, p.ID)
+	wantErr(t, err, ErrNoEvictableTape)
+	if got := must(s.GetFile(ctx, old.ID)); got.Status != FileStatusStored {
+		t.Fatalf("failed eviction must roll back, status = %s", got.Status)
+	}
+}
+
+func TestResetBlankAndPurgeDeadRecords(t *testing.T) {
+	s := newStore(t)
+	ctx := context.Background()
+	syncSlots(t, s, "AAA001L6", "AAA002L6")
+	p := setupPool(t, s, "vm", "AAA001L6", "AAA002L6")
+	f := archive(t, s, p.ID, "span", t0, frag{"AAA001L6", 10}, frag{"AAA002L6", 10})
+	wantErr(t, s.ResetTapeBlankInCatalog(ctx, "AAA001L6", true), ErrConflict)
+	check(t, s.SoftDeleteFile(ctx, p.ID, f.ID))
+
+	if n := must(s.PurgeDeadRecordsOnTape(ctx, "AAA001L6")); n != 1 {
+		t.Fatalf("purged %d", n)
+	}
+	if got := must(s.GetFile(ctx, f.ID)); got.FragmentCount != 1 {
+		t.Fatalf("file after purge = %+v", got)
+	}
+	if a := must(s.GetTape(ctx, "AAA001L6")); a.UsedBytes != 10+FragmentOverheadBytes {
+		t.Fatalf("purge must not touch counters: %+v", a)
+	}
+	check(t, s.ResetTapeBlankInCatalog(ctx, "AAA002L6", true))
+	_, err := s.GetFile(ctx, f.ID)
+	wantErr(t, err, ErrNotFound)
+	b := must(s.GetTape(ctx, "AAA002L6"))
+	if b.Status != TapeStatusBlank || b.UsedBytes != 0 || b.PoolSeq != 3 {
+		t.Fatalf("reset tape = %+v", b)
+	}
+	check(t, s.SetTapeStatus(ctx, "AAA001L6", TapeStatusBlank))
+	if a := must(s.GetTape(ctx, "AAA001L6")); a.Status != TapeStatusBlank || a.PoolSeq != 1 {
+		t.Fatalf("blank via status = %+v", a)
+	}
+	_, err = s.PurgeDeadRecordsOnTape(ctx, "NOPE01L6")
+	wantErr(t, err, ErrNotFound)
+}
+
+func TestRelocateFragmentAndStageForRewrite(t *testing.T) {
+	s := newStore(t)
+	ctx := context.Background()
+	syncSlots(t, s, "AAA001L6", "AAA002L6", "AAA003L6")
+	p := setupPool(t, s, "vm", "AAA001L6", "AAA002L6", "AAA003L6")
+	f := archive(t, s, p.ID, "big", t0, frag{"AAA001L6", 100}, frag{"AAA002L6", 50})
+	other := archive(t, s, p.ID, "other", t0, frag{"AAA002L6", 7})
+	usedA := must(s.GetTape(ctx, "AAA001L6")).UsedBytes
+
+	live := must(s.ListLiveFragmentsOnTape(ctx, "AAA002L6"))
+	if len(live) != 2 || live[0].File.ID != f.ID || live[1].File.ID != other.ID || live[0].Fragment.TapeFileNumber != 0 {
+		t.Fatalf("live fragments = %+v", live)
+	}
+
+	fragA := f.Fragments[0].ID
+	wantErr(t, s.RelocateFragment(ctx, fragA, []FragmentPlacement{{VolumeTag: "AAA003L6", SizeBytes: 99}}), ErrInvalid)
+	wantErr(t, s.RelocateFragment(ctx, fragA, nil), ErrInvalid)
+	wantErr(t, s.RelocateFragment(ctx, 9999, []FragmentPlacement{{VolumeTag: "AAA003L6", SizeBytes: 100}}), ErrNotFound)
+	check(t, s.RelocateFragment(ctx, fragA, []FragmentPlacement{
+		{VolumeTag: "AAA003L6", TapeFileNumber: 0, SizeBytes: 60},
+		{VolumeTag: "AAA002L6", TapeFileNumber: 2, SizeBytes: 40},
+	}))
+	f = must(s.GetFile(ctx, f.ID))
+	type placed struct {
+		tag       string
+		off, size int64
+		idx, tfn  int
+	}
+	var got []placed
+	for _, fr := range f.Fragments {
+		got = append(got, placed{fr.VolumeTag, fr.FragmentOffset, fr.SizeBytes, fr.FragmentIndex, fr.TapeFileNumber})
+	}
+	want := []placed{{"AAA003L6", 0, 60, 0, 0}, {"AAA002L6", 60, 40, 0, 2}, {"AAA002L6", 100, 50, 1, 0}}
+	if !slices.Equal(got, want) || !f.Available {
+		t.Fatalf("fragments = %+v (available %v)", got, f.Available)
+	}
+	a := must(s.GetTape(ctx, "AAA001L6"))
+	b := must(s.GetTape(ctx, "AAA002L6"))
+	c := must(s.GetTape(ctx, "AAA003L6"))
+	if a.LiveBytes != 0 || a.UsedBytes != usedA || b.LiveBytes != 97 || b.NextFileNumber != 3 || c.LiveBytes != 60 || c.Status != TapeStatusWritable {
+		t.Fatalf("a=%+v b=%+v c=%+v", a, b, c)
+	}
+
+	check(t, s.StageTapeForRewrite(ctx, "AAA002L6"))
+	b = must(s.GetTape(ctx, "AAA002L6"))
+	if b.Status != TapeStatusBlank || b.UsedBytes != 0 || b.NextFileNumber != 0 || b.LiveBytes != 97 {
+		t.Fatalf("staged tape = %+v", b)
+	}
+	for i, lf := range must(s.ListLiveFragmentsOnTape(ctx, "AAA002L6")) {
+		check(t, s.RelocateFragment(ctx, lf.Fragment.ID, []FragmentPlacement{{VolumeTag: "AAA002L6", TapeFileNumber: i, SizeBytes: lf.Fragment.SizeBytes}}))
+	}
+	b = must(s.GetTape(ctx, "AAA002L6"))
+	if b.LiveBytes != 97 || b.NextFileNumber != 3 || b.UsedBytes != 97+3*FragmentOverheadBytes || b.Status != TapeStatusWritable {
+		t.Fatalf("rewritten tape = %+v", b)
+	}
+	wantErr(t, s.StageTapeForRewrite(ctx, "NOPE01L6"), ErrNotFound)
+}
+
+func TestUpsertScannedFragmentRebuildsCatalog(t *testing.T) {
+	s := newStore(t)
+	ctx := context.Background()
+	syncSlots(t, s, "AAA001L6", "AAA002L6")
+	base := ScannedFragment{PoolName: "vm-backups", FileID: "f-1", ObjectKey: "pve/vm-101.vma", ContentType: "application/zstd",
+		TotalFileSize: 150, FileSHA256: "abc", Compression: true, CreatedAt: t0}
+	first := base
+	first.VolumeTag, first.TapeFileNumber, first.SizeBytes = "AAA001L6", 0, 100
+	check(t, s.UpsertScannedFragment(ctx, first))
+	check(t, s.UpsertScannedFragment(ctx, first)) // idempotent
+	check(t, s.FinishTapeScan(ctx, "AAA001L6", 1, 100+FragmentOverheadBytes))
+
+	pool := must(s.GetPool(ctx, "vm-backups"))
+	if !pool.Compression || pool.TapeCount != 1 {
+		t.Fatalf("pool = %+v", pool)
+	}
+	f := must(s.GetFile(ctx, "f-1"))
+	if f.Status != FileStatusStored || f.Available || f.UnavailableReason != ReasonMissingFragments || !f.CreatedAt.Equal(t0) {
+		t.Fatalf("partial file = %+v", f)
+	}
+	tape := must(s.GetTape(ctx, "AAA001L6"))
+	if tape.PoolSeq != 1 || tape.Status != TapeStatusWritable || tape.LiveBytes != 100 || tape.NextFileNumber != 1 {
+		t.Fatalf("scanned tape = %+v", tape)
+	}
+
+	second := base
+	second.VolumeTag, second.FragmentIndex, second.FragmentOffset, second.SizeBytes = "AAA002L6", 1, 100, 50
+	check(t, s.UpsertScannedFragment(ctx, second))
+	check(t, s.FinishTapeScan(ctx, "AAA002L6", 0, 0))
+	if f = must(s.GetFile(ctx, "f-1")); !f.Available || f.FragmentCount != 2 {
+		t.Fatalf("complete file = %+v", f)
+	}
+	if tp := must(s.GetTape(ctx, "AAA002L6")); tp.PoolSeq != 2 || tp.Status != TapeStatusBlank {
+		t.Fatalf("second tape = %+v", tp)
+	}
+
+	setupPool(t, s, "other")
+	foreign := base
+	foreign.PoolName, foreign.VolumeTag = "other", "AAA001L6"
+	wantErr(t, s.UpsertScannedFragment(ctx, foreign), ErrConflict)
+	wantErr(t, s.UpsertScannedFragment(ctx, ScannedFragment{VolumeTag: "CLN001L1", FileID: "x"}), ErrInvalid)
+	wantErr(t, s.FinishTapeScan(ctx, "NOPE01L6", 0, 0), ErrNotFound)
+}
+
+func TestTasks(t *testing.T) {
+	s := newStore(t)
+	ctx := context.Background()
+	p := setupPool(t, s, "vm")
+	_, err := s.CreateTask(ctx, Task{Type: "copy"})
+	wantErr(t, err, ErrInvalid)
+
+	archiveTask := must(s.CreateTask(ctx, Task{Type: TaskTypeArchive, PoolID: p.ID, ObjectKey: "a", TotalBytes: 10}))
+	if archiveTask.Status != TaskStatusQueued || archiveTask.PoolName != "vm" || archiveTask.ID == "" {
+		t.Fatalf("task = %+v", archiveTask)
+	}
+	running := must(s.UpdateTask(ctx, archiveTask.ID, func(t *Task) error {
+		t.Status, t.Stage, t.ProgressBytes = TaskStatusRunning, "writing", 5
+		return nil
+	}))
+	if running.StartedAt == nil || running.FinishedAt != nil || running.ProgressBytes != 5 {
+		t.Fatalf("running = %+v", running)
+	}
+
+	restore := must(s.CreateTask(ctx, Task{Type: TaskTypeRestore, PoolID: "vm"}))
+	expires := time.Now().Add(time.Hour)
+	done := must(s.UpdateTask(ctx, restore.ID, func(t *Task) error {
+		t.Status, t.StagingPath, t.DownloadExpiresAt = TaskStatusSucceeded, "/tmp/r.bin", &expires
+		return nil
+	}))
+	if !done.DownloadReady || done.FinishedAt == nil {
+		t.Fatalf("restore = %+v", done)
+	}
+	_, err = s.UpdateTask(ctx, restore.ID, func(t *Task) error { t.Status = "weird"; return nil })
+	wantErr(t, err, ErrInvalid)
+	_, err = s.UpdateTask(ctx, "missing", func(*Task) error { return nil })
+	wantErr(t, err, ErrNotFound)
+
+	if got := must(s.ListTasks(ctx, TaskFilter{Type: TaskTypeRestore})); len(got) != 1 || got[0].ID != restore.ID {
+		t.Fatalf("filtered = %+v", got)
+	}
+	if got := must(s.ListTasks(ctx, TaskFilter{PoolID: p.ID, Limit: 1})); len(got) != 1 {
+		t.Fatalf("limited = %d", len(got))
+	}
+	if n := must(s.FailInterruptedTasks(ctx)); n != 1 {
+		t.Fatalf("interrupted = %d", n)
+	}
+	if got := must(s.GetTask(ctx, archiveTask.ID)); got.Status != TaskStatusFailed || got.ErrorMessage == "" {
+		t.Fatalf("interrupted task = %+v", got)
+	}
+	if exp := must(s.ListExpiredDownloads(ctx, expires.Add(time.Second))); len(exp) != 1 || exp[0].StagingPath != "/tmp/r.bin" {
+		t.Fatalf("expired = %+v", exp)
+	}
+	if exp := must(s.ListExpiredDownloads(ctx, time.Now())); len(exp) != 0 {
+		t.Fatalf("not yet expired = %+v", exp)
+	}
+}
+
+func TestAPIKeys(t *testing.T) {
+	s := newStore(t)
+	ctx := context.Background()
+	gen := must(s.EnsureBootstrapKey(ctx, ""))
+	if len(gen) < 20 {
+		t.Fatalf("generated key %q", gen)
+	}
+	if again := must(s.EnsureBootstrapKey(ctx, "")); again != "" {
+		t.Fatalf("second bootstrap generated %q", again)
+	}
+	for range 2 { // registering a configured key is idempotent
+		if g := must(s.EnsureBootstrapKey(ctx, "oct_dev_admin_key")); g != "" {
+			t.Fatalf("configured bootstrap returned %q", g)
+		}
+	}
+	admin := must(s.AuthenticateAPIKey(ctx, "oct_dev_admin_key"))
+	if admin.Role != RoleFullAccess || admin.LastUsedAt == nil || !admin.CanWrite("any") {
+		t.Fatalf("admin = %+v", admin)
+	}
+
+	vm := setupPool(t, s, "vm")
+	cctv := setupPool(t, s, "cctv")
+	key, raw := must2(s.CreateAPIKey(ctx, "reader", RolePoolScoped, []APIKeyPermission{
+		{PoolID: "vm", CanRead: true, CanWrite: true},
+		{PoolID: cctv.ID, CanRead: true},
+	}))
+	if key.KeyPrefix != raw[:keyPrefixLen] || len(key.Permissions) != 2 {
+		t.Fatalf("key = %+v", key)
+	}
+	authed := must(s.AuthenticateAPIKey(ctx, raw))
+	if !authed.CanRead(vm.ID) || !authed.CanWrite(vm.ID) || !authed.CanRead(cctv.ID) || authed.CanWrite(cctv.ID) || authed.CanRead("nope") {
+		t.Fatalf("permissions = %+v", authed.Permissions)
+	}
+	tests := []struct {
+		name, keyName, role string
+		perms               []APIKeyPermission
+		want                error
+	}{
+		{"bad role", "x", "root", nil, ErrInvalid},
+		{"no name", " ", RoleFullAccess, nil, ErrInvalid},
+		{"scoped without perms", "x", RolePoolScoped, nil, ErrInvalid},
+		{"unknown pool", "x", RolePoolScoped, []APIKeyPermission{{PoolID: "nope", CanRead: true}}, ErrNotFound},
+	}
+	for _, tt := range tests {
+		_, _, err := s.CreateAPIKey(ctx, tt.keyName, tt.role, tt.perms)
+		if !errors.Is(err, tt.want) {
+			t.Errorf("%s: err = %v", tt.name, err)
+		}
+	}
+	_, err := s.AuthenticateAPIKey(ctx, "oct_wrong")
+	wantErr(t, err, ErrNotFound)
+	_, err = s.AuthenticateAPIKey(ctx, "")
+	wantErr(t, err, ErrNotFound)
+
+	keys := must(s.ListAPIKeys(ctx))
+	if len(keys) != 3 {
+		t.Fatalf("keys = %d", len(keys))
+	}
+	check(t, s.DeleteAPIKey(ctx, key.ID))
+	_, err = s.GetAPIKey(ctx, key.ID)
+	wantErr(t, err, ErrNotFound)
+	check(t, s.DeleteAPIKey(ctx, keys[0].ID))
+	wantErr(t, s.DeleteAPIKey(ctx, admin.ID), ErrConflict)
+	wantErr(t, s.DeleteAPIKey(ctx, "missing"), ErrNotFound)
+}
+
+func must2[A, B any](a A, b B, err error) (A, B) {
+	if err != nil {
+		panic(err)
+	}
+	return a, b
+}

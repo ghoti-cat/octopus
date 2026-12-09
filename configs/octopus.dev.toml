@@ -1,0 +1,38 @@
+# Octopus Local Development Configuration (Mock Tape Library)
+
+[server]
+listen_addr = "127.0.0.1:8080"
+
+[storage]
+database_path = "./data/octopus.db"
+staging_dir = "./data/staging"
+restore_retention_hours = 24
+
+[auth]
+bootstrap_api_key = "oct_dev_admin_key"
+
+[hardware]
+driver = "mock"
+default_tape_capacity_bytes = 67108864
+block_size_bytes = 262144
+command_timeout_sec = 60
+
+[hardware.mock]
+root_dir = "./data/mock-library"
+slot_count = 8
+tape_capacity_bytes = 67108864
+initial_tapes = ["OCT001L6", "OCT002L6", "OCT003L6", "CCTV01L5", "CCTV02L5", "CLNU00L1", ""]
+
+[[hardware.drives]]
+id = "drive-0"
+changer_address = 0
+device = "mock-nst0"
+supported_media = ["L6", "L5"]
+enabled = true
+
+[[hardware.drives]]
+id = "drive-1"
+changer_address = 1
+device = "mock-nst1"
+supported_media = ["L5"]
+enabled = true

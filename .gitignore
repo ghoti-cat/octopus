@@ -1,0 +1,29 @@
+# Binaries & build artifacts
+/bin/
+/octopus
+*.exe
+*.test
+*.out
+coverage.out
+
+# Local runtime data & SQLite artifacts
+/data/
+/tmp/
+*.db
+*.db-wal
+*.db-shm
+
+# Frontend build & dependencies
+frontend/node_modules/
+frontend/dist/
+frontend/coverage/
+frontend/.vite/
+
+# Embedded web assets (keep placeholder tracked for clean go build before frontend build)
+web/dist/*
+!web/dist/.keep
+
+# Environment & editor files
+.env
+.env.*
+.DS_Store

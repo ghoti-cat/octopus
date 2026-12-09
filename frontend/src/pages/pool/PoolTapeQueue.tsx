@@ -1,0 +1,186 @@
+import { useCallback, useState } from 'react';
+import Box from '@mui/material/Box';
+import Button from '@mui/material/Button';
+import Card from '@mui/material/Card';
+import Chip from '@mui/material/Chip';
+import IconButton from '@mui/material/IconButton';
+import Stack from '@mui/material/Stack';
+import Table from '@mui/material/Table';
+import TableBody from '@mui/material/TableBody';
+import TableCell from '@mui/material/TableCell';
+import TableHead from '@mui/material/TableHead';
+import TableRow from '@mui/material/TableRow';
+import Tooltip from '@mui/material/Tooltip';
+import Typography from '@mui/material/Typography';
+import AddIcon from '@mui/icons-material/Add';
+import AutoFixHighOutlinedIcon from '@mui/icons-material/AutoFixHighOutlined';
+import RemoveCircleOutlineIcon from '@mui/icons-material/RemoveCircleOutline';
+import { api } from '../../api/client';
+import type { Tape, Task } from '../../api/types';
+import { useAuth } from '../../auth/context';
+import { CapacityBar } from '../../components/CapacityBar';
+import { ConfirmImpactDialog } from '../../components/ConfirmImpactDialog';
+import { EmptyState } from '../../components/FeedbackAlert';
+import { MonoBadge } from '../../components/MonoBadge';
+import { TapeStatusChip } from '../../components/StatusChip';
+import { useI18n } from '../../i18n/context';
+import { formatLocationLabel } from '../../utils/labels';
+import { AddTapesDialog } from './AddTapesDialog';
+import { ReorganizeDialog } from './ReorganizeDialog';
+
+interface PoolTapeQueueProps {
+  poolName: string;
+  tapes: Tape[];
+  onChanged: () => void;
+  onNotify: (message: string, showTaskLink?: boolean) => void;
+}
+
+export function PoolTapeQueue({ poolName, tapes, onChanged, onNotify }: PoolTapeQueueProps) {
+  const { t } = useI18n();
+  const { isFullAccess } = useAuth();
+  const [addOpen, setAddOpen] = useState(false);
+  const [reorgOpen, setReorgOpen] = useState(false);
+  const [removingTag, setRemovingTag] = useState<string | null>(null);
+
+  const ordered = [...tapes].sort((a, b) => a.pool_seq - b.pool_seq);
+
+  const loadRemovalImpact = useCallback(
+    () => api.getTapeRemovalImpact(poolName, removingTag ?? ''),
+    [poolName, removingTag],
+  );
+
+  const confirmRemoval = useCallback(
+    async (confirmFlag: boolean) => {
+      if (!removingTag) return;
+      await api.removeTapeFromPool(poolName, removingTag, confirmFlag);
+      onChanged();
+    },
+    [poolName, removingTag, onChanged],
+  );
+
+  const handleReorgStarted = (task: Task) => {
+    onNotify(t('reorg.started', { taskId: task.id }), true);
+    onChanged();
+  };
+
+  return (
+    <Box>
+      <Stack
+        direction={{ xs: 'column', sm: 'row' }}
+        justifyContent="space-between"
+        alignItems={{ xs: 'flex-start', sm: 'center' }}
+        spacing={1.5}
+        sx={{ mb: 2 }}
+      >
+        <Box>
+          <Typography variant="subtitle1">{t('poolTapes.title')}</Typography>
+          <Typography variant="caption" color="text.secondary">
+            {t('poolTapes.subtitle')}
+          </Typography>
+        </Box>
+        {isFullAccess && (
+          <Stack direction="row" spacing={1}>
+            <Button
+              variant="outlined"
+              startIcon={<AutoFixHighOutlinedIcon />}
+              onClick={() => setReorgOpen(true)}
+              disabled={ordered.length === 0}
+            >
+              {t('poolTapes.reorganizeButton')}
+            </Button>
+            <Button variant="contained" startIcon={<AddIcon />} onClick={() => setAddOpen(true)}>
+              {t('poolTapes.addButton')}
+            </Button>
+          </Stack>
+        )}
+      </Stack>
+
+      <Card>
+        {ordered.length === 0 ? (
+          <EmptyState message={t('poolTapes.empty')} />
+        ) : (
+          <Table size="small">
+            <TableHead>
+              <TableRow>
+                <TableCell>{t('poolTapes.col.seq')}</TableCell>
+                <TableCell>{t('poolTapes.col.volumeTag')}</TableCell>
+                <TableCell>{t('common.status')}</TableCell>
+                <TableCell>{t('poolTapes.col.media')}</TableCell>
+                <TableCell>{t('poolTapes.col.location')}</TableCell>
+                <TableCell>{t('poolTapes.col.usage')}</TableCell>
+                <TableCell align="right">{t('poolTapes.col.files')}</TableCell>
+                {isFullAccess && <TableCell align="right">{t('common.actions')}</TableCell>}
+              </TableRow>
+            </TableHead>
+            <TableBody>
+              {ordered.map((tape, idx) => (
+                <TableRow key={tape.volume_tag} hover>
+                  <TableCell>
+                    <Chip size="small" variant="outlined" label={`#${tape.pool_seq || idx + 1}`} />
+                  </TableCell>
+                  <TableCell>
+                    <MonoBadge value={tape.volume_tag} copyable />
+                  </TableCell>
+                  <TableCell>
+                    <TapeStatusChip status={tape.status} />
+                  </TableCell>
+                  <TableCell>{tape.media_type || '—'}</TableCell>
+                  <TableCell>
+                    {formatLocationLabel(t, tape.location_type, tape.location_address)}
+                  </TableCell>
+                  <TableCell>
+                    <CapacityBar
+                      liveBytes={tape.live_bytes}
+                      usedBytes={tape.used_bytes}
+                      totalBytes={tape.capacity_bytes}
+                      compact
+                    />
+                  </TableCell>
+                  <TableCell align="right">{tape.next_file_number}</TableCell>
+                  {isFullAccess && (
+                    <TableCell align="right">
+                      <Tooltip title={t('common.remove')}>
+                        <IconButton
+                          size="small"
+                          color="error"
+                          aria-label={`${t('common.remove')} ${tape.volume_tag}`}
+                          onClick={() => setRemovingTag(tape.volume_tag)}
+                        >
+                          <RemoveCircleOutlineIcon fontSize="small" />
+                        </IconButton>
+                      </Tooltip>
+                    </TableCell>
+                  )}
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+        )}
+      </Card>
+
+      <AddTapesDialog
+        open={addOpen}
+        poolName={poolName}
+        onClose={() => setAddOpen(false)}
+        onAdded={onChanged}
+      />
+
+      <ReorganizeDialog
+        open={reorgOpen}
+        poolName={poolName}
+        onClose={() => setReorgOpen(false)}
+        onStarted={handleReorgStarted}
+      />
+
+      <ConfirmImpactDialog
+        open={Boolean(removingTag)}
+        volumeTag={removingTag ?? ''}
+        poolName={poolName}
+        mode="remove"
+        loadImpact={loadRemovalImpact}
+        onConfirm={confirmRemoval}
+        onClose={() => setRemovingTag(null)}
+      />
+    </Box>
+  );
+}
