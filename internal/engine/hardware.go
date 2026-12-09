@@ -288,8 +288,11 @@ func (e *Engine) loadInto(ctx context.Context, drive tape.Drive, volumeTag strin
 	if err != nil {
 		return err
 	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	moved = true
-	if err := e.changer.Load(ctx, slot, drive.ChangerAddress()); err != nil {
+	if err := e.changer.Load(context.WithoutCancel(ctx), slot, drive.ChangerAddress()); err != nil {
 		return fmt.Errorf("engine: load %s from slot %d into %s: %w", volumeTag, slot, drive.ID(), err)
 	}
 	return nil
@@ -343,13 +346,19 @@ func (e *Engine) unloadToSlotLocked(ctx context.Context, st *tape.ChangerStatus,
 			return fmt.Errorf("engine: no empty slot to unload drive %d", addr)
 		}
 	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if drv := e.driveByAddress(addr); drv != nil {
 		if err := drv.Offline(ctx); err != nil {
 			return fmt.Errorf("engine: offline %s: %w", drv.ID(), err)
 		}
 		defer e.sched.setLoaded(drv.ID(), "")
 	}
-	if err := e.changer.Unload(ctx, slot, addr); err != nil {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := e.changer.Unload(context.WithoutCancel(ctx), slot, addr); err != nil {
 		return fmt.Errorf("engine: unload drive %d to slot %d: %w", addr, slot, err)
 	}
 	return nil
@@ -559,9 +568,13 @@ func (e *Engine) execLoadTape(ctx context.Context, task store.Task, drive tape.D
 			return nil, err
 		}
 	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	e.setStage(ctx, task.ID, "loading_tape")
-	opErr := e.changer.Load(ctx, task.TargetSlot, drive.ChangerAddress())
-	refreshErr := e.refreshAfterMoveLocked(ctx)
+	moveCtx := context.WithoutCancel(ctx)
+	opErr := e.changer.Load(moveCtx, task.TargetSlot, drive.ChangerAddress())
+	refreshErr := e.refreshAfterMoveLocked(moveCtx)
 	return nil, errors.Join(opErr, refreshErr)
 }
 
@@ -594,7 +607,10 @@ func (e *Engine) execUnloadTape(ctx context.Context, task store.Task, drive tape
 			t.VolumeTag = el.VolumeTag
 		})
 	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	opErr := e.unloadToSlotLocked(ctx, st, drive.ChangerAddress(), task.TargetSlot)
-	refreshErr := e.refreshAfterMoveLocked(ctx)
+	refreshErr := e.refreshAfterMoveLocked(context.WithoutCancel(ctx))
 	return nil, errors.Join(opErr, refreshErr)
 }

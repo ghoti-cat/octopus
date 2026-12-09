@@ -54,6 +54,12 @@ type Options struct {
 	ProgressInterval time.Duration
 	// PollInterval is the dispatcher fallback polling period (default 2s).
 	PollInterval time.Duration
+	// ShutdownDrainTimeout is how long Close waits for active tasks to finish
+	// before canceling them. A non-positive value cancels immediately.
+	ShutdownDrainTimeout time.Duration
+	// StartupSyncRetryDelay is the base backoff between initial SyncHardware
+	// retries on transient changer errors (default 1s).
+	StartupSyncRetryDelay time.Duration
 }
 
 // Engine schedules and executes tape tasks.
@@ -74,7 +80,10 @@ type Engine struct {
 	lastLogPrune time.Time
 	wake         chan struct{}
 	wg           sync.WaitGroup
-	stop         context.CancelFunc
+	taskWg       sync.WaitGroup
+	taskCtx      context.Context
+	stopLoop     context.CancelFunc
+	stopTasks    context.CancelFunc
 	shuttingDown atomic.Bool
 
 	// diskSpaceFn overrides diskSpace in tests.
@@ -100,6 +109,9 @@ func New(st *store.Store, changer tape.Changer, drives []tape.Drive, opts Option
 	}
 	if opts.PollInterval <= 0 {
 		opts.PollInterval = 2 * time.Second
+	}
+	if opts.StartupSyncRetryDelay <= 0 {
+		opts.StartupSyncRetryDelay = time.Second
 	}
 	for _, dir := range []string{uploadsDir, restoresDir, reorgDir} {
 		if err := os.MkdirAll(filepath.Join(opts.StagingDir, dir), 0o750); err != nil {
@@ -139,26 +151,100 @@ func (e *Engine) Start(ctx context.Context) error {
 		slog.Warn("marked orphaned staging/archiving files as failed", "count", n)
 	}
 	e.sweepOrphanedStaging(ctx)
-	if _, err := e.SyncHardware(ctx); err != nil {
-		slog.Warn("initial hardware sync failed", "error", err)
-	}
+	e.syncHardwareStartup(ctx)
 	e.recoverReorganize(ctx)
+	baseCtx := context.WithoutCancel(ctx)
+	loopCtx, stopLoop := context.WithCancel(baseCtx)
+	taskCtx, stopTasks := context.WithCancel(baseCtx)
+	e.mu.Lock()
+	e.taskCtx = taskCtx
+	e.stopLoop = stopLoop
+	e.stopTasks = stopTasks
+	e.mu.Unlock()
 	e.shuttingDown.Store(false)
-	runCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
-	e.stop = cancel
-	e.wg.Go(func() { e.loop(runCtx) })
+	e.wg.Go(func() { e.loop(loopCtx) })
 	return nil
 }
 
-// Close stops the dispatcher, waits for active goroutines to exit, and closes
-// any open drive descriptors. Waiting tasks that have not yet started I/O are
-// left queued so they resume after restart.
-func (e *Engine) Close() {
-	e.shuttingDown.Store(true)
-	if e.stop != nil {
-		e.stop()
+func (e *Engine) syncHardwareStartup(ctx context.Context) {
+	const maxAttempts = 3
+	var err error
+	for attempt := range maxAttempts {
+		if _, err = e.SyncHardware(ctx); err == nil {
+			return
+		}
+		if attempt == maxAttempts-1 || ctx.Err() != nil {
+			break
+		}
+		wait := e.opts.StartupSyncRetryDelay * time.Duration(attempt+1)
+		slog.Warn("initial hardware sync failed; retrying", "attempt", attempt+1, "retry_in", wait, "error", err)
+		timer := time.NewTimer(wait)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return
+		case <-timer.C:
+		}
 	}
+	slog.Warn("initial hardware sync failed", "error", err)
+}
+
+// BeginDrain stops dispatching new queued tasks while allowing already running
+// tasks to continue until Close finishes draining or cancels them.
+func (e *Engine) BeginDrain() {
+	e.shuttingDown.Store(true)
+	e.mu.Lock()
+	stopLoop := e.stopLoop
+	e.mu.Unlock()
+	if stopLoop != nil {
+		stopLoop()
+	}
+}
+
+func (e *Engine) activeTaskCount() int {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return len(e.running)
+}
+
+func (e *Engine) cancelTasks() {
+	e.mu.Lock()
+	stopTasks := e.stopTasks
+	e.mu.Unlock()
+	if stopTasks != nil {
+		stopTasks()
+	}
+}
+
+// Close drains the dispatcher, optionally waits up to ShutdownDrainTimeout for
+// active tasks to complete cleanly, cancels any remaining tasks, and closes
+// open drive descriptors. Waiting or uncommitted archive tasks are left queued
+// so they resume after restart.
+func (e *Engine) Close() {
+	e.BeginDrain()
 	e.wg.Wait()
+	if e.opts.ShutdownDrainTimeout > 0 {
+		done := make(chan struct{})
+		go func() {
+			e.taskWg.Wait()
+			close(done)
+		}()
+		if active := e.activeTaskCount(); active > 0 {
+			slog.Info("draining active tasks before shutdown", "active", active, "timeout", e.opts.ShutdownDrainTimeout)
+		}
+		timer := time.NewTimer(e.opts.ShutdownDrainTimeout)
+		select {
+		case <-done:
+			timer.Stop()
+		case <-timer.C:
+			slog.Warn("shutdown drain timeout reached; canceling remaining tasks", "active", e.activeTaskCount())
+			e.cancelTasks()
+			<-done
+		}
+	} else {
+		e.cancelTasks()
+		e.taskWg.Wait()
+	}
 	for _, d := range e.drives {
 		if c, ok := d.(io.Closer); ok {
 			_ = c.Close()
@@ -262,6 +348,9 @@ func isPoolSerializedTask(t store.Task) bool {
 }
 
 func (e *Engine) dispatch(ctx context.Context) {
+	if e.shuttingDown.Load() {
+		return
+	}
 	tasks, err := e.store.ListQueuedTasks(ctx)
 	if err != nil {
 		if ctx.Err() == nil {
@@ -272,6 +361,10 @@ func (e *Engine) dispatch(ctx context.Context) {
 	for _, t := range tasks {
 		poolSerialized := isPoolSerializedTask(t)
 		e.mu.Lock()
+		if e.shuttingDown.Load() {
+			e.mu.Unlock()
+			return
+		}
 		if _, running := e.running[t.ID]; running {
 			e.mu.Unlock()
 			continue
@@ -280,13 +373,17 @@ func (e *Engine) dispatch(ctx context.Context) {
 			e.mu.Unlock()
 			continue
 		}
-		taskCtx, cancel := context.WithCancel(ctx)
+		parentCtx := e.taskCtx
+		if parentCtx == nil {
+			parentCtx = ctx
+		}
+		taskCtx, cancel := context.WithCancel(parentCtx)
 		e.running[t.ID] = cancel
 		if poolSerialized {
 			e.poolTask[t.PoolID] = t.ID
 		}
 		e.mu.Unlock()
-		e.wg.Go(func() {
+		e.taskWg.Go(func() {
 			defer cancel()
 			defer func() {
 				e.mu.Lock()
@@ -304,7 +401,37 @@ func (e *Engine) dispatch(ctx context.Context) {
 	}
 }
 
-var errNotQueued = errors.New("engine: task is no longer queued")
+var (
+	errNotQueued         = errors.New("engine: task is no longer queued")
+	errRequeueOnShutdown = errors.New("engine: requeue task on shutdown")
+)
+
+func (e *Engine) requeueArchiveTask(ctx context.Context, task store.Task) {
+	bg := context.WithoutCancel(ctx)
+	if task.FileID != "" {
+		if err := e.store.SetFileStatus(bg, task.FileID, store.FileStatusStaging); err != nil {
+			slog.Warn("reset file to staging on shutdown", "file", task.FileID, "error", err)
+		}
+	}
+	if _, err := e.store.UpdateTask(bg, task.ID, func(t *store.Task) error {
+		if t.Status == store.TaskStatusCancelled {
+			return nil
+		}
+		t.Status = store.TaskStatusQueued
+		t.Stage = "queued"
+		t.StartedAt = nil
+		t.ProgressBytes = 0
+		t.SpeedBps = 0
+		t.DriveID = ""
+		t.VolumeTag = ""
+		t.ErrorMessage = ""
+		return nil
+	}); err != nil {
+		slog.Warn("requeue task on shutdown", "task", task.ID, "error", err)
+		return
+	}
+	slog.Info("requeued uncommitted archive task for restart", "task", task.ID, "file", task.FileID)
+}
 
 func (e *Engine) run(ctx context.Context, task store.Task) {
 	started := false
@@ -333,6 +460,10 @@ func (e *Engine) run(ctx context.Context, task store.Task) {
 	}
 	runErr := e.execute(ctx, task, begin)
 	if errors.Is(runErr, errNotQueued) {
+		return
+	}
+	if errors.Is(runErr, errRequeueOnShutdown) {
+		e.requeueArchiveTask(ctx, task)
 		return
 	}
 	if !started && runErr != nil && e.shuttingDown.Load() && errors.Is(ctx.Err(), context.Canceled) {

@@ -36,10 +36,10 @@ func main() {
 func serve(configPath string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	return run(ctx, configPath)
+	return run(ctx, stop, configPath)
 }
 
-func run(ctx context.Context, configPath string) error {
+func run(ctx context.Context, stopSignals context.CancelFunc, configPath string) error {
 	cfg, err := config.Load(configPath)
 	if err != nil {
 		return err
@@ -67,6 +67,7 @@ func run(ctx context.Context, configPath string) error {
 		RestoreRetention:     cfg.Storage.RestoreRetention(),
 		LogRetention:         cfg.Storage.LogRetention(),
 		DefaultCapacityBytes: cfg.Hardware.DefaultTapeCapacityBytes,
+		ShutdownDrainTimeout: 2 * time.Minute,
 	})
 	if err != nil {
 		return err
@@ -94,8 +95,14 @@ func run(ctx context.Context, configPath string) error {
 			return fmt.Errorf("http server: %w", err)
 		}
 	case <-ctx.Done():
+		// Restore default signal handling so a second SIGINT/SIGTERM exits immediately.
+		if stopSignals != nil {
+			stopSignals()
+		}
 		slog.Info("shutting down")
 	}
+	// Stop dispatching new queued tasks before draining in-flight HTTP requests.
+	eng.BeginDrain()
 	shutdownCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 	defer cancel()
 	return httpServer.Shutdown(shutdownCtx)

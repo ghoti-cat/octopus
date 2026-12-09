@@ -148,13 +148,15 @@ func (e *Engine) abandonArchive(ctx context.Context, task store.Task) {
 
 func (e *Engine) runArchive(ctx context.Context, task store.Task, begin func(string) error) (err error) {
 	started := false
+	committedCount := 0
 	defer func() {
-		if err == nil || errors.Is(err, errNotQueued) {
+		if err == nil || errors.Is(err, errNotQueued) || errors.Is(err, errRequeueOnShutdown) {
 			return
 		}
-		// On graceful shutdown while still waiting for pool/drive leases before
-		// any write has begun, preserve the staged upload so it resumes after restart.
-		if !started && e.shuttingDown.Load() && errors.Is(ctx.Err(), context.Canceled) {
+		// On shutdown before any fragment has been committed to SQLite, keep
+		// the staged .bin file intact and requeue the task for next startup.
+		if e.shuttingDown.Load() && errors.Is(ctx.Err(), context.Canceled) && committedCount == 0 {
+			err = errRequeueOnShutdown
 			return
 		}
 		e.abandonArchive(ctx, task)
@@ -199,6 +201,9 @@ func (e *Engine) runArchive(ctx context.Context, task store.Task, begin func(str
 			FileID: file.ID, FragmentIndex: index, VolumeTag: p.VolumeTag, TapeFileNumber: p.TapeFileNumber,
 			FragmentOffset: offset, SizeBytes: p.SizeBytes, CompressedSizeBytes: p.CompressedSizeBytes, FragmentSHA256: p.FragmentSHA256,
 		})
+		if err == nil {
+			committedCount++
+		}
 		return err
 	}); err != nil {
 		return err

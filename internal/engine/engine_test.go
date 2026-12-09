@@ -7,10 +7,12 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"math/rand/v2"
 	"os"
 	"path/filepath"
 	"slices"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -1066,5 +1068,318 @@ func TestSubmitArchiveFastFailsDuplicateKeyBeforeStaging(t *testing.T) {
 	second := r.archive(p, "dup/file.bin", testData(testBlock, 2))
 	if second.ID == first.ID || second.Status != store.FileStatusStored {
 		t.Fatalf("re-uploaded file = %+v", second)
+	}
+}
+
+// blockingWriteDrive wraps a tape.Drive and pauses the first payload write
+// (after the 4096-byte header) until release is closed or ctx is canceled.
+type blockingWriteDrive struct {
+	tape.Drive
+	once    sync.Once
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (d *blockingWriteDrive) OpenWrite(ctx context.Context) (io.WriteCloser, error) {
+	w, err := d.Drive.OpenWrite(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return &blockingWriter{WriteCloser: w, ctx: ctx, d: d}, nil
+}
+
+type blockingWriter struct {
+	io.WriteCloser
+	ctx    context.Context
+	d      *blockingWriteDrive
+	writes int
+}
+
+func (w *blockingWriter) Write(p []byte) (int, error) {
+	w.writes++
+	if w.writes == 2 { // first payload block after header
+		w.d.once.Do(func() { close(w.d.entered) })
+		select {
+		case <-w.d.release:
+		case <-w.ctx.Done():
+			return 0, w.ctx.Err()
+		}
+	}
+	return w.WriteCloser.Write(p)
+}
+
+func TestBeginDrainLetsActiveTaskFinishAndBlocksQueued(t *testing.T) {
+	ctx := t.Context()
+	root := t.TempDir()
+	st, err := store.Open(ctx, filepath.Join(root, "octopus.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	lib, err := tape.NewMockLibrary(tape.MockConfig{
+		RootDir: filepath.Join(root, "mock"), SlotCount: 4, TapeCapacityBytes: testCap,
+		InitialTapes: []string{"OCT001L6"}, Drives: []tape.MockDriveConfig{{ID: "drive-0", ChangerAddress: 0}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	bd := &blockingWriteDrive{
+		Drive:   lib.Drives()[0],
+		entered: make(chan struct{}),
+		release: make(chan struct{}),
+	}
+	eng, err := New(st, lib, []tape.Drive{bd}, Options{
+		StagingDir:           filepath.Join(root, "staging"),
+		BlockSize:            testBlock,
+		PollInterval:         20 * time.Millisecond,
+		ShutdownDrainTimeout: 5 * time.Second,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := eng.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	p, err := st.CreatePool(ctx, store.PoolInput{Name: "vm", VolumeTags: []string{"OCT001L6"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t1, f1, err := eng.SubmitArchive(ctx, p.ID, "first.bin", "", bytes.NewReader(testData(2*testBlock, 1)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-bd.entered
+
+	// BeginDrain stops dispatching new queued tasks while t1 stays active.
+	eng.BeginDrain()
+	t2, _, err := eng.SubmitArchive(ctx, p.ID, "second.bin", "", bytes.NewReader(testData(testBlock, 2)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	closed := make(chan struct{})
+	go func() {
+		eng.Close()
+		close(closed)
+	}()
+	time.Sleep(50 * time.Millisecond)
+	select {
+	case <-closed:
+		t.Fatal("Close returned before active task finished draining")
+	default:
+	}
+	close(bd.release)
+	<-closed
+
+	got1, err := st.GetTask(ctx, t1.ID)
+	if err != nil || got1.Status != store.TaskStatusSucceeded {
+		t.Fatalf("active task after drain = %+v, err=%v (want succeeded)", got1, err)
+	}
+	gotFile1, err := st.GetFile(ctx, f1.ID)
+	if err != nil || gotFile1.Status != store.FileStatusStored {
+		t.Fatalf("active file after drain = %+v, err=%v (want stored)", gotFile1, err)
+	}
+	got2, err := st.GetTask(ctx, t2.ID)
+	if err != nil || got2.Status != store.TaskStatusQueued {
+		t.Fatalf("queued task during drain = %+v, err=%v (want queued)", got2, err)
+	}
+	if _, err := os.Stat(got2.StagingPath); err != nil {
+		t.Fatalf("queued upload staging file missing: %v", err)
+	}
+}
+
+func TestForceShutdownRequeuesUncommittedArchiveAndResumes(t *testing.T) {
+	ctx := t.Context()
+	root := t.TempDir()
+	st, err := store.Open(ctx, filepath.Join(root, "octopus.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	lib, err := tape.NewMockLibrary(tape.MockConfig{
+		RootDir: filepath.Join(root, "mock"), SlotCount: 4, TapeCapacityBytes: testCap,
+		InitialTapes: []string{"OCT001L6"}, Drives: []tape.MockDriveConfig{{ID: "drive-0", ChangerAddress: 0}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	bd := &blockingWriteDrive{
+		Drive:   lib.Drives()[0],
+		entered: make(chan struct{}),
+		release: make(chan struct{}),
+	}
+	eng1, err := New(st, lib, []tape.Drive{bd}, Options{
+		StagingDir:           filepath.Join(root, "staging"),
+		BlockSize:            testBlock,
+		PollInterval:         20 * time.Millisecond,
+		ShutdownDrainTimeout: 0, // force immediate task cancel
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := eng1.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	p, err := st.CreatePool(ctx, store.PoolInput{Name: "vm", VolumeTags: []string{"OCT001L6"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload := testData(2*testBlock, 77)
+	task, file, err := eng1.SubmitArchive(ctx, p.ID, "requeue.bin", "", bytes.NewReader(payload))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Wait until archive is actively writing fragment 0 (running + archiving, 0 committed fragments).
+	<-bd.entered
+	eng1.Close()
+
+	gotTask, err := st.GetTask(ctx, task.ID)
+	if err != nil || gotTask.Status != store.TaskStatusQueued || gotTask.Stage != "queued" || gotTask.StartedAt != nil || gotTask.ProgressBytes != 0 {
+		t.Fatalf("task after forced shutdown = %+v, err=%v (want requeued)", gotTask, err)
+	}
+	gotFile, err := st.GetFile(ctx, file.ID)
+	if err != nil || gotFile.Status != store.FileStatusStaging {
+		t.Fatalf("file after forced shutdown = %+v, err=%v (want staging)", gotFile, err)
+	}
+	if _, err := os.Stat(gotTask.StagingPath); err != nil {
+		t.Fatalf("staged .bin deleted on uncommitted forced shutdown: %v", err)
+	}
+
+	// Restarting a fresh Engine on the same DB + staging resumes and completes the upload cleanly.
+	eng2, err := New(st, lib, lib.Drives(), Options{
+		StagingDir:   filepath.Join(root, "staging"),
+		BlockSize:    testBlock,
+		PollInterval: 20 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := eng2.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(eng2.Close)
+	rg := &rig{t: t, ctx: ctx, root: root, st: st, lib: lib, eng: eng2}
+	rg.wait(task.ID, store.TaskStatusSucceeded)
+	rg.restore(rg.file(file.ID), payload)
+}
+
+type flakyStatusChanger struct {
+	tape.Changer
+	failUntil int64
+	calls     atomic.Int64
+}
+
+func (c *flakyStatusChanger) Status(ctx context.Context) (*tape.ChangerStatus, error) {
+	if c.calls.Add(1) <= c.failUntil {
+		return nil, errors.New("scsi: unit attention / not ready")
+	}
+	return c.Changer.Status(ctx)
+}
+
+func TestStartupSyncHardwareRetriesTransientErrors(t *testing.T) {
+	ctx := t.Context()
+	root := t.TempDir()
+	st, err := store.Open(ctx, filepath.Join(root, "octopus.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	lib, err := tape.NewMockLibrary(tape.MockConfig{
+		RootDir: filepath.Join(root, "mock"), SlotCount: 2, TapeCapacityBytes: testCap,
+		InitialTapes: []string{"OCT001L6"}, Drives: []tape.MockDriveConfig{{ID: "drive-0", ChangerAddress: 0}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	flaky := &flakyStatusChanger{Changer: lib, failUntil: 2}
+	eng, err := New(st, flaky, lib.Drives(), Options{
+		StagingDir:            filepath.Join(root, "staging"),
+		BlockSize:             testBlock,
+		StartupSyncRetryDelay: 5 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := eng.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(eng.Close)
+
+	if got := flaky.calls.Load(); got != 3 {
+		t.Fatalf("startup Status calls = %d, want 3", got)
+	}
+	if _, err := st.GetTape(ctx, "OCT001L6"); err != nil {
+		t.Fatalf("expected OCT001L6 synced after retry, got %v", err)
+	}
+}
+
+type slowMoveChanger struct {
+	tape.Changer
+	once    sync.Once
+	entered chan struct{}
+	release chan struct{}
+	ctxErr  atomic.Value
+}
+
+func (c *slowMoveChanger) Load(ctx context.Context, slot, driveAddr int) error {
+	c.once.Do(func() { close(c.entered) })
+	<-c.release
+	if err := ctx.Err(); err != nil {
+		c.ctxErr.Store(err)
+	}
+	return c.Changer.Load(ctx, slot, driveAddr)
+}
+
+func TestRoboticMoveCompletesAfterCallerCancel(t *testing.T) {
+	ctx := t.Context()
+	root := t.TempDir()
+	st, err := store.Open(ctx, filepath.Join(root, "octopus.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	lib, err := tape.NewMockLibrary(tape.MockConfig{
+		RootDir: filepath.Join(root, "mock"), SlotCount: 2, TapeCapacityBytes: testCap,
+		InitialTapes: []string{"OCT001L6"}, Drives: []tape.MockDriveConfig{{ID: "drive-0", ChangerAddress: 0}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	slow := &slowMoveChanger{
+		Changer: lib,
+		entered: make(chan struct{}),
+		release: make(chan struct{}),
+	}
+	eng, err := New(st, slow, lib.Drives(), Options{
+		StagingDir:   filepath.Join(root, "staging"),
+		BlockSize:    testBlock,
+		PollInterval: 20 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := eng.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(eng.Close)
+
+	task, err := eng.SubmitLoadDrive(ctx, "drive-0", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Wait until robotic Load has started, then cancel the task mid-move.
+	<-slow.entered
+	if _, err := eng.Cancel(ctx, task.ID); err != nil {
+		t.Fatal(err)
+	}
+	close(slow.release)
+
+	rg := &rig{t: t, ctx: ctx, root: root, st: st, lib: lib, eng: eng}
+	rg.wait(task.ID, store.TaskStatusSucceeded)
+	if v := slow.ctxErr.Load(); v != nil {
+		t.Fatalf("changer.Load saw canceled ctx: %v", v)
+	}
+	tp, err := st.GetTape(ctx, "OCT001L6")
+	if err != nil || tp.LocationType != store.LocationDrive {
+		t.Fatalf("tape after atomic move = %+v, err=%v (want drive)", tp, err)
 	}
 }
