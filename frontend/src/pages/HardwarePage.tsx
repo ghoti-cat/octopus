@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState, type MouseEvent } from 'react';
+import { useCallback, useMemo, useState, type MouseEvent, type ReactNode } from 'react';
 import { alpha, type Theme } from '@mui/material/styles';
 import Box from '@mui/material/Box';
 import Button from '@mui/material/Button';
@@ -18,9 +18,9 @@ import DeleteOutlineIcon from '@mui/icons-material/DeleteOutline';
 import EjectOutlinedIcon from '@mui/icons-material/EjectOutlined';
 import InputOutlinedIcon from '@mui/icons-material/InputOutlined';
 import MoreHorizIcon from '@mui/icons-material/MoreHoriz';
-import ReportProblemOutlinedIcon from '@mui/icons-material/ReportProblemOutlined';
 import ScannerOutlinedIcon from '@mui/icons-material/ScannerOutlined';
 import SyncIcon from '@mui/icons-material/Sync';
+import WarningAmberOutlinedIcon from '@mui/icons-material/WarningAmberOutlined';
 import { api } from '../api/client';
 import type { DriveState, SlotState, Tape, TapeStatus, Task } from '../api/types';
 import { CapacityBar } from '../components/CapacityBar';
@@ -84,7 +84,11 @@ function TapeHeaderBadges({
   );
 }
 
-function TapeCatalogDetails({ tape }: { tape?: Tape }) {
+const COMPACT_MENU_ITEM_SX = { py: 0.5, px: 1.5, minHeight: 30 } as const;
+const COMPACT_MENU_ICON_SX = { minWidth: 28, color: 'inherit' } as const;
+const COMPACT_MENU_TEXT_PROPS = { variant: 'body2' as const, fontSize: '0.8125rem' };
+
+function TapeCatalogDetails({ tape, actions }: { tape?: Tape; actions?: ReactNode }) {
   const { t } = useI18n();
   if (!tape) return null;
 
@@ -93,10 +97,7 @@ function TapeCatalogDetails({ tape }: { tape?: Tape }) {
     : t('hardware.unassigned');
 
   return (
-    <Stack spacing={0.75} sx={{ mt: 1.25, minWidth: 0 }}>
-      <Typography variant="caption" color="text.secondary" noWrap title={poolValue}>
-        {t('hardware.poolLabel', { value: poolValue })}
-      </Typography>
+    <Stack spacing={1} sx={{ mt: 1.25, minWidth: 0 }}>
       <CapacityBar
         liveBytes={tape.live_bytes}
         usedBytes={tape.used_bytes}
@@ -106,6 +107,24 @@ function TapeCatalogDetails({ tape }: { tape?: Tape }) {
         segments={tape.segments}
         compact
       />
+      <Stack
+        direction="row"
+        justifyContent="space-between"
+        alignItems="center"
+        spacing={1}
+        sx={{ minHeight: 28, minWidth: 0 }}
+      >
+        <Typography
+          variant="caption"
+          color="text.secondary"
+          noWrap
+          title={poolValue}
+          sx={{ minWidth: 0, flex: 1 }}
+        >
+          {t('hardware.poolLabel', { value: poolValue })}
+        </Typography>
+        {actions && <Box sx={{ flexShrink: 0 }}>{actions}</Box>}
+      </Stack>
     </Stack>
   );
 }
@@ -152,19 +171,23 @@ function TapeCatalogActions({
         onClose={closeMenu}
         anchorOrigin={{ vertical: 'bottom', horizontal: 'right' }}
         transformOrigin={{ vertical: 'top', horizontal: 'right' }}
+        slotProps={{ list: { dense: true, sx: { py: 0.5 } } }}
       >
         {allowScan && (
           <MenuItem
             disabled={busy || tape.location_type === 'offline'}
+            sx={COMPACT_MENU_ITEM_SX}
             onClick={() => {
               closeMenu();
               onScan(tape.volume_tag);
             }}
           >
-            <ListItemIcon>
-              <ScannerOutlinedIcon fontSize="small" />
+            <ListItemIcon sx={COMPACT_MENU_ICON_SX}>
+              <ScannerOutlinedIcon sx={{ fontSize: 16 }} />
             </ListItemIcon>
-            <ListItemText>{t('hardware.scan')}</ListItemText>
+            <ListItemText primaryTypographyProps={COMPACT_MENU_TEXT_PROPS}>
+              {t('hardware.scan')}
+            </ListItemText>
           </MenuItem>
         )}
         <MenuItem
@@ -176,18 +199,19 @@ function TapeCatalogActions({
           sx={(theme) => {
             const paletteTone = isDamaged ? theme.palette.success : theme.palette.warning;
             return {
+              ...COMPACT_MENU_ITEM_SX,
               color: theme.palette.mode === 'light' ? paletteTone.dark : paletteTone.main,
             };
           }}
         >
-          <ListItemIcon sx={{ color: 'inherit' }}>
+          <ListItemIcon sx={COMPACT_MENU_ICON_SX}>
             {isDamaged ? (
-              <CheckCircleOutlineIcon fontSize="small" />
+              <CheckCircleOutlineIcon sx={{ fontSize: 16 }} />
             ) : (
-              <ReportProblemOutlinedIcon fontSize="small" />
+              <WarningAmberOutlinedIcon sx={{ fontSize: 16 }} />
             )}
           </ListItemIcon>
-          <ListItemText>
+          <ListItemText primaryTypographyProps={COMPACT_MENU_TEXT_PROPS}>
             {isDamaged ? t('hardware.unmarkDamaged') : t('hardware.markDamaged')}
           </ListItemText>
         </MenuItem>
@@ -198,12 +222,14 @@ function TapeCatalogActions({
               closeMenu();
               onDelete(tape.volume_tag);
             }}
-            sx={{ color: 'error.main' }}
+            sx={{ ...COMPACT_MENU_ITEM_SX, color: 'error.main' }}
           >
-            <ListItemIcon sx={{ color: 'inherit' }}>
-              <DeleteOutlineIcon fontSize="small" />
+            <ListItemIcon sx={COMPACT_MENU_ICON_SX}>
+              <DeleteOutlineIcon sx={{ fontSize: 16 }} />
             </ListItemIcon>
-            <ListItemText>{t('hardware.deleteTape')}</ListItemText>
+            <ListItemText primaryTypographyProps={COMPACT_MENU_TEXT_PROPS}>
+              {t('hardware.deleteTape')}
+            </ListItemText>
           </MenuItem>
         )}
       </Menu>
@@ -335,9 +361,17 @@ function SlotCard({
       return null;
     }
     if (slot.unsupported) {
-      return slot.volume_tag ? (
-        <MonoBadge prefix="SN:" value={slot.volume_tag} tone="warning" />
-      ) : null;
+      return (
+        <>
+          {slot.volume_tag && <MonoBadge prefix="SN:" value={slot.volume_tag} tone="warning" />}
+          <Chip
+            size="small"
+            color="warning"
+            icon={<WarningAmberOutlinedIcon sx={{ fontSize: 15 }} />}
+            label={unsupportedLabel()}
+          />
+        </>
+      );
     }
     return <TapeHeaderBadges volumeTag={slot.volume_tag} mediaType={slot.media_type} tape={tape} />;
   };
@@ -353,18 +387,23 @@ function SlotCard({
       );
     }
     if (slot.unsupported) {
-      return (
-        <Box sx={{ flex: 1, display: 'flex', alignItems: 'center', mt: 1 }}>
-          <Chip
-            size="small"
-            color="warning"
-            icon={<ReportProblemOutlinedIcon />}
-            label={unsupportedLabel()}
-          />
-        </Box>
-      );
+      return null;
     }
-    return <TapeCatalogDetails tape={tape} />;
+    return (
+      <TapeCatalogDetails
+        tape={tape}
+        actions={
+          <TapeCatalogActions
+            tape={tape}
+            allowScan
+            busy={tapeBusy}
+            onScan={onScan}
+            onToggleDamaged={onToggleDamaged}
+            onDelete={onDelete}
+          />
+        }
+      />
+    );
   };
 
   return (
@@ -372,7 +411,7 @@ function SlotCard({
       sx={(theme) => ({
         height: '100%',
         minWidth: 0,
-        minHeight: slot.full ? 136 : 84,
+        minHeight: slot.full && !slot.unsupported ? 136 : 84,
         p: 1.75,
         display: 'flex',
         flexDirection: 'column',
@@ -407,17 +446,7 @@ function SlotCard({
         </Stack>
 
         {slot.full && !slot.unsupported && (
-          <Stack direction="row" spacing={0.5} alignItems="center" flexWrap="wrap" useFlexGap>
-            <LoadSlotButton slot={slot} drives={drives} busy={loadBusy} onLoad={onLoad} />
-            <TapeCatalogActions
-              tape={tape}
-              allowScan
-              busy={tapeBusy}
-              onScan={onScan}
-              onToggleDamaged={onToggleDamaged}
-              onDelete={onDelete}
-            />
-          </Stack>
+          <LoadSlotButton slot={slot} drives={drives} busy={loadBusy} onLoad={onLoad} />
         )}
       </Stack>
 
@@ -700,23 +729,20 @@ export function HardwarePage() {
                                 tape={loadedTape}
                               />
                             </Stack>
-                            <Stack
-                              direction="row"
-                              spacing={0.5}
-                              alignItems="center"
-                              flexWrap="wrap"
-                              useFlexGap
+                            <Button
+                              size="small"
+                              variant="outlined"
+                              disabled={Boolean(busyActions[`unload:${drv.id}`])}
+                              sx={COMPACT_ACTION_SX}
+                              startIcon={<EjectOutlinedIcon sx={{ fontSize: 15 }} />}
+                              onClick={() => void handleUnload(drv)}
                             >
-                              <Button
-                                size="small"
-                                variant="outlined"
-                                disabled={Boolean(busyActions[`unload:${drv.id}`])}
-                                sx={COMPACT_ACTION_SX}
-                                startIcon={<EjectOutlinedIcon sx={{ fontSize: 15 }} />}
-                                onClick={() => void handleUnload(drv)}
-                              >
-                                {t('hardware.unload')}
-                              </Button>
+                              {t('hardware.unload')}
+                            </Button>
+                          </Stack>
+                          <TapeCatalogDetails
+                            tape={loadedTape}
+                            actions={
                               <TapeCatalogActions
                                 tape={loadedTape}
                                 allowScan
@@ -727,9 +753,8 @@ export function HardwarePage() {
                                 onToggleDamaged={handleToggleDamaged}
                                 onDelete={setDeletingTag}
                               />
-                            </Stack>
-                          </Stack>
-                          <TapeCatalogDetails tape={loadedTape} />
+                            }
+                          />
                         </Box>
                       ) : (
                         <Typography variant="body2" color="text.secondary" sx={{ mt: 1.5 }}>
@@ -809,32 +834,20 @@ export function HardwarePage() {
                     >
                       <Stack
                         direction="row"
-                        justifyContent="space-between"
+                        spacing={0.75}
                         alignItems="center"
-                        spacing={1}
                         flexWrap="wrap"
                         useFlexGap
                       >
-                        <Stack
-                          direction="row"
-                          spacing={0.75}
-                          alignItems="center"
-                          flexWrap="wrap"
-                          useFlexGap
-                        >
-                          <TapeHeaderBadges
-                            volumeTag={tape.volume_tag}
-                            mediaType={tape.media_type}
-                            tape={tape}
-                          />
-                        </Stack>
-                        <Stack
-                          direction="row"
-                          spacing={0.5}
-                          alignItems="center"
-                          flexWrap="wrap"
-                          useFlexGap
-                        >
+                        <TapeHeaderBadges
+                          volumeTag={tape.volume_tag}
+                          mediaType={tape.media_type}
+                          tape={tape}
+                        />
+                      </Stack>
+                      <TapeCatalogDetails
+                        tape={tape}
+                        actions={
                           <TapeCatalogActions
                             tape={tape}
                             allowScan={false}
@@ -843,9 +856,8 @@ export function HardwarePage() {
                             onToggleDamaged={handleToggleDamaged}
                             onDelete={setDeletingTag}
                           />
-                        </Stack>
-                      </Stack>
-                      <TapeCatalogDetails tape={tape} />
+                        }
+                      />
                     </Box>
                   ))}
                 </Box>

@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import Alert from '@mui/material/Alert';
 import Box from '@mui/material/Box';
 import Button from '@mui/material/Button';
@@ -33,6 +33,11 @@ export function PoolFormDialog({ open, editing, onClose, onSaved }: PoolFormDial
   const [autoEvict, setAutoEvict] = useState(false);
   const [saving, setSaving] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
+  const editingSnapshotRef = useRef<Pool | null>(editing);
+  if (open) {
+    editingSnapshotRef.current = editing;
+  }
+  const displayEditing = open ? editing : editingSnapshotRef.current;
   const {
     candidates,
     selected: selectedTapes,
@@ -80,7 +85,9 @@ export function PoolFormDialog({ open, editing, onClose, onSaved }: PoolFormDial
 
   return (
     <Dialog open={open} onClose={saving ? undefined : onClose} maxWidth="sm" fullWidth>
-      <DialogTitle>{editing ? t('pools.form.editTitle') : t('pools.form.createTitle')}</DialogTitle>
+      <DialogTitle>
+        {displayEditing ? t('pools.form.editTitle') : t('pools.form.createTitle')}
+      </DialogTitle>
       <form onSubmit={(e) => void handleSubmit(e)}>
         <DialogContent dividers>
           <Stack spacing={2.5}>
@@ -90,7 +97,7 @@ export function PoolFormDialog({ open, editing, onClose, onSaved }: PoolFormDial
               helperText={t('pools.form.nameHelper')}
               value={name}
               onChange={(e) => setName(e.target.value)}
-              disabled={Boolean(editing) || saving}
+              disabled={Boolean(displayEditing) || saving}
               required
               fullWidth
             />
@@ -155,7 +162,7 @@ export function PoolFormDialog({ open, editing, onClose, onSaved }: PoolFormDial
                 </Box>
               }
             />
-            {!editing && (
+            {!displayEditing && (
               <div>
                 <Typography variant="subtitle2" sx={{ mb: 0.5 }}>
                   {t('pools.form.tapesLabel')}
@@ -179,8 +186,12 @@ export function PoolFormDialog({ open, editing, onClose, onSaved }: PoolFormDial
           <Button onClick={onClose} disabled={saving}>
             {t('common.cancel')}
           </Button>
-          <Button type="submit" variant="contained" disabled={saving || (!editing && !name.trim())}>
-            {editing ? t('common.save') : t('common.create')}
+          <Button
+            type="submit"
+            variant="contained"
+            disabled={saving || (!displayEditing && !name.trim())}
+          >
+            {displayEditing ? t('common.save') : t('common.create')}
           </Button>
         </DialogActions>
       </form>

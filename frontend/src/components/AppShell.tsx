@@ -26,6 +26,7 @@ import SyncAltOutlinedIcon from '@mui/icons-material/SyncAltOutlined';
 import { useAuth } from '../auth/context';
 import { useI18n } from '../i18n/context';
 import type { TranslationKey } from '../i18n/en';
+import { useNavigationGuard } from '../navigation/context';
 import { TaskToastStack } from './TaskToastStack';
 import { ThemeLangControls } from './ThemeLangControls';
 
@@ -60,7 +61,35 @@ const NAV_ENTRIES: NavEntry[] = [
   },
 ];
 
-function SidebarNav({ onNavigate }: { onNavigate?: () => void }) {
+function BrandHeader({ compact = false }: { compact?: boolean }) {
+  const { t } = useI18n();
+  const iconSize = compact ? 24 : 26;
+  return (
+    <Stack direction="row" spacing={0.75} alignItems="center">
+      <Box
+        component="img"
+        src="/favicon.svg"
+        alt=""
+        sx={{ width: iconSize, height: iconSize, flexShrink: 0, display: 'block' }}
+      />
+      <Typography
+        variant={compact ? 'subtitle1' : 'h6'}
+        color="primary"
+        sx={{ fontWeight: 800, letterSpacing: '-0.02em', lineHeight: 1 }}
+      >
+        {t('app.name')}
+      </Typography>
+    </Stack>
+  );
+}
+
+function SidebarNav({
+  showBrand = false,
+  onNavigate,
+}: {
+  showBrand?: boolean;
+  onNavigate?: () => void;
+}) {
   const { t } = useI18n();
   const { isFullAccess, me } = useAuth();
   const location = useLocation();
@@ -69,23 +98,15 @@ function SidebarNav({ onNavigate }: { onNavigate?: () => void }) {
 
   return (
     <Box sx={{ display: 'flex', flexDirection: 'column', height: '100%', width: 248 }}>
-      <Stack direction="row" spacing={0.75} alignItems="center" sx={{ px: 2.5, py: 2 }}>
-        <Box
-          component="img"
-          src="/favicon.svg"
-          alt=""
-          sx={{ width: 28, height: 28, flexShrink: 0, display: 'block' }}
-        />
-        <Typography
-          variant="h6"
-          color="primary"
-          sx={{ fontWeight: 800, letterSpacing: '-0.02em', lineHeight: 1 }}
-        >
-          {t('app.name')}
-        </Typography>
-      </Stack>
-      <Divider />
-      <List sx={{ px: 1.25, py: 1.5, flex: 1 }}>
+      {showBrand && (
+        <>
+          <Box sx={{ px: 2.5, height: 56, display: 'flex', alignItems: 'center' }}>
+            <BrandHeader />
+          </Box>
+          <Divider />
+        </>
+      )}
+      <List sx={{ px: 1.25, py: 1.5, flex: 1, overflowY: 'auto' }}>
         {visibleEntries.map((item) => {
           const active =
             item.to === '/'
@@ -146,98 +167,97 @@ function SidebarNav({ onNavigate }: { onNavigate?: () => void }) {
 export function AppShell({ children }: { children: ReactNode }) {
   const { t } = useI18n();
   const { signOut } = useAuth();
+  const { confirmNavigation } = useNavigationGuard();
   const [drawerOpen, setDrawerOpen] = useState(false);
 
   return (
-    <Box sx={{ display: 'flex', minHeight: '100vh', bgcolor: 'background.default' }}>
+    <Box
+      sx={{
+        display: 'flex',
+        flexDirection: 'column',
+        minHeight: '100vh',
+        bgcolor: 'background.default',
+      }}
+    >
       <Paper
+        component="header"
         square
         sx={{
-          display: { xs: 'none', md: 'block' },
-          borderRight: 1,
+          height: 56,
+          px: { xs: 2, md: 2.5 },
+          borderBottom: 1,
           borderColor: 'divider',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          gap: 1.5,
+          position: 'sticky',
+          top: 0,
+          zIndex: 1100,
           flexShrink: 0,
         }}
       >
-        <Box sx={{ position: 'sticky', top: 0, height: '100vh' }}>
-          <SidebarNav />
-        </Box>
+        <Stack direction="row" spacing={1} alignItems="center">
+          <IconButton
+            size="small"
+            aria-label={t('nav.openMenu')}
+            onClick={() => setDrawerOpen(true)}
+            sx={{ display: { xs: 'inline-flex', md: 'none' } }}
+          >
+            <MenuIcon />
+          </IconButton>
+          <BrandHeader />
+        </Stack>
+
+        <Stack direction="row" spacing={1.25} alignItems="center">
+          <ThemeLangControls />
+          <Tooltip title={t('auth.signOut')}>
+            <IconButton
+              size="small"
+              onClick={() => confirmNavigation(signOut)}
+              aria-label={t('auth.signOut')}
+              color="inherit"
+              sx={{ width: 32, height: 32 }}
+            >
+              <LogoutIcon fontSize="small" />
+            </IconButton>
+          </Tooltip>
+        </Stack>
       </Paper>
 
-      <Drawer
-        open={drawerOpen}
-        onClose={() => setDrawerOpen(false)}
-        sx={{ display: { xs: 'block', md: 'none' } }}
-      >
-        <SidebarNav onNavigate={() => setDrawerOpen(false)} />
-      </Drawer>
-
-      <Box sx={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column' }}>
+      <Box sx={{ display: 'flex', flex: 1, minWidth: 0 }}>
         <Paper
           square
           sx={{
-            px: { xs: 2, md: 3 },
-            py: 1.25,
-            borderBottom: 1,
+            display: { xs: 'none', md: 'block' },
+            borderRight: 1,
             borderColor: 'divider',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            gap: 1.5,
-            position: 'sticky',
-            top: 0,
-            zIndex: 10,
+            flexShrink: 0,
           }}
         >
-          <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
-            <IconButton
-              aria-label={t('nav.openMenu')}
-              onClick={() => setDrawerOpen(true)}
-              sx={{ display: { xs: 'inline-flex', md: 'none' } }}
-            >
-              <MenuIcon />
-            </IconButton>
-            <Stack
-              direction="row"
-              spacing={0.75}
-              alignItems="center"
-              sx={{ display: { xs: 'flex', md: 'none' } }}
-            >
-              <Box
-                component="img"
-                src="/favicon.svg"
-                alt=""
-                sx={{ width: 24, height: 24, flexShrink: 0, display: 'block' }}
-              />
-              <Typography
-                variant="subtitle1"
-                color="primary"
-                sx={{ fontWeight: 700, lineHeight: 1 }}
-              >
-                {t('app.name')}
-              </Typography>
-            </Stack>
+          <Box sx={{ position: 'sticky', top: 56, height: 'calc(100vh - 56px)' }}>
+            <SidebarNav />
           </Box>
-
-          <Stack direction="row" spacing={1.25} alignItems="center">
-            <ThemeLangControls />
-            <Tooltip title={t('auth.signOut')}>
-              <IconButton
-                size="small"
-                onClick={signOut}
-                aria-label={t('auth.signOut')}
-                color="inherit"
-                sx={{ width: 32, height: 32 }}
-              >
-                <LogoutIcon fontSize="small" />
-              </IconButton>
-            </Tooltip>
-          </Stack>
         </Paper>
+
+        <Drawer
+          open={drawerOpen}
+          onClose={() => setDrawerOpen(false)}
+          sx={{ display: { xs: 'block', md: 'none' } }}
+        >
+          <SidebarNav showBrand onNavigate={() => setDrawerOpen(false)} />
+        </Drawer>
 
         <Box
           component="main"
-          sx={{ p: { xs: 2, md: 3 }, flex: 1, maxWidth: 1440, width: '100%', mx: 'auto' }}
+          sx={{
+            p: { xs: 2, md: 3 },
+            flex: 1,
+            minWidth: 0,
+            maxWidth: 1440,
+            width: '100%',
+            mx: 'auto',
+          }}
         >
           {children}
         </Box>

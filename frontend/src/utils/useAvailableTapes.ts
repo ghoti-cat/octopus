@@ -11,10 +11,6 @@ export function useAvailableTapes(enabled: boolean) {
 
   useEffect(() => {
     if (!enabled) {
-      setCandidates([]);
-      setSelected([]);
-      setLoading(false);
-      setLoadError(null);
       return;
     }
     let active = true;

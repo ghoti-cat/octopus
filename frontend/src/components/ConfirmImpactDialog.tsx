@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import Alert from '@mui/material/Alert';
 import Box from '@mui/material/Box';
 import Button from '@mui/material/Button';
@@ -47,6 +47,11 @@ export function ConfirmImpactDialog({
   const [submitting, setSubmitting] = useState(false);
   const [ackChecked, setAckChecked] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const snapshotRef = useRef({ volumeTag, poolName, mode });
+  if (open && volumeTag) {
+    snapshotRef.current = { volumeTag, poolName, mode };
+  }
+  const shown = open && volumeTag ? { volumeTag, poolName, mode } : snapshotRef.current;
 
   useEffect(() => {
     if (!open || !volumeTag) return;
@@ -88,9 +93,9 @@ export function ConfirmImpactDialog({
   };
 
   const title =
-    mode === 'remove'
-      ? t('impact.removeFromPoolTitle', { tag: volumeTag, pool: poolName ?? '' })
-      : t('impact.deleteTapeTitle', { tag: volumeTag });
+    shown.mode === 'remove'
+      ? t('impact.removeFromPoolTitle', { tag: shown.volumeTag, pool: shown.poolName ?? '' })
+      : t('impact.deleteTapeTitle', { tag: shown.volumeTag });
 
   return (
     <Dialog open={open} onClose={submitting ? undefined : onClose} maxWidth="md" fullWidth>
@@ -108,7 +113,7 @@ export function ConfirmImpactDialog({
           </Stack>
         )}
         {!loading && impact && !hasAffected && (
-          <Alert severity="info">{t('impact.noFiles', { tag: volumeTag })}</Alert>
+          <Alert severity="info">{t('impact.noFiles', { tag: shown.volumeTag })}</Alert>
         )}
         {!loading && hasAffected && (
           <Stack spacing={2}>
@@ -163,7 +168,7 @@ export function ConfirmImpactDialog({
                               <MonoBadge
                                 key={tag}
                                 value={tag}
-                                tone={tag === volumeTag ? 'error' : 'neutral'}
+                                tone={tag === shown.volumeTag ? 'error' : 'neutral'}
                               />
                             ))}
                           </Stack>
@@ -193,7 +198,7 @@ export function ConfirmImpactDialog({
           onClick={() => void handleSubmit()}
           disabled={confirmDisabled}
         >
-          {mode === 'remove' ? t('impact.confirmRemove') : t('impact.confirmDelete')}
+          {shown.mode === 'remove' ? t('impact.confirmRemove') : t('impact.confirmDelete')}
         </Button>
       </DialogActions>
     </Dialog>

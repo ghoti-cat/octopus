@@ -578,6 +578,42 @@ describe('role-based navigation', () => {
       expect(stored).not.toContain('cancelled-scan');
       expect(stored).toContain('ready-restore');
       expect(stored).toContain('failed-archive');
+      // Dismissing 1 of 2 tasks keeps the remaining task and updated header count visible.
+      act(() => {
+        result.current.setAutoDismissPaused(true);
+        result.current.trackTask({
+          ...baseTask,
+          id: 'paused-sync',
+          type: 'sync_hardware',
+          status: 'succeeded',
+          stage: 'completed',
+        });
+      });
+
+      // While paused, advancing past 30s does NOT dismiss.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(35_000);
+      });
+      expect(result.current.items.map((i) => i.id)).toContain('paused-sync');
+
+      // Dismissing one sibling strictly removes only that item.
+      act(() => {
+        result.current.dismissTask('ready-restore');
+      });
+      expect(result.current.items.map((i) => i.id)).toEqual(['paused-sync', 'failed-archive']);
+
+      // Resuming auto-dismiss grants a 3s grace period before removing expired item.
+      act(() => {
+        result.current.setAutoDismissPaused(false);
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(2_999);
+      });
+      expect(result.current.items.map((i) => i.id)).toEqual(['paused-sync', 'failed-archive']);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1);
+      });
+      expect(result.current.items.map((i) => i.id)).toEqual(['failed-archive']);
     } finally {
       vi.useRealTimers();
     }

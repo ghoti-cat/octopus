@@ -69,9 +69,16 @@ export function TasksTable({
                 </TableCell>
                 <TableCell>
                   <Stack spacing={0.5} alignItems="flex-start">
-                    <MonoBadge
-                      value={task.object_key || task.target_volume_tag || task.pool_name || task.id}
-                    />
+                    {!task.object_key && task.target_volume_tag ? (
+                      <MonoBadge prefix="SN:" value={task.target_volume_tag} />
+                    ) : (
+                      <Typography
+                        variant="body2"
+                        sx={{ overflowWrap: 'anywhere', wordBreak: 'break-word' }}
+                      >
+                        {task.object_key || task.pool_name || task.drive_id || task.id}
+                      </Typography>
+                    )}
                     {!compact && task.pool_name && task.object_key && (
                       <Typography variant="caption" color="text.secondary">
                         {task.pool_name}
@@ -124,7 +131,7 @@ export function TasksTable({
                   <TableCell sx={{ whiteSpace: 'nowrap' }}>
                     <Stack direction="row" spacing={0.5} flexWrap="wrap" useFlexGap>
                       {task.drive_id && <MonoBadge value={task.drive_id} tone="primary" />}
-                      {task.volume_tag && <MonoBadge value={task.volume_tag} />}
+                      {task.volume_tag && <MonoBadge prefix="SN:" value={task.volume_tag} />}
                       {!task.drive_id && !task.volume_tag && '—'}
                     </Stack>
                   </TableCell>

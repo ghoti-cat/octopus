@@ -23,6 +23,7 @@ import { EmptyState, FeedbackAlert, LoadingSpinner } from '../components/Feedbac
 import { MonoBadge } from '../components/MonoBadge';
 import { PageHeader } from '../components/PageHeader';
 import { useI18n } from '../i18n/context';
+import { MONO_FONT_FAMILY } from '../theme/palette';
 import { formatDateTime } from '../utils/format';
 import { formatLogAction } from '../utils/labels';
 import { usePollingQuery } from '../utils/usePollingQuery';
@@ -66,6 +67,25 @@ export function OperationLogsPage() {
     if (status === 'failed') return t('logs.status.failed');
     if (status === 'cancelled') return t('logs.status.cancelled');
     return status;
+  };
+
+  const renderTarget = (targetType: string, targetId: string) => {
+    if (!targetId) return '—';
+    if (targetType === 'tape') return <MonoBadge prefix="SN:" value={targetId} />;
+    if (targetType === 'drive') return <MonoBadge value={targetId} tone="primary" />;
+    return (
+      <Box
+        component="code"
+        sx={{
+          fontFamily: MONO_FONT_FAMILY,
+          fontSize: '0.8125rem',
+          overflowWrap: 'anywhere',
+          wordBreak: 'break-word',
+        }}
+      >
+        {targetId}
+      </Box>
+    );
   };
 
   const renderTableCard = () => {
@@ -112,7 +132,7 @@ export function OperationLogsPage() {
                     />
                   </TableCell>
                   <TableCell sx={{ maxWidth: 280 }}>
-                    {entry.target_id ? <MonoBadge value={entry.target_id} /> : '—'}
+                    {renderTarget(entry.target_type, entry.target_id)}
                   </TableCell>
                   <TableCell sx={{ whiteSpace: 'nowrap' }}>
                     <Chip

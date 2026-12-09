@@ -20,6 +20,7 @@ import { CapacityBar } from '../../components/CapacityBar';
 import { FeedbackAlert, LoadingSpinner } from '../../components/FeedbackAlert';
 import { PageHeader } from '../../components/PageHeader';
 import { useI18n } from '../../i18n/context';
+import { useNavigationGuard } from '../../navigation/context';
 import { useOnTaskFinished, useTaskTracker } from '../../tasks/context';
 import { errorMessage } from '../../utils/format';
 import { PoolFormDialog } from '../PoolFormDialog';
@@ -37,6 +38,7 @@ export function PoolDetailPage() {
   const decodedName = decodeURIComponent(poolName);
   const { t } = useI18n();
   const { isFullAccess } = useAuth();
+  const { confirmNavigation } = useNavigationGuard();
   const { trackTask } = useTaskTracker();
 
   const [detail, setDetail] = useState<PoolDetailResponse | null>(null);
@@ -214,7 +216,14 @@ export function PoolDetailPage() {
           )}
 
           <Box sx={{ borderBottom: 1, borderColor: 'divider', mb: 2.5 }}>
-            <Tabs value={tab} onChange={(_, next: 'files' | 'tapes') => setTab(next)}>
+            <Tabs
+              value={tab}
+              onChange={(_, next: 'files' | 'tapes') => {
+                if (next !== tab) {
+                  confirmNavigation(() => setTab(next));
+                }
+              }}
+            >
               <Tab value="files" label={t('poolDetail.tab.files')} />
               <Tab
                 value="tapes"

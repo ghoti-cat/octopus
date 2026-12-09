@@ -12,6 +12,7 @@ import {
 const MAX_TRACKED_TASKS = 8;
 const POLL_INTERVAL_MS = 1500;
 const AUTO_DISMISS_MS = 30_000;
+const RESUME_GRACE_MS = 3_000;
 
 function isActiveStatus(status: TaskStatus): boolean {
   return status === 'queued' || status === 'running';
@@ -124,6 +125,8 @@ function mergePolledTasks(
 export function TaskTrackerProvider({ children }: { children: ReactNode }) {
   const { me, loading } = useAuth();
   const [items, setItems] = useState<TrackedTaskItem[]>(() => loadStoredItems());
+  const [autoDismissPaused, setAutoDismissPausedState] = useState(false);
+  const resumeGraceUntilRef = useRef<number>(0);
   const listenersRef = useRef<Set<TaskFinishedListener>>(new Set());
   const itemsRef = useRef(items);
   itemsRef.current = items;
@@ -172,6 +175,13 @@ export function TaskTrackerProvider({ children }: { children: ReactNode }) {
     setItems((prev) => prev.filter((item) => isActiveStatus(item.task.status)));
   }, []);
 
+  const setAutoDismissPaused = useCallback((paused: boolean) => {
+    if (!paused) {
+      resumeGraceUntilRef.current = Date.now() + RESUME_GRACE_MS;
+    }
+    setAutoDismissPausedState(paused);
+  }, []);
+
   const subscribeFinished = useCallback((listener: TaskFinishedListener) => {
     listenersRef.current.add(listener);
     return () => {
@@ -180,6 +190,8 @@ export function TaskTrackerProvider({ children }: { children: ReactNode }) {
   }, []);
 
   useEffect(() => {
+    if (autoDismissPaused) return undefined;
+
     let nextDeadline: number | null = null;
     for (const item of items) {
       if (!shouldAutoDismiss(item.task) || item.finishedAtMs === undefined) continue;
@@ -190,7 +202,8 @@ export function TaskTrackerProvider({ children }: { children: ReactNode }) {
     }
     if (nextDeadline === null) return undefined;
 
-    const delay = Math.max(0, nextDeadline - Date.now());
+    const effectiveDeadline = Math.max(nextDeadline, resumeGraceUntilRef.current);
+    const delay = Math.max(0, effectiveDeadline - Date.now());
     const timer = window.setTimeout(() => {
       setItems(pruneExpired);
     }, delay);
@@ -198,7 +211,7 @@ export function TaskTrackerProvider({ children }: { children: ReactNode }) {
     return () => {
       window.clearTimeout(timer);
     };
-  }, [items]);
+  }, [items, autoDismissPaused]);
 
   const hasActive = items.some((item) => isActiveStatus(item.task.status));
 
@@ -256,8 +269,15 @@ export function TaskTrackerProvider({ children }: { children: ReactNode }) {
   }, [me, hasActive, notifyFinished]);
 
   const value = useMemo(
-    () => ({ items, trackTask, dismissTask, clearCompleted, subscribeFinished }),
-    [items, trackTask, dismissTask, clearCompleted, subscribeFinished],
+    () => ({
+      items,
+      trackTask,
+      dismissTask,
+      clearCompleted,
+      setAutoDismissPaused,
+      subscribeFinished,
+    }),
+    [items, trackTask, dismissTask, clearCompleted, setAutoDismissPaused, subscribeFinished],
   );
 
   return <TaskTrackerContext.Provider value={value}>{children}</TaskTrackerContext.Provider>;

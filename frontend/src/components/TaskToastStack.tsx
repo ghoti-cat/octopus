@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState, type FocusEvent } from 'react';
 import { Link as RouterLink } from 'react-router-dom';
 import Alert from '@mui/material/Alert';
 import Box from '@mui/material/Box';
@@ -70,7 +70,7 @@ function TaskToastCard({
 
   return (
     <Paper
-      elevation={6}
+      elevation={0}
       sx={(theme) => ({
         p: 1.5,
         border: 1,
@@ -179,9 +179,16 @@ function TaskToastCard({
 export function TaskToastStack() {
   const { t } = useI18n();
   const { isFullAccess } = useAuth();
-  const { items, dismissTask, clearCompleted, trackTask } = useTaskTracker();
+  const { items, dismissTask, clearCompleted, trackTask, setAutoDismissPaused } = useTaskTracker();
   const [collapsed, setCollapsed] = useState(false);
   const [downloadError, setDownloadError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (items.length === 0) {
+      setCollapsed(false);
+      setAutoDismissPaused(false);
+    }
+  }, [items.length, setAutoDismissPaused]);
 
   if (items.length === 0) {
     return null;
@@ -209,10 +216,21 @@ export function TaskToastStack() {
     }
   };
 
+  const handleBlur = (event: FocusEvent<HTMLDivElement>) => {
+    const nextFocus = event.relatedTarget as Node | null;
+    if (!event.currentTarget.contains(nextFocus)) {
+      setAutoDismissPaused(false);
+    }
+  };
+
   return (
     <Box
       role="region"
       aria-label={t('tracker.dockAria')}
+      onMouseEnter={() => setAutoDismissPaused(true)}
+      onMouseLeave={() => setAutoDismissPaused(false)}
+      onFocus={() => setAutoDismissPaused(true)}
+      onBlur={handleBlur}
       sx={{
         position: 'fixed',
         right: { xs: 12, sm: 20 },
@@ -221,59 +239,62 @@ export function TaskToastStack() {
         width: 340,
         maxWidth: 'calc(100vw - 24px)',
         maxHeight: '70vh',
-        overflowY: 'auto',
+        display: 'flex',
+        flexDirection: 'column',
+        gap: 1,
         pointerEvents: 'none',
       }}
     >
-      <Stack spacing={1} sx={{ pointerEvents: 'auto' }}>
-        <Paper
-          elevation={6}
-          sx={(theme) => ({
-            px: 1.5,
-            py: 0.75,
-            border: 1,
-            borderColor: 'divider',
-            borderRadius: 1.5,
-            bgcolor:
-              theme.palette.mode === 'dark' ? DARK_TOAST_SURFACE : theme.palette.background.paper,
-          })}
-        >
-          <Stack direction="row" justifyContent="space-between" alignItems="center" spacing={1}>
-            <Typography variant="caption" fontWeight={700} color="text.secondary">
-              {t('tracker.dockTitle', { count: items.length })}
-            </Typography>
-            <Stack direction="row" spacing={0.5} alignItems="center">
-              {hasFinished && (
-                <Button size="small" onClick={clearCompleted} sx={{ py: 0, minWidth: 0 }}>
-                  {t('tracker.clearCompleted')}
-                </Button>
-              )}
-              <Tooltip title={collapsed ? t('tracker.expand') : t('tracker.collapse')}>
-                <IconButton
-                  size="small"
-                  aria-label={collapsed ? t('tracker.expand') : t('tracker.collapse')}
-                  onClick={() => setCollapsed((prev) => !prev)}
-                  sx={{ p: 0.25 }}
-                >
-                  {collapsed ? (
-                    <ExpandLessIcon fontSize="small" />
-                  ) : (
-                    <ExpandMoreIcon fontSize="small" />
-                  )}
-                </IconButton>
-              </Tooltip>
-            </Stack>
+      <Paper
+        elevation={0}
+        sx={(theme) => ({
+          px: 1.5,
+          py: 0.75,
+          border: 1,
+          borderColor: 'divider',
+          borderRadius: 1.5,
+          flexShrink: 0,
+          pointerEvents: 'auto',
+          bgcolor:
+            theme.palette.mode === 'dark' ? DARK_TOAST_SURFACE : theme.palette.background.paper,
+        })}
+      >
+        <Stack direction="row" justifyContent="space-between" alignItems="center" spacing={1}>
+          <Typography variant="caption" fontWeight={700} color="text.secondary">
+            {t('tracker.dockTitle', { count: items.length })}
+          </Typography>
+          <Stack direction="row" spacing={0.5} alignItems="center">
+            {hasFinished && (
+              <Button size="small" onClick={clearCompleted} sx={{ py: 0, minWidth: 0 }}>
+                {t('tracker.clearCompleted')}
+              </Button>
+            )}
+            <Tooltip title={collapsed ? t('tracker.expand') : t('tracker.collapse')}>
+              <IconButton
+                size="small"
+                aria-label={collapsed ? t('tracker.expand') : t('tracker.collapse')}
+                onClick={() => setCollapsed((prev) => !prev)}
+                sx={{ p: 0.25 }}
+              >
+                {collapsed ? (
+                  <ExpandLessIcon fontSize="small" />
+                ) : (
+                  <ExpandMoreIcon fontSize="small" />
+                )}
+              </IconButton>
+            </Tooltip>
           </Stack>
-        </Paper>
+        </Stack>
+      </Paper>
 
-        {!collapsed && downloadError && (
-          <Alert severity="error" onClose={() => setDownloadError(null)} sx={{ py: 0.5 }}>
-            {downloadError}
-          </Alert>
-        )}
-
-        {!collapsed &&
-          items.map((item) => (
+      {!collapsed && (
+        <Stack spacing={1} sx={{ overflowY: 'auto', minHeight: 0, pointerEvents: 'auto' }}>
+          {downloadError && (
+            <Alert severity="error" onClose={() => setDownloadError(null)} sx={{ py: 0.5 }}>
+              {downloadError}
+            </Alert>
+          )}
+          {items.map((item) => (
             <TaskToastCard
               key={item.id}
               item={item}
@@ -283,7 +304,8 @@ export function TaskToastStack() {
               onDownload={() => void handleDownload(item.id)}
             />
           ))}
-      </Stack>
+        </Stack>
+      )}
     </Box>
   );
 }

@@ -1,3 +1,4 @@
+import { useRef } from 'react';
 import Button from '@mui/material/Button';
 import Dialog from '@mui/material/Dialog';
 import DialogActions from '@mui/material/DialogActions';
@@ -10,6 +11,7 @@ interface ConfirmDialogProps {
   open: boolean;
   title: string;
   description: string;
+  cancelLabel?: string;
   confirmLabel: string;
   confirmColor?: 'primary' | 'error' | 'warning';
   loading?: boolean;
@@ -21,6 +23,7 @@ export function ConfirmDialog({
   open,
   title,
   description,
+  cancelLabel,
   confirmLabel,
   confirmColor = 'error',
   loading = false,
@@ -28,18 +31,37 @@ export function ConfirmDialog({
   onConfirm,
 }: ConfirmDialogProps) {
   const { t } = useI18n();
+  const snapshotRef = useRef({
+    title,
+    description,
+    cancelLabel,
+    confirmLabel,
+    confirmColor,
+  });
+  if (open) {
+    snapshotRef.current = { title, description, cancelLabel, confirmLabel, confirmColor };
+  }
+  const shown = open
+    ? { title, description, cancelLabel, confirmLabel, confirmColor }
+    : snapshotRef.current;
+
   return (
     <Dialog open={open} onClose={loading ? undefined : onCancel} maxWidth="sm" fullWidth>
-      <DialogTitle>{title}</DialogTitle>
+      <DialogTitle>{shown.title}</DialogTitle>
       <DialogContent dividers>
-        <Typography variant="body2">{description}</Typography>
+        <Typography variant="body2">{shown.description}</Typography>
       </DialogContent>
       <DialogActions>
         <Button onClick={onCancel} disabled={loading}>
-          {t('common.cancel')}
+          {shown.cancelLabel ?? t('common.cancel')}
         </Button>
-        <Button variant="contained" color={confirmColor} onClick={onConfirm} disabled={loading}>
-          {confirmLabel}
+        <Button
+          variant="contained"
+          color={shown.confirmColor}
+          onClick={onConfirm}
+          disabled={loading}
+        >
+          {shown.confirmLabel}
         </Button>
       </DialogActions>
     </Dialog>

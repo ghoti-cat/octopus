@@ -3,8 +3,8 @@ import Stack from '@mui/material/Stack';
 import Tooltip from '@mui/material/Tooltip';
 import Typography from '@mui/material/Typography';
 import HourglassTopOutlinedIcon from '@mui/icons-material/HourglassTopOutlined';
-import WarningAmberIcon from '@mui/icons-material/WarningAmber';
-import type { FileRecord, FileStatus, TapeStatus, TaskStatus, TaskType } from '../api/types';
+import WarningAmberOutlinedIcon from '@mui/icons-material/WarningAmberOutlined';
+import type { FileRecord, TapeStatus, TaskStatus, TaskType } from '../api/types';
 import { useI18n } from '../i18n/context';
 import { formatStageLabel } from '../utils/labels';
 
@@ -22,15 +22,6 @@ const TASK_STATUS_COLORS: Record<TaskStatus, ChipProps['color']> = {
   succeeded: 'success',
   failed: 'error',
   cancelled: 'warning',
-};
-
-const FILE_STATUS_COLORS: Record<FileStatus, ChipProps['color']> = {
-  staging: 'info',
-  archiving: 'info',
-  stored: 'success',
-  deleted: 'default',
-  evicted: 'warning',
-  failed: 'error',
 };
 
 export function TapeStatusChip({ status }: { status: TapeStatus }) {
@@ -69,18 +60,6 @@ export function TaskStageChip({ stage }: { stage: string }) {
   return <Chip size="small" variant="outlined" label={formatStageLabel(t, stage)} />;
 }
 
-export function FileStatusChip({ status }: { status: FileStatus }) {
-  const { t } = useI18n();
-  return (
-    <Chip
-      size="small"
-      color={FILE_STATUS_COLORS[status] ?? 'default'}
-      variant="outlined"
-      label={t(`status.file.${status}`)}
-    />
-  );
-}
-
 export function AvailabilityBadge({
   file,
   showMissingVolumes = true,
@@ -89,8 +68,15 @@ export function AvailabilityBadge({
   showMissingVolumes?: boolean;
 }) {
   const { t } = useI18n();
-  if (file.available) {
-    return <Chip size="small" color="success" variant="outlined" label={t('files.available')} />;
+  if (file.status === 'deleted') {
+    return <Chip size="small" color="default" variant="outlined" label={t('files.deleted')} />;
+  }
+  if (file.status === 'evicted') {
+    return (
+      <Tooltip title={t('files.evictedTooltip')}>
+        <Chip size="small" color="warning" variant="outlined" label={t('files.evicted')} />
+      </Tooltip>
+    );
   }
   if (file.status === 'staging' || file.status === 'archiving') {
     return (
@@ -99,7 +85,7 @@ export function AvailabilityBadge({
           size="small"
           color="info"
           variant="outlined"
-          icon={<HourglassTopOutlinedIcon />}
+          icon={<HourglassTopOutlinedIcon sx={{ fontSize: 15 }} />}
           label={t('files.pendingArchive')}
         />
       </Tooltip>
@@ -112,11 +98,14 @@ export function AvailabilityBadge({
           size="small"
           color="error"
           variant="outlined"
-          icon={<WarningAmberIcon />}
+          icon={<WarningAmberOutlinedIcon sx={{ fontSize: 15 }} />}
           label={t('files.archiveFailed')}
         />
       </Tooltip>
     );
+  }
+  if (file.available) {
+    return <Chip size="small" color="success" variant="outlined" label={t('files.available')} />;
   }
   const missingList = file.missing_volumes.join(', ');
   const tooltip =
@@ -129,7 +118,7 @@ export function AvailabilityBadge({
         <Chip
           size="small"
           color="error"
-          icon={<WarningAmberIcon />}
+          icon={<WarningAmberOutlinedIcon sx={{ fontSize: 15 }} />}
           label={t('files.unavailable')}
         />
         {showMissingVolumes && missingList && (

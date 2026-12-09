@@ -31,8 +31,9 @@ import type { FileListResponse, FileRecord, FolderEntry, Task } from '../../api/
 import { useAuth } from '../../auth/context';
 import { ConfirmDialog } from '../../components/ConfirmDialog';
 import { EmptyState, FeedbackAlert, LoadingSpinner } from '../../components/FeedbackAlert';
-import { AvailabilityBadge, FileStatusChip } from '../../components/StatusChip';
+import { AvailabilityBadge } from '../../components/StatusChip';
 import { useI18n } from '../../i18n/context';
+import { useBlockNavigation } from '../../navigation/context';
 import { useOnTaskFinished, useTaskTracker } from '../../tasks/context';
 import {
   basenameOfKey,
@@ -83,6 +84,16 @@ export function PoolFileBrowser({ poolName, onChanged, onNotify }: PoolFileBrows
   const dragDepthRef = useRef(0);
   const dropHandleRef = useRef<UploadHandle | null>(null);
   const dropCancelledRef = useRef(false);
+
+  useBlockNavigation(Boolean(dropUpload));
+
+  useEffect(
+    () => () => {
+      dropCancelledRef.current = true;
+      dropHandleRef.current?.abort();
+    },
+    [],
+  );
 
   const loadFiles = useCallback(async () => {
     setLoading(true);
@@ -337,7 +348,6 @@ export function PoolFileBrowser({ poolName, onChanged, onNotify }: PoolFileBrows
                     >
                       {search.trim() ? file.object_key : basenameOfKey(file.object_key, prefix)}
                     </Typography>
-                    <FileStatusChip status={file.status} />
                   </Stack>
                 </TableCell>
                 <TableCell align="right" sx={{ whiteSpace: 'nowrap' }}>

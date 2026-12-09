@@ -48,6 +48,13 @@ export function createOctopusTheme(mode: PaletteMode): Theme {
       button: { textTransform: 'none', fontWeight: 600 },
     },
     components: {
+      MuiCssBaseline: {
+        styleOverrides: {
+          'html, body': {
+            textAutospace: 'normal',
+          },
+        },
+      },
       MuiPaper: {
         defaultProps: { elevation: 0 },
         styleOverrides: {
@@ -96,6 +103,10 @@ export function createOctopusTheme(mode: PaletteMode): Theme {
       MuiChip: {
         styleOverrides: {
           root: { fontWeight: 500, whiteSpace: 'nowrap' },
+          iconSmall: {
+            marginLeft: 7,
+            marginRight: -2,
+          },
         },
       },
       MuiDialogTitle: {

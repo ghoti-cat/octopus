@@ -14,6 +14,7 @@ import CloudUploadOutlinedIcon from '@mui/icons-material/CloudUploadOutlined';
 import { uploadPoolFile, type UploadHandle, type UploadProgress } from '../../api/client';
 import type { Task } from '../../api/types';
 import { useI18n } from '../../i18n/context';
+import { useBlockNavigation } from '../../navigation/context';
 import { formatBytes, formatPercent, formatSpeed } from '../../utils/format';
 import { isAbortedError, localizedErrorMessage } from '../../utils/labels';
 
@@ -40,6 +41,15 @@ export function UploadFileDialog({
   const [progress, setProgress] = useState<UploadProgress | null>(null);
   const [error, setError] = useState<string | null>(null);
   const handleRef = useRef<UploadHandle | null>(null);
+
+  useBlockNavigation(uploading);
+
+  useEffect(
+    () => () => {
+      handleRef.current?.abort();
+    },
+    [],
+  );
 
   useEffect(() => {
     if (!open) return;

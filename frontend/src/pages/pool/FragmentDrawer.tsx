@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import Alert from '@mui/material/Alert';
 import Box from '@mui/material/Box';
 import Chip from '@mui/material/Chip';
@@ -18,7 +18,7 @@ import CloseIcon from '@mui/icons-material/Close';
 import { api } from '../../api/client';
 import type { FileRecord } from '../../api/types';
 import { MonoBadge } from '../../components/MonoBadge';
-import { AvailabilityBadge, FileStatusChip } from '../../components/StatusChip';
+import { AvailabilityBadge } from '../../components/StatusChip';
 import { useI18n } from '../../i18n/context';
 import { errorMessage, formatBytes, shortHash } from '../../utils/format';
 
@@ -26,6 +26,17 @@ interface FragmentDrawerProps {
   poolName: string;
   fileId: string | null;
   onClose: () => void;
+}
+
+function MetaField({ label, children }: { label: string; children: ReactNode }) {
+  return (
+    <Box>
+      <Typography variant="caption" color="text.secondary" display="block">
+        {label}
+      </Typography>
+      <Box sx={{ mt: 0.5, minHeight: 24, display: 'flex', alignItems: 'center' }}>{children}</Box>
+    </Box>
+  );
 }
 
 export function FragmentDrawer({ poolName, fileId, onClose }: FragmentDrawerProps) {
@@ -36,9 +47,6 @@ export function FragmentDrawer({ poolName, fileId, onClose }: FragmentDrawerProp
 
   useEffect(() => {
     if (!fileId) {
-      setDetail(null);
-      setError(null);
-      setLoading(false);
       return;
     }
     let active = true;
@@ -110,65 +118,36 @@ export function FragmentDrawer({ poolName, fileId, onClose }: FragmentDrawerProp
             </Box>
           </Box>
 
-          <Stack direction="row" spacing={2} flexWrap="wrap" useFlexGap>
-            <Box>
-              <Typography variant="caption" color="text.secondary" display="block">
-                {t('common.status')}
-              </Typography>
-              <Box sx={{ mt: 0.5 }}>
-                <FileStatusChip status={detail.status} />
-              </Box>
-            </Box>
-            <Box>
-              <Typography variant="caption" color="text.secondary" display="block">
-                {t('common.size')}
-              </Typography>
-              <Typography variant="body2" sx={{ mt: 0.5 }}>
-                {formatBytes(detail.size_bytes)}
-              </Typography>
-            </Box>
+          <Stack direction="row" spacing={2.5} flexWrap="wrap" useFlexGap>
+            <MetaField label={t('common.size')}>
+              <Typography variant="body2">{formatBytes(detail.size_bytes)}</Typography>
+            </MetaField>
             {detail.compression &&
               detail.status === 'stored' &&
               detail.stored_size_bytes !== undefined &&
               detail.stored_size_bytes > 0 && (
-                <Box>
-                  <Typography variant="caption" color="text.secondary" display="block">
-                    {t('fragments.storedSize')}
-                  </Typography>
-                  <Typography variant="body2" sx={{ mt: 0.5 }}>
+                <MetaField label={t('fragments.storedSize')}>
+                  <Typography variant="body2">
                     {formatBytes(detail.stored_size_bytes)}
                     {detail.size_bytes > 0 && detail.stored_size_bytes < detail.size_bytes
                       ? ` · ${(detail.size_bytes / detail.stored_size_bytes).toFixed(2)}x`
                       : ''}
                   </Typography>
-                </Box>
+                </MetaField>
               )}
             {detail.content_type && (
-              <Box>
-                <Typography variant="caption" color="text.secondary" display="block">
-                  {t('fragments.contentType')}
-                </Typography>
-                <Typography variant="body2" sx={{ mt: 0.5 }}>
-                  {detail.content_type}
-                </Typography>
-              </Box>
+              <MetaField label={t('fragments.contentType')}>
+                <Typography variant="body2">{detail.content_type}</Typography>
+              </MetaField>
             )}
-            <Box>
-              <Typography variant="caption" color="text.secondary" display="block">
-                {t('fragments.compression')}
-              </Typography>
-              <Typography variant="body2" sx={{ mt: 0.5 }}>
+            <MetaField label={t('fragments.compression')}>
+              <Typography variant="body2">
                 {detail.compression ? t('common.enabled') : t('common.disabled')}
               </Typography>
-            </Box>
-            <Box>
-              <Typography variant="caption" color="text.secondary" display="block">
-                {t('fragments.availability')}
-              </Typography>
-              <Box sx={{ mt: 0.5 }}>
-                <AvailabilityBadge file={detail} showMissingVolumes={false} />
-              </Box>
-            </Box>
+            </MetaField>
+            <MetaField label={t('fragments.availability')}>
+              <AvailabilityBadge file={detail} showMissingVolumes={false} />
+            </MetaField>
           </Stack>
 
           {unavailableWarning && <Alert severity="warning">{unavailableWarning}</Alert>}

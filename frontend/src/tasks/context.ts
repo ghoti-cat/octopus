@@ -17,6 +17,7 @@ interface TaskTrackerContextValue {
   trackTask: (task: Task, label?: string) => void;
   dismissTask: (taskId: string) => void;
   clearCompleted: () => void;
+  setAutoDismissPaused: (paused: boolean) => void;
   subscribeFinished: (listener: TaskFinishedListener) => () => void;
 }
 

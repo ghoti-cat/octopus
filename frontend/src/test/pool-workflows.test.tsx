@@ -1,7 +1,9 @@
-import { render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { describe, expect, it, vi } from 'vitest';
+import { OctopusRoutes } from '../App';
+import * as apiClient from '../api/client';
 import { AuthProvider } from '../auth/AuthProvider';
 import { API_KEY_STORAGE_KEY } from '../auth/context';
 import { I18nProvider } from '../i18n/I18nProvider';
@@ -152,9 +154,82 @@ describe('pool detail workflows', () => {
     await user.click(folderBtn);
 
     expect(await screen.findByText('vm-101.vma.zst')).toBeInTheDocument();
+    // Only the "Stored" column header should match (no status chip next to filename).
+    expect(screen.getAllByText('Stored')).toHaveLength(1);
     expect(screen.getByText('Unavailable')).toBeInTheDocument();
     expect(screen.getByText('OCT009L6')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Restore pve/vm-101.vma.zst' })).toBeDisabled();
+  });
+
+  it('guards tab switch and sidebar navigation during active upload and aborts on confirm', async () => {
+    vi.spyOn(window.navigator, 'language', 'get').mockReturnValue('en-US');
+    window.localStorage.setItem(API_KEY_STORAGE_KEY, 'oct_admin');
+    const user = userEvent.setup();
+
+    let rejectUpload: ((err: unknown) => void) | null = null;
+    const abortSpy = vi.fn(() => {
+      rejectUpload?.(new apiClient.ApiError(0, 'aborted', 'Upload cancelled'));
+    });
+    vi.spyOn(apiClient, 'uploadPoolFile').mockImplementation(() => ({
+      promise: new Promise((_resolve, reject) => {
+        rejectUpload = reject;
+      }),
+      abort: abortSpy,
+    }));
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation((input) => {
+      const url = String(input);
+      if (url.endsWith('/api/v1/auth/me')) return Promise.resolve(jsonResponse(adminMe));
+      if (url.endsWith('/api/v1/pools/vm-backups')) {
+        return Promise.resolve(jsonResponse(poolDetailFixture));
+      }
+      if (url.endsWith('/api/v1/pools')) {
+        return Promise.resolve(jsonResponse({ pools: [poolDetailFixture.pool] }));
+      }
+      if (url.includes('/api/v1/pools/vm-backups/files')) {
+        return Promise.resolve(jsonResponse({ prefix: '', folders: [], files: [], total: 0 }));
+      }
+      return Promise.resolve(jsonResponse({}, 404));
+    });
+
+    render(
+      <I18nProvider>
+        <ThemeModeProvider>
+          <AuthProvider>
+            <TaskTrackerProvider>
+              <MemoryRouter initialEntries={['/pools/vm-backups']}>
+                <OctopusRoutes />
+              </MemoryRouter>
+            </TaskTrackerProvider>
+          </AuthProvider>
+        </ThemeModeProvider>
+      </I18nProvider>,
+    );
+
+    const dropzone = await screen.findByTestId('file-browser-dropzone');
+    const file = new File(['hello'], 'big-backup.vma.zst', { type: 'application/octet-stream' });
+    fireEvent.drop(dropzone, { dataTransfer: { files: [file], types: ['Files'] } });
+
+    expect(await screen.findByText(/Uploading big-backup\.vma\.zst/i)).toBeInTheDocument();
+
+    // Switching tabs while uploading prompts confirmation; staying preserves upload.
+    await user.click(screen.getByRole('tab', { name: /Tape Set/i }));
+    expect(await screen.findByText('Leave while uploading?')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Stay' }));
+    await waitFor(() => {
+      expect(screen.queryByText('Leave while uploading?')).not.toBeInTheDocument();
+    });
+    expect(abortSpy).not.toHaveBeenCalled();
+
+    // Clicking a sidebar nav link while uploading also prompts; confirming navigates and aborts.
+    await user.click(screen.getByRole('link', { name: 'Storage Pools' }));
+    expect(await screen.findByText('Leave while uploading?')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Leave & Cancel Upload' }));
+
+    await waitFor(() => {
+      expect(abortSpy).toHaveBeenCalledTimes(1);
+    });
+    expect(await screen.findByRole('button', { name: 'New Pool' })).toBeInTheDocument();
   });
 
   it('lists affected and spanned files before confirming tape removal from pool', async () => {

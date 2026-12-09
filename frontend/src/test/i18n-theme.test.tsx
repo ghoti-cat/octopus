@@ -6,6 +6,7 @@ import { useI18n } from '../i18n/context';
 import { zhMessages } from '../i18n/zh';
 import { ThemeModeProvider } from '../theme/ThemeModeProvider';
 import { useThemeMode } from '../theme/context';
+import { ConfirmDialog } from '../components/ConfirmDialog';
 import { ThemeLangControls } from '../components/ThemeLangControls';
 
 function Probe() {
@@ -64,5 +65,43 @@ describe('i18n and theme mode providers', () => {
     await user.click(screen.getByRole('button', { name: 'Light' }));
     expect(screen.getByTestId('theme-mode')).toHaveTextContent('light');
     expect(screen.getByTestId('resolved-mode')).toHaveTextContent('light');
+  });
+
+  it('retains ConfirmDialog text snapshot while closing with cleared props', () => {
+    vi.spyOn(window.navigator, 'language', 'get').mockReturnValue('en-US');
+    const { rerender } = render(
+      <I18nProvider>
+        <ThemeModeProvider>
+          <ConfirmDialog
+            open
+            title='Delete File "pve/vm-101.vma.zst"?'
+            description="Soft-delete removes the file."
+            confirmLabel="Delete"
+            onCancel={() => undefined}
+            onConfirm={() => undefined}
+          />
+        </ThemeModeProvider>
+      </I18nProvider>,
+    );
+
+    expect(screen.getByText('Delete File "pve/vm-101.vma.zst"?')).toBeInTheDocument();
+
+    rerender(
+      <I18nProvider>
+        <ThemeModeProvider>
+          <ConfirmDialog
+            open={false}
+            title='Delete Folder ""?'
+            description="Folder text that should not flash"
+            confirmLabel="Delete"
+            onCancel={() => undefined}
+            onConfirm={() => undefined}
+          />
+        </ThemeModeProvider>
+      </I18nProvider>,
+    );
+
+    expect(screen.queryByText('Delete Folder ""?')).not.toBeInTheDocument();
+    expect(screen.queryByText('Folder text that should not flash')).not.toBeInTheDocument();
   });
 });
