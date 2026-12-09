@@ -90,7 +90,7 @@ func New(st *store.Store, changer tape.Changer, drives []tape.Drive, opts Option
 		opts.BlockSize = tape.DefaultBlockSize
 	}
 	if opts.RestoreRetention <= 0 {
-		opts.RestoreRetention = 24 * time.Hour
+		opts.RestoreRetention = 60 * time.Minute
 	}
 	if opts.LogRetention <= 0 {
 		opts.LogRetention = 365 * 24 * time.Hour

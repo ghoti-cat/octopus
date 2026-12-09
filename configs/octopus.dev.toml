@@ -6,7 +6,7 @@ listen_addr = "127.0.0.1:8080"
 [storage]
 database_path = "./data/octopus.db"
 staging_dir = "./data/staging"
-restore_retention_hours = 24
+restore_retention_minutes = 60
 log_retention_days = 365
 
 [auth]

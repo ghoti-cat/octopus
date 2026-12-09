@@ -49,15 +49,15 @@ type ServerConfig struct {
 
 // StorageConfig configures the SQLite catalog and staging directory.
 type StorageConfig struct {
-	DatabasePath          string `toml:"database_path"`
-	StagingDir            string `toml:"staging_dir"`
-	RestoreRetentionHours int    `toml:"restore_retention_hours"`
-	LogRetentionDays      int    `toml:"log_retention_days"`
+	DatabasePath            string `toml:"database_path"`
+	StagingDir              string `toml:"staging_dir"`
+	RestoreRetentionMinutes int    `toml:"restore_retention_minutes"`
+	LogRetentionDays        int    `toml:"log_retention_days"`
 }
 
 // RestoreRetention returns how long restored files stay downloadable.
 func (s StorageConfig) RestoreRetention() time.Duration {
-	return time.Duration(s.RestoreRetentionHours) * time.Hour
+	return time.Duration(s.RestoreRetentionMinutes) * time.Minute
 }
 
 // LogRetention returns how long operation logs are retained before pruning.
@@ -121,10 +121,10 @@ func Default() Config {
 	return Config{
 		Server: ServerConfig{ListenAddr: "0.0.0.0:8080"},
 		Storage: StorageConfig{
-			DatabasePath:          "/var/lib/octopus/octopus.db",
-			StagingDir:            "/var/lib/octopus/staging",
-			RestoreRetentionHours: 24,
-			LogRetentionDays:      365,
+			DatabasePath:            "/var/lib/octopus/octopus.db",
+			StagingDir:              "/var/lib/octopus/staging",
+			RestoreRetentionMinutes: 60,
+			LogRetentionDays:        365,
 		},
 		Hardware: HardwareConfig{
 			Driver:                   DriverLinux,
@@ -222,8 +222,8 @@ func (c *Config) Validate() error {
 	if strings.TrimSpace(c.Storage.StagingDir) == "" {
 		add("storage.staging_dir is required")
 	}
-	if c.Storage.RestoreRetentionHours <= 0 {
-		add("storage.restore_retention_hours must be positive")
+	if c.Storage.RestoreRetentionMinutes <= 0 {
+		add("storage.restore_retention_minutes must be positive")
 	}
 	if c.Storage.LogRetentionDays <= 0 {
 		add("storage.log_retention_days must be positive")

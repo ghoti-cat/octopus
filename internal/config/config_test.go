@@ -42,7 +42,7 @@ func TestLoadExampleConfigs(t *testing.T) {
 			if cfg.Hardware.BlockSizeBytes != 262144 {
 				t.Errorf("block size = %d", cfg.Hardware.BlockSizeBytes)
 			}
-			if cfg.Storage.RestoreRetention() != 24*time.Hour {
+			if cfg.Storage.RestoreRetention() != 60*time.Minute {
 				t.Errorf("retention = %v", cfg.Storage.RestoreRetention())
 			}
 		})

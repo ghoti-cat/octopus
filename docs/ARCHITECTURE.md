@@ -25,7 +25,7 @@ listen_addr = "0.0.0.0:8080"
 [storage]
 database_path = "/var/lib/octopus/octopus.db"
 staging_dir = "/var/lib/octopus/staging"
-restore_retention_hours = 24
+restore_retention_minutes = 60
 
 [auth]
 bootstrap_api_key = "" # Overridden by OCTOPUS_BOOTSTRAP_API_KEY; auto-generated on first boot if empty
