@@ -173,6 +173,9 @@ describe('pool detail workflows', () => {
     expect(screen.getByText('Unavailable')).toBeInTheDocument();
     expect(screen.getByText('OCT009L6')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Restore pve/vm-101.vma.zst' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Delete pve/vm-101.vma.zst' })).toHaveTextContent(
+      'Delete',
+    );
     expect(
       new URLSearchParams(screen.getByTestId('router-search').textContent ?? '').get('path'),
     ).toBe('pve/');

@@ -298,8 +298,7 @@ export const enMessages = {
   'upload.error.invalidResponse': 'Invalid response from server.',
   'upload.error.aborted': 'Upload cancelled.',
   'upload.objectKeyLabel': 'Target Path (Object Key)',
-  'upload.objectKeyHelper':
-    'Use "/" separators to organize virtual folders (e.g. pve/node1/vm-101.vma.zst).',
+  'upload.objectKeyHelper': 'Use {{sep}} to separate virtual folders (e.g. {{example}}).',
   'upload.startButton': 'Start Upload',
   'upload.uploading': 'Uploading to staging… {{loaded}} / {{total}} ({{speed}})',
   'upload.cancelUpload': 'Cancel Upload',

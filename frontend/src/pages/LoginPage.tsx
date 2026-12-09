@@ -14,7 +14,7 @@ import VisibilityOffOutlinedIcon from '@mui/icons-material/VisibilityOffOutlined
 import VisibilityOutlinedIcon from '@mui/icons-material/VisibilityOutlined';
 import { ApiError } from '../api/client';
 import { useAuth } from '../auth/context';
-import { ThemeLangControls } from '../components/ThemeLangControls';
+import { TopBar } from '../components/TopBar';
 import { useI18n } from '../i18n/context';
 
 export function LoginPage() {
@@ -52,33 +52,7 @@ export function LoginPage() {
         flexDirection: 'column',
       }}
     >
-      <Box
-        sx={{
-          pl: 1.5,
-          pr: 3,
-          py: 2,
-          display: 'flex',
-          justifyContent: 'space-between',
-          alignItems: 'center',
-        }}
-      >
-        <Stack direction="row" spacing={0.75} alignItems="center">
-          <Box
-            component="img"
-            src="/favicon.svg"
-            alt=""
-            sx={{ width: 28, height: 28, flexShrink: 0, display: 'block' }}
-          />
-          <Typography
-            variant="h6"
-            color="primary"
-            sx={{ fontWeight: 800, letterSpacing: '-0.02em', lineHeight: 1 }}
-          >
-            {t('app.name')}
-          </Typography>
-        </Stack>
-        <ThemeLangControls />
-      </Box>
+      <TopBar />
 
       <Box
         sx={{

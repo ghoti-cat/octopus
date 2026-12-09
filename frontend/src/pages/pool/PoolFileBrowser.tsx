@@ -126,11 +126,11 @@ function FileBrowserTable({
               </TableCell>
             )}
             <TableCell>{t('files.col.name')}</TableCell>
-            <TableCell align="right">{t('files.col.size')}</TableCell>
-            <TableCell align="right">{t('files.col.fragments')}</TableCell>
+            <TableCell>{t('files.col.size')}</TableCell>
+            <TableCell>{t('files.col.fragments')}</TableCell>
             <TableCell>{t('files.col.availability')}</TableCell>
             <TableCell>{t('files.col.storedAt')}</TableCell>
-            <TableCell align="right">{t('common.actions')}</TableCell>
+            <TableCell>{t('common.actions')}</TableCell>
           </TableRow>
         </TableHead>
         <TableBody>
@@ -175,24 +175,22 @@ function FileBrowserTable({
                   />
                 </Stack>
               </TableCell>
-              <TableCell align="right" sx={{ whiteSpace: 'nowrap' }}>
-                {formatBytes(folder.total_bytes)}
-              </TableCell>
-              <TableCell align="right">—</TableCell>
+              <TableCell sx={{ whiteSpace: 'nowrap' }}>{formatBytes(folder.total_bytes)}</TableCell>
               <TableCell>—</TableCell>
               <TableCell>—</TableCell>
-              <TableCell align="right" sx={{ whiteSpace: 'nowrap' }}>
+              <TableCell>—</TableCell>
+              <TableCell sx={{ whiteSpace: 'nowrap' }}>
                 {canWrite && (
-                  <Tooltip title={t('common.delete')}>
-                    <IconButton
-                      size="small"
-                      color="error"
-                      aria-label={`${t('common.delete')} ${folder.prefix}`}
-                      onClick={() => onDelete({ kind: 'folder', folder })}
-                    >
-                      <DeleteOutlineIcon fontSize="small" />
-                    </IconButton>
-                  </Tooltip>
+                  <Button
+                    size="small"
+                    color="error"
+                    variant="outlined"
+                    startIcon={<DeleteOutlineIcon fontSize="small" />}
+                    aria-label={`${t('common.delete')} ${folder.prefix}`}
+                    onClick={() => onDelete({ kind: 'folder', folder })}
+                  >
+                    {t('common.delete')}
+                  </Button>
                 )}
               </TableCell>
             </TableRow>
@@ -234,7 +232,7 @@ function FileBrowserTable({
                     </Typography>
                   </Stack>
                 </TableCell>
-                <TableCell align="right" sx={{ whiteSpace: 'nowrap' }}>
+                <TableCell sx={{ whiteSpace: 'nowrap' }}>
                   <Typography variant="body2" sx={{ fontVariantNumeric: 'tabular-nums' }}>
                     {formatBytes(file.size_bytes)}
                   </Typography>
@@ -254,17 +252,15 @@ function FileBrowserTable({
                     </Typography>
                   )}
                 </TableCell>
-                <TableCell align="right" sx={{ whiteSpace: 'nowrap' }}>
-                  {file.fragment_count}
-                </TableCell>
+                <TableCell sx={{ whiteSpace: 'nowrap' }}>{file.fragment_count}</TableCell>
                 <TableCell sx={{ whiteSpace: 'nowrap' }}>
                   <AvailabilityBadge file={file} />
                 </TableCell>
                 <TableCell sx={{ whiteSpace: 'nowrap' }}>
                   {formatDateTime(file.stored_at ?? file.created_at, locale)}
                 </TableCell>
-                <TableCell align="right" sx={{ whiteSpace: 'nowrap' }}>
-                  <Stack direction="row" spacing={0.5} justifyContent="flex-end">
+                <TableCell sx={{ whiteSpace: 'nowrap' }}>
+                  <Stack direction="row" spacing={0.5} justifyContent="flex-start">
                     <Tooltip title={t('files.inspect')}>
                       <IconButton
                         size="small"
@@ -289,16 +285,16 @@ function FileBrowserTable({
                       </span>
                     </Tooltip>
                     {canWrite && (
-                      <Tooltip title={t('common.delete')}>
-                        <IconButton
-                          size="small"
-                          color="error"
-                          aria-label={`${t('common.delete')} ${file.object_key}`}
-                          onClick={() => onDelete({ kind: 'file', file })}
-                        >
-                          <DeleteOutlineIcon fontSize="small" />
-                        </IconButton>
-                      </Tooltip>
+                      <Button
+                        size="small"
+                        color="error"
+                        variant="outlined"
+                        startIcon={<DeleteOutlineIcon fontSize="small" />}
+                        aria-label={`${t('common.delete')} ${file.object_key}`}
+                        onClick={() => onDelete({ kind: 'file', file })}
+                      >
+                        {t('common.delete')}
+                      </Button>
                     )}
                   </Stack>
                 </TableCell>

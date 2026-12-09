@@ -87,10 +87,10 @@ export function PoolsPage() {
             <TableRow>
               <TableCell>{t('pools.col.name')}</TableCell>
               <TableCell>{t('pools.col.policies')}</TableCell>
-              <TableCell align="right">{t('pools.col.tapes')}</TableCell>
-              <TableCell align="right">{t('pools.col.files')}</TableCell>
+              <TableCell>{t('pools.col.tapes')}</TableCell>
+              <TableCell>{t('pools.col.files')}</TableCell>
               <TableCell sx={{ minWidth: 240 }}>{t('pools.col.capacity')}</TableCell>
-              {isFullAccess && <TableCell align="right">{t('common.actions')}</TableCell>}
+              {isFullAccess && <TableCell>{t('common.actions')}</TableCell>}
             </TableRow>
           </TableHead>
           <TableBody>
@@ -140,12 +140,8 @@ export function PoolsPage() {
                     '—'
                   )}
                 </TableCell>
-                <TableCell align="right" sx={{ whiteSpace: 'nowrap' }}>
-                  {pool.tape_count}
-                </TableCell>
-                <TableCell align="right" sx={{ whiteSpace: 'nowrap' }}>
-                  {pool.file_count}
-                </TableCell>
+                <TableCell sx={{ whiteSpace: 'nowrap' }}>{pool.tape_count}</TableCell>
+                <TableCell sx={{ whiteSpace: 'nowrap' }}>{pool.file_count}</TableCell>
                 <TableCell sx={{ minWidth: 240 }}>
                   <CapacityBar
                     liveBytes={pool.live_bytes}
@@ -157,7 +153,7 @@ export function PoolsPage() {
                   />
                 </TableCell>
                 {isFullAccess && (
-                  <TableCell align="right" sx={{ whiteSpace: 'nowrap' }}>
+                  <TableCell sx={{ whiteSpace: 'nowrap' }}>
                     <Tooltip title={t('common.edit')}>
                       <IconButton
                         size="small"

@@ -269,7 +269,7 @@ export const zhMessages: Record<TranslationKey, string> = {
   'files.softDeleteTitle': '删除文件{{key}}？',
   'files.softDeleteFolderTitle': '删除目录{{prefix}}？',
   'files.softDeleteExplain':
-    '软删除会立即从目录移除该文件，不会读写物理磁带。其占用的物理空间将在FIFO自动逐出或执行“重整磁带”时自动回收。',
+    '软删除会立即从目录移除该文件，不会读写物理磁带。其占用的物理空间将在FIFO自动逐出或执行「重整磁带」时自动回收。',
   'files.softDeleteFolderExplain':
     '{{prefix}}下的所有活跃文件将被软删除（不触发物理磁带I/O），物理空间将在FIFO自动逐出或重整磁带时回收。',
   'files.folderDeleted': '已软删除{{prefix}}下的{{count}}个文件。',
@@ -285,14 +285,14 @@ export const zhMessages: Record<TranslationKey, string> = {
   // Upload Dialog
   'upload.title': '上传文件至{{pool}}',
   'upload.chooseFile': '选择本地文件',
-  'upload.dropHint': '将文件拖拽至此，或点击“选择本地文件”',
+  'upload.dropHint': '将文件拖拽至此，或点击「选择本地文件」',
   'upload.queued': '已上传{{key}}并加入归档任务队列。',
   'upload.queuedMultiple': '已上传{{count}}个文件并加入归档任务队列。',
   'upload.error.network': '上传文件时发生网络错误。',
   'upload.error.invalidResponse': '服务端返回了无效响应。',
   'upload.error.aborted': '上传已取消。',
   'upload.objectKeyLabel': '目标路径',
-  'upload.objectKeyHelper': '使用“/”分隔虚拟文件夹（例如pve/node1/vm-101.vma.zst）。',
+  'upload.objectKeyHelper': '使用{{sep}}分隔虚拟文件夹（例如{{example}}）。',
   'upload.startButton': '开始上传',
   'upload.uploading': '正在上传至暂存区… {{loaded}} / {{total}}（{{speed}}）',
   'upload.cancelUpload': '取消上传',

@@ -17,6 +17,7 @@ import { useI18n } from '../../i18n/context';
 import { useBlockNavigation } from '../../navigation/context';
 import { formatBytes, formatPercent, formatSpeed } from '../../utils/format';
 import { isAbortedError, localizedErrorMessage } from '../../utils/labels';
+import { renderWithCode } from '../../utils/renderWithCode';
 
 interface UploadFileDialogProps {
   open: boolean;
@@ -164,7 +165,10 @@ export function UploadFileDialog({
 
           <TextField
             label={t('upload.objectKeyLabel')}
-            helperText={t('upload.objectKeyHelper')}
+            helperText={renderWithCode(t('upload.objectKeyHelper'), {
+              sep: '/',
+              example: 'pve/node1/vm-101.vma.zst',
+            })}
             value={objectKey}
             onChange={(e) => setObjectKey(e.target.value)}
             disabled={uploading}

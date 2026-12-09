@@ -101,7 +101,7 @@ export function ApiKeysPage() {
               <TableCell>{t('keys.col.permissions')}</TableCell>
               <TableCell>{t('keys.col.lastUsed')}</TableCell>
               <TableCell>{t('common.createdAt')}</TableCell>
-              <TableCell align="right">{t('common.actions')}</TableCell>
+              <TableCell>{t('common.actions')}</TableCell>
             </TableRow>
           </TableHead>
           <TableBody>
@@ -157,7 +157,7 @@ export function ApiKeysPage() {
                 <TableCell sx={{ whiteSpace: 'nowrap' }}>
                   {formatDateTime(key.created_at, locale)}
                 </TableCell>
-                <TableCell align="right" sx={{ whiteSpace: 'nowrap' }}>
+                <TableCell sx={{ whiteSpace: 'nowrap' }}>
                   <Button
                     size="small"
                     color="error"

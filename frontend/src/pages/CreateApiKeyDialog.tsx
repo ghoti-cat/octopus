@@ -172,8 +172,8 @@ export function CreateApiKeyDialog({ open, pools, onClose, onCreated }: CreateAp
                   <TableHead>
                     <TableRow>
                       <TableCell>{t('pools.col.name')}</TableCell>
-                      <TableCell align="center">{t('keys.form.read')}</TableCell>
-                      <TableCell align="center">{t('keys.form.write')}</TableCell>
+                      <TableCell>{t('keys.form.read')}</TableCell>
+                      <TableCell>{t('keys.form.write')}</TableCell>
                     </TableRow>
                   </TableHead>
                   <TableBody>
@@ -182,7 +182,7 @@ export function CreateApiKeyDialog({ open, pools, onClose, onCreated }: CreateAp
                       return (
                         <TableRow key={pool.id}>
                           <TableCell>{pool.name}</TableCell>
-                          <TableCell align="center">
+                          <TableCell>
                             <Checkbox
                               size="small"
                               checked={draft.can_read}
@@ -195,7 +195,7 @@ export function CreateApiKeyDialog({ open, pools, onClose, onCreated }: CreateAp
                               onChange={(e) => setPoolFlag(pool.id, 'can_read', e.target.checked)}
                             />
                           </TableCell>
-                          <TableCell align="center">
+                          <TableCell>
                             <Checkbox
                               size="small"
                               checked={draft.can_write}

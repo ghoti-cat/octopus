@@ -3,6 +3,7 @@ import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import { I18nProvider } from '../i18n/I18nProvider';
 import { useI18n } from '../i18n/context';
+import { enMessages } from '../i18n/en';
 import { zhMessages } from '../i18n/zh';
 import { ThemeModeProvider } from '../theme/ThemeModeProvider';
 import { useThemeMode } from '../theme/context';
@@ -103,5 +104,15 @@ describe('i18n and theme mode providers', () => {
 
     expect(screen.queryByText('Delete Folder ""?')).not.toBeInTheDocument();
     expect(screen.queryByText('Folder text that should not flash')).not.toBeInTheDocument();
+  });
+
+  it('contains no double quotes in English or Chinese i18n catalogs', () => {
+    const doubleQuotePattern = /["“”]/;
+    for (const value of Object.values(enMessages)) {
+      expect(value).not.toMatch(doubleQuotePattern);
+    }
+    for (const value of Object.values(zhMessages)) {
+      expect(value).not.toMatch(doubleQuotePattern);
+    }
   });
 });

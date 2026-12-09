@@ -28,7 +28,7 @@ import { useI18n } from '../i18n/context';
 import type { TranslationKey } from '../i18n/en';
 import { useNavigationGuard } from '../navigation/context';
 import { TaskToastStack } from './TaskToastStack';
-import { ThemeLangControls } from './ThemeLangControls';
+import { BrandHeader, TopBar } from './TopBar';
 
 interface NavEntry {
   to: string;
@@ -60,28 +60,6 @@ const NAV_ENTRIES: NavEntry[] = [
     adminOnly: true,
   },
 ];
-
-function BrandHeader({ compact = false }: { compact?: boolean }) {
-  const { t } = useI18n();
-  const iconSize = compact ? 24 : 26;
-  return (
-    <Stack direction="row" spacing={0.75} alignItems="center">
-      <Box
-        component="img"
-        src="/favicon.svg"
-        alt=""
-        sx={{ width: iconSize, height: iconSize, flexShrink: 0, display: 'block' }}
-      />
-      <Typography
-        variant={compact ? 'subtitle1' : 'h6'}
-        color="primary"
-        sx={{ fontWeight: 800, letterSpacing: '-0.02em', lineHeight: 1 }}
-      >
-        {t('app.name')}
-      </Typography>
-    </Stack>
-  );
-}
 
 function SidebarNav({
   showBrand = false,
@@ -179,26 +157,8 @@ export function AppShell({ children }: { children: ReactNode }) {
         bgcolor: 'background.default',
       }}
     >
-      <Paper
-        component="header"
-        square
-        sx={{
-          height: 56,
-          pl: 1.5,
-          pr: { xs: 2, md: 2.5 },
-          borderBottom: 1,
-          borderColor: 'divider',
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          gap: 1.5,
-          position: 'sticky',
-          top: 0,
-          zIndex: 1100,
-          flexShrink: 0,
-        }}
-      >
-        <Stack direction="row" spacing={1} alignItems="center">
+      <TopBar
+        leading={
           <IconButton
             size="small"
             aria-label={t('nav.openMenu')}
@@ -207,11 +167,8 @@ export function AppShell({ children }: { children: ReactNode }) {
           >
             <MenuIcon />
           </IconButton>
-          <BrandHeader />
-        </Stack>
-
-        <Stack direction="row" spacing={1.25} alignItems="center">
-          <ThemeLangControls />
+        }
+        trailing={
           <Tooltip title={t('auth.signOut')}>
             <IconButton
               size="small"
@@ -223,8 +180,8 @@ export function AppShell({ children }: { children: ReactNode }) {
               <LogoutIcon fontSize="small" />
             </IconButton>
           </Tooltip>
-        </Stack>
-      </Paper>
+        }
+      />
 
       <Box sx={{ display: 'flex', flex: 1, minWidth: 0 }}>
         <Paper

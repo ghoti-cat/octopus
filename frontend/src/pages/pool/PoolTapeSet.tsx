@@ -121,8 +121,8 @@ export function PoolTapeSet({ poolName, tapes, onChanged, onNotify }: PoolTapeSe
                   <TableCell>{t('poolTapes.col.media')}</TableCell>
                   <TableCell>{t('poolTapes.col.location')}</TableCell>
                   <TableCell sx={{ minWidth: 240 }}>{t('poolTapes.col.usage')}</TableCell>
-                  <TableCell align="right">{t('poolTapes.col.files')}</TableCell>
-                  {isFullAccess && <TableCell align="right">{t('common.actions')}</TableCell>}
+                  <TableCell>{t('poolTapes.col.files')}</TableCell>
+                  {isFullAccess && <TableCell>{t('common.actions')}</TableCell>}
                 </TableRow>
               </TableHead>
               <TableBody>
@@ -158,11 +158,9 @@ export function PoolTapeSet({ poolName, tapes, onChanged, onNotify }: PoolTapeSe
                         compact
                       />
                     </TableCell>
-                    <TableCell align="right" sx={{ whiteSpace: 'nowrap' }}>
-                      {tape.next_file_number}
-                    </TableCell>
+                    <TableCell sx={{ whiteSpace: 'nowrap' }}>{tape.next_file_number}</TableCell>
                     {isFullAccess && (
-                      <TableCell align="right" sx={{ whiteSpace: 'nowrap' }}>
+                      <TableCell sx={{ whiteSpace: 'nowrap' }}>
                         <Tooltip title={t('common.remove')}>
                           <IconButton
                             size="small"

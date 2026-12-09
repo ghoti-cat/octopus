@@ -169,11 +169,11 @@ export function FragmentDrawer({ poolName, fileId, onClose }: FragmentDrawerProp
                   <TableRow>
                     <TableCell>{t('fragments.col.index')}</TableCell>
                     <TableCell>{t('fragments.col.volumeTag')}</TableCell>
-                    <TableCell align="right">{t('fragments.col.tapeFile')}</TableCell>
-                    <TableCell align="right">{t('fragments.col.offset')}</TableCell>
-                    <TableCell align="right">{t('fragments.col.size')}</TableCell>
+                    <TableCell>{t('fragments.col.tapeFile')}</TableCell>
+                    <TableCell>{t('fragments.col.offset')}</TableCell>
+                    <TableCell>{t('fragments.col.size')}</TableCell>
                     {detail.compression && (
-                      <TableCell align="right">{t('fragments.col.compressedSize')}</TableCell>
+                      <TableCell>{t('fragments.col.compressedSize')}</TableCell>
                     )}
                     <TableCell>{t('fragments.col.sha256')}</TableCell>
                   </TableRow>
@@ -190,17 +190,15 @@ export function FragmentDrawer({ poolName, fileId, onClose }: FragmentDrawerProp
                           }
                         />
                       </TableCell>
-                      <TableCell align="right" sx={{ whiteSpace: 'nowrap' }}>
-                        {frag.tape_file_number}
-                      </TableCell>
-                      <TableCell align="right" sx={{ whiteSpace: 'nowrap' }}>
+                      <TableCell sx={{ whiteSpace: 'nowrap' }}>{frag.tape_file_number}</TableCell>
+                      <TableCell sx={{ whiteSpace: 'nowrap' }}>
                         {formatBytes(frag.fragment_offset)}
                       </TableCell>
-                      <TableCell align="right" sx={{ whiteSpace: 'nowrap' }}>
+                      <TableCell sx={{ whiteSpace: 'nowrap' }}>
                         {formatBytes(frag.size_bytes)}
                       </TableCell>
                       {detail.compression && (
-                        <TableCell align="right" sx={{ whiteSpace: 'nowrap' }}>
+                        <TableCell sx={{ whiteSpace: 'nowrap' }}>
                           {isEffectivelyCompressed(frag.size_bytes, frag.compressed_size_bytes) &&
                           frag.compressed_size_bytes !== undefined
                             ? formatBytes(frag.compressed_size_bytes)
