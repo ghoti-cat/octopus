@@ -171,16 +171,24 @@ func (s *Server) authenticate(r *http.Request) (store.APIKey, error) {
 }
 
 // pool resolves the {pool} path value and checks read or write access.
+// Write-only keys (can_read=false, can_write=true) are allowed on write
+// operations while still hidden from read endpoints.
 func (s *Server) pool(ctx context.Context, r *http.Request, key store.APIKey, write bool) (store.Pool, error) {
 	p, err := s.store.GetPool(ctx, r.PathValue("pool"))
 	if err != nil {
 		return store.Pool{}, err
 	}
-	if !key.CanRead(p.ID) {
+	if write {
+		if key.CanWrite(p.ID) {
+			return p, nil
+		}
+		if key.CanRead(p.ID) {
+			return store.Pool{}, forbidden("API key lacks write permission on pool " + p.Name)
+		}
 		return store.Pool{}, notFound("pool not found")
 	}
-	if write && !key.CanWrite(p.ID) {
-		return store.Pool{}, forbidden("API key lacks write permission on pool " + p.Name)
+	if !key.CanRead(p.ID) {
+		return store.Pool{}, notFound("pool not found")
 	}
 	return p, nil
 }
@@ -207,6 +215,7 @@ func classify(err error) (int, string) {
 		{tape.ErrSlotFull, http.StatusConflict, "slot_full"},
 		{tape.ErrDriveEmpty, http.StatusConflict, "drive_empty"},
 		{tape.ErrDriveFull, http.StatusConflict, "drive_full"},
+		{engine.ErrInsufficientStagingSpace, http.StatusInsufficientStorage, "insufficient_storage"},
 		{store.ErrConflict, http.StatusConflict, "conflict"},
 	}
 	for _, e := range table {

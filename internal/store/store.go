@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -90,6 +91,7 @@ CREATE TABLE IF NOT EXISTS tasks (
 	volume_tag          TEXT NOT NULL DEFAULT '',
 	staging_path        TEXT NOT NULL DEFAULT '',
 	download_expires_at INTEGER,
+	reorg_force         INTEGER NOT NULL DEFAULT 0,
 	error_message       TEXT NOT NULL DEFAULT '',
 	created_at          INTEGER NOT NULL,
 	started_at          INTEGER,
@@ -149,36 +151,57 @@ type querier interface {
 	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
 }
 
+// sqliteDSN builds a modernc.org/sqlite URI so every opened or recycled
+// connection inherits the required per-connection PRAGMAs.
+func sqliteDSN(path string) string {
+	const pragmas = "_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)"
+	if path == ":memory:" {
+		return ":memory:?" + pragmas
+	}
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		abs = path
+	}
+	u := url.URL{
+		Scheme:   "file",
+		Path:     filepath.ToSlash(abs),
+		RawQuery: pragmas,
+	}
+	return u.String()
+}
+
 // Open opens (creating if needed) the SQLite catalog at path in WAL mode and
 // applies the schema. A single connection serializes all access.
 func Open(ctx context.Context, path string) (*Store, error) {
-	if dir := filepath.Dir(path); dir != "" {
-		if err := os.MkdirAll(dir, 0o750); err != nil {
-			return nil, fmt.Errorf("create database dir: %w", err)
+	if path != ":memory:" {
+		if dir := filepath.Dir(path); dir != "" {
+			if err := os.MkdirAll(dir, 0o750); err != nil {
+				return nil, fmt.Errorf("create database dir: %w", err)
+			}
 		}
 	}
-	db, err := sql.Open("sqlite", path)
+	db, err := sql.Open("sqlite", sqliteDSN(path))
 	if err != nil {
 		return nil, fmt.Errorf("open sqlite: %w", err)
 	}
 	db.SetMaxOpenConns(1)
-	pragmas := []string{
-		"PRAGMA journal_mode=WAL",
-		"PRAGMA synchronous=NORMAL",
-		"PRAGMA foreign_keys=ON",
-		"PRAGMA busy_timeout=5000",
-	}
-	for _, p := range append(pragmas, schema) {
-		if _, err := db.ExecContext(ctx, p); err != nil {
-			_ = db.Close()
-			return nil, fmt.Errorf("init sqlite (%s): %w", firstLine(p), err)
-		}
+	if _, err := db.ExecContext(ctx, schema); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("init sqlite (%s): %w", firstLine(schema), err)
 	}
 	if err := ensureColumn(ctx, db, "tasks", "target_slot", "INTEGER NOT NULL DEFAULT 0"); err != nil {
 		_ = db.Close()
 		return nil, err
 	}
+	if err := ensureColumn(ctx, db, "tasks", "reorg_force", "INTEGER NOT NULL DEFAULT 0"); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
 	if err := ensureColumn(ctx, db, "file_fragments", "compressed_size_bytes", "INTEGER NOT NULL DEFAULT 0"); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	if err := ensureUniqueAPIKeyNameIndex(ctx, db); err != nil {
 		_ = db.Close()
 		return nil, err
 	}
@@ -187,6 +210,20 @@ func Open(ctx context.Context, path string) (*Store, error) {
 		now:      func() time.Time { return time.Now().UTC() },
 		lastUsed: map[string]time.Time{},
 	}, nil
+}
+
+func ensureUniqueAPIKeyNameIndex(ctx context.Context, db *sql.DB) error {
+	var dups int
+	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM (SELECT 1 FROM api_keys GROUP BY LOWER(name) HAVING COUNT(*) > 1)`).Scan(&dups); err != nil {
+		return fmt.Errorf("check duplicate api key names: %w", err)
+	}
+	if dups > 0 {
+		return nil
+	}
+	if _, err := db.ExecContext(ctx, `CREATE UNIQUE INDEX IF NOT EXISTS api_keys_name_unique ON api_keys(LOWER(name))`); err != nil {
+		return fmt.Errorf("create api_keys_name_unique index: %w", err)
+	}
+	return nil
 }
 
 func ensureColumn(ctx context.Context, db *sql.DB, table, column, definition string) error {

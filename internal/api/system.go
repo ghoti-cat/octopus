@@ -18,6 +18,8 @@ func (s *Server) handleMe(w http.ResponseWriter, _ *http.Request, key store.APIK
 type tapeCounts struct {
 	Total       int `json:"total"`
 	Usable      int `json:"usable"`
+	Assigned    int `json:"assigned"`
+	Idle        int `json:"idle"`
 	Unsupported int `json:"unsupported"`
 	Offline     int `json:"offline"`
 }
@@ -44,14 +46,40 @@ func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request, key stor
 	if err != nil {
 		return err
 	}
-	resp := overviewResponse{Pools: pools, RecentTasks: tasks, Staging: s.engine.StagingUsage(), Drives: []engine.DriveState{}}
+	staging := s.engine.StagingUsage()
+	resp := overviewResponse{Pools: pools, RecentTasks: tasks, Staging: staging, Drives: []engine.DriveState{}}
+	if key.Role != store.RoleFullAccess {
+		resp.Staging.Path = ""
+		for _, t := range tapes {
+			if t.PoolID == "" || !key.CanRead(t.PoolID) {
+				continue
+			}
+			if t.LocationType == store.LocationOffline {
+				resp.TapeCounts.Offline++
+				continue
+			}
+			resp.TapeCounts.Total++
+			if t.Available {
+				resp.TapeCounts.Usable++
+				resp.TapeCounts.Assigned++
+			}
+		}
+		writeJSON(w, http.StatusOK, resp)
+		return nil
+	}
 	for _, t := range tapes {
-		resp.TapeCounts.Total++
-		switch {
-		case t.Available:
-			resp.TapeCounts.Usable++
-		case t.LocationType == store.LocationOffline:
+		if t.LocationType == store.LocationOffline {
 			resp.TapeCounts.Offline++
+			continue
+		}
+		resp.TapeCounts.Total++
+		if t.Available {
+			resp.TapeCounts.Usable++
+			if t.PoolID != "" {
+				resp.TapeCounts.Assigned++
+			} else {
+				resp.TapeCounts.Idle++
+			}
 		}
 	}
 	if hw, err := s.engine.Hardware(ctx); err != nil {
@@ -128,7 +156,7 @@ func (s *Server) handleHardwareSync(w http.ResponseWriter, r *http.Request, key 
 	if target == "" {
 		target = "hardware"
 	}
-	s.audit(r, key, "hardware.sync", "hardware", target, "task="+task.ID)
+	s.audit(r, key, "hardware.sync", "hardware", target, "enqueued", "")
 	writeJSON(w, http.StatusAccepted, map[string]any{"task": task})
 	return nil
 }
@@ -150,8 +178,8 @@ func (s *Server) handleLoad(w http.ResponseWriter, r *http.Request, key store.AP
 	if err != nil {
 		return err
 	}
-	s.audit(r, key, "hardware.load", "drive", driveID,
-		fmt.Sprintf("slot=%d tape=%s task=%s", req.Slot, task.VolumeTag, task.ID))
+	s.audit(r, key, "hardware.load", "drive", driveID, "enqueued",
+		fmt.Sprintf("slot=%d tape=%s", req.Slot, task.VolumeTag))
 	writeJSON(w, http.StatusAccepted, map[string]any{"task": task})
 	return nil
 }
@@ -166,11 +194,11 @@ func (s *Server) handleUnload(w http.ResponseWriter, r *http.Request, key store.
 	if err != nil {
 		return err
 	}
-	detail := "task=" + task.ID
+	detail := ""
 	if task.VolumeTag != "" {
-		detail = fmt.Sprintf("tape=%s %s", task.VolumeTag, detail)
+		detail = "tape=" + task.VolumeTag
 	}
-	s.audit(r, key, "hardware.unload", "drive", driveID, detail)
+	s.audit(r, key, "hardware.unload", "drive", driveID, "enqueued", detail)
 	writeJSON(w, http.StatusAccepted, map[string]any{"task": task})
 	return nil
 }

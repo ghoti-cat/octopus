@@ -279,6 +279,7 @@ type Task struct {
 	StagingPath       string     `json:"-"`
 	DownloadExpiresAt *time.Time `json:"download_expires_at"`
 	DownloadReady     bool       `json:"download_ready"`
+	ReorgForce        bool       `json:"-"`
 	ErrorMessage      string     `json:"error_message"`
 	CreatedAt         time.Time  `json:"created_at"`
 	StartedAt         *time.Time `json:"started_at"`
@@ -288,10 +289,23 @@ type Task struct {
 
 // TaskFilter selects tasks for ListTasks; empty fields match everything.
 type TaskFilter struct {
-	PoolID string
-	Type   string
-	Status string
-	Limit  int
+	PoolID  string
+	PoolIDs []string
+	Type    string
+	Status  string
+	Limit   int
+}
+
+// EvictOptions constrains which full tapes may be recycled by
+// EvictOldestFilesUntilTapeEmpty.
+type EvictOptions struct {
+	// RestrictMedia, when true, restricts candidates to tapes whose media_type
+	// matches an entry in CompatibleMedia (case-insensitive).
+	RestrictMedia   bool
+	CompatibleMedia []string
+	// ProtectedTapes lists volume tags that must not be recycled (e.g. tapes
+	// pinned by active restore tasks).
+	ProtectedTapes []string
 }
 
 // OperationLog records an audited user or system action.

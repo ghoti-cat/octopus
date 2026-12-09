@@ -8,14 +8,14 @@ import (
 	"github.com/ghoti-cat/octopus/internal/store"
 )
 
-func (s *Server) audit(r *http.Request, key store.APIKey, action, targetType, targetID, detail string) {
+func (s *Server) audit(r *http.Request, key store.APIKey, action, targetType, targetID, status, detail string) {
 	err := s.store.RecordLog(context.WithoutCancel(r.Context()), store.OperationLog{
 		ActorID:    key.ID,
 		ActorName:  key.Name,
 		Action:     action,
 		TargetType: targetType,
 		TargetID:   targetID,
-		Status:     "succeeded",
+		Status:     status,
 		Detail:     detail,
 	})
 	if err != nil {

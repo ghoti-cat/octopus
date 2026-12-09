@@ -38,8 +38,11 @@ var (
 	ErrInvalidMagic = errors.New("tape: invalid header magic")
 	// ErrHeaderChecksum is returned when the header JSON SHA-256 does not match.
 	ErrHeaderChecksum = errors.New("tape: header checksum mismatch")
-	// ErrInvalidHeader is returned for malformed, truncated, or oversized headers.
+	// ErrInvalidHeader is returned for malformed or oversized headers.
 	ErrInvalidHeader = errors.New("tape: invalid header")
+	// ErrTruncatedHeader is returned when a tape file ends mid-header block
+	// (< HeaderSize bytes), meaning the drive has already crossed the filemark.
+	ErrTruncatedHeader = fmt.Errorf("%w: truncated header block", ErrInvalidHeader)
 )
 
 // FragmentHeader is the JSON metadata stored in every fragment header block.
@@ -115,7 +118,7 @@ func ReadHeader(r io.Reader) (FragmentHeader, error) {
 		case errors.Is(err, io.EOF):
 			return FragmentHeader{}, ErrEmptyFile
 		case errors.Is(err, io.ErrUnexpectedEOF):
-			return FragmentHeader{}, fmt.Errorf("%w: truncated header block", ErrInvalidHeader)
+			return FragmentHeader{}, ErrTruncatedHeader
 		case errors.Is(err, syscall.ENOMEM):
 			return FragmentHeader{}, fmt.Errorf("%w: oversized header block: %w", ErrInvalidHeader, err)
 		default:

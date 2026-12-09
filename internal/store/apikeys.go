@@ -63,6 +63,13 @@ func (s *Store) insertAPIKey(ctx context.Context, tx *sql.Tx, name, role, raw st
 	if name == "" {
 		return "", fmt.Errorf("%w: key name is required", ErrInvalid)
 	}
+	var existing int
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM api_keys WHERE LOWER(name) = LOWER(?)`, name).Scan(&existing); err != nil {
+		return "", fmt.Errorf("check api key name: %w", err)
+	}
+	if existing > 0 {
+		return "", fmt.Errorf("%w: key name %q already exists", ErrConflict, name)
+	}
 	switch role {
 	case RoleFullAccess:
 		perms = nil
@@ -72,6 +79,11 @@ func (s *Store) insertAPIKey(ctx context.Context, tx *sql.Tx, name, role, raw st
 		}
 	default:
 		return "", fmt.Errorf("%w: role %q", ErrInvalid, role)
+	}
+	for _, p := range perms {
+		if !p.CanRead && !p.CanWrite {
+			return "", fmt.Errorf("%w: pool permission must grant read or write access", ErrInvalid)
+		}
 	}
 	id := uuid.NewString()
 	_, err := tx.ExecContext(ctx, `INSERT INTO api_keys (id, name, key_prefix, key_hash, role, created_at) VALUES (?, ?, ?, ?, ?, ?)`,
@@ -117,10 +129,28 @@ func (s *Store) EnsureBootstrapKey(ctx context.Context, raw string) (string, err
 			key = generateRawKey()
 			generated = key
 		}
-		_, err := s.insertAPIKey(ctx, tx, bootstrapKeyName, RoleFullAccess, key, nil)
+		name, err := nextBootstrapKeyName(ctx, tx)
+		if err != nil {
+			return err
+		}
+		_, err = s.insertAPIKey(ctx, tx, name, RoleFullAccess, key, nil)
 		return err
 	})
 	return generated, err
+}
+
+func nextBootstrapKeyName(ctx context.Context, q querier) (string, error) {
+	name := bootstrapKeyName
+	for i := 2; ; i++ {
+		var n int
+		if err := q.QueryRowContext(ctx, `SELECT COUNT(*) FROM api_keys WHERE LOWER(name) = LOWER(?)`, name).Scan(&n); err != nil {
+			return "", err
+		}
+		if n == 0 {
+			return name, nil
+		}
+		name = fmt.Sprintf("%s-%d", bootstrapKeyName, i)
+	}
 }
 
 // AuthenticateAPIKey resolves a raw key, throttles last_used_at updates, and

@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -78,7 +79,13 @@ func writeErr(w http.ResponseWriter, err error) {
 	}
 	status, code := classify(err)
 	if status == http.StatusInternalServerError {
-		slog.Error("api request failed", "error", err)
+		if errors.Is(err, context.Canceled) {
+			slog.Debug("api request canceled", "error", err)
+		} else {
+			slog.Error("api request failed", "error", err)
+		}
+		writeError(w, status, code, "internal server error")
+		return
 	}
 	writeError(w, status, code, err.Error())
 }

@@ -537,6 +537,11 @@ func (s *Store) FinishTapeScan(ctx context.Context, tag string, nextFileNumber i
 		if err := requireRow(res, "tape "+tag); err != nil {
 			return err
 		}
+		// scan_tape measures uncompressed payload bytes; reset stored compressed
+		// sizes on this tape so used_bytes and live_bytes remain in identical units.
+		if _, err := tx.ExecContext(ctx, `UPDATE file_fragments SET compressed_size_bytes = 0 WHERE volume_tag = ?`, tag); err != nil {
+			return fmt.Errorf("reset scanned fragment compressed sizes: %w", err)
+		}
 		return recomputeLive(ctx, tx, []string{tag})
 	})
 }

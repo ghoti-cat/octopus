@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 )
@@ -286,9 +287,11 @@ type LinuxDriveConfig struct {
 // mode) from the first operation until Offline. Read and write handles share
 // it and their Close does not close the device.
 type LinuxDrive struct {
-	cfg LinuxDriveConfig
-	mu  sync.Mutex
-	f   *os.File
+	cfg        LinuxDriveConfig
+	mu         sync.Mutex
+	f          *os.File
+	readOnly   bool
+	dirtyWrite atomic.Bool
 }
 
 var _ Drive = (*LinuxDrive)(nil)
@@ -316,13 +319,18 @@ func (d *LinuxDrive) Device() string { return d.cfg.Device }
 // SupportedMedia returns the media types the drive accepts.
 func (d *LinuxDrive) SupportedMedia() []string { return d.cfg.SupportedMedia }
 
-func (d *LinuxDrive) sessionLocked() (*os.File, error) {
+func (d *LinuxDrive) sessionLocked(needWrite bool) (*os.File, error) {
 	if d.f != nil {
-		return d.f, nil
+		if !needWrite || !d.readOnly {
+			return d.f, nil
+		}
+		_ = d.closeLocked()
 	}
 	f, err := os.OpenFile(d.cfg.Device, os.O_RDWR, 0)
-	if errors.Is(err, syscall.EROFS) || errors.Is(err, syscall.EACCES) {
+	ro := false
+	if !needWrite && (errors.Is(err, syscall.EROFS) || errors.Is(err, syscall.EACCES)) {
 		f, err = os.OpenFile(d.cfg.Device, os.O_RDONLY, 0)
+		ro = true
 	}
 	if err != nil {
 		return nil, fmt.Errorf("tape: open %s: %w", d.cfg.Device, err)
@@ -332,6 +340,8 @@ func (d *LinuxDrive) sessionLocked() (*os.File, error) {
 		return nil, fmt.Errorf("tape: set variable block mode on %s: %w", d.cfg.Device, err)
 	}
 	d.f = f
+	d.readOnly = ro
+	d.dirtyWrite.Store(false)
 	return f, nil
 }
 
@@ -341,7 +351,17 @@ func (d *LinuxDrive) closeLocked() error {
 	}
 	err := d.f.Close()
 	d.f = nil
+	d.readOnly = false
+	d.dirtyWrite.Store(false)
 	return err
+}
+
+func isCharDevice(f *os.File) bool {
+	if f == nil {
+		return false
+	}
+	fi, err := f.Stat()
+	return err == nil && fi.Mode()&os.ModeCharDevice != 0
 }
 
 // Close releases any open device session descriptor without ejecting the tape.
@@ -364,20 +384,32 @@ func (d *LinuxDrive) opLocked(ctx context.Context, op int16, count int) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	f, err := d.sessionLocked()
+	f, err := d.sessionLocked(false)
 	if err != nil {
 		return err
 	}
 	args := mtArgs(op, count)
 	err = mtIoctlOp(f, op, int32(count))
 	if errors.Is(err, syscall.ENOTTY) {
-		// Not an st device: release it and let the mt CLI handle the request.
+		// Closing a written Linux st character device emits one implicit filemark.
+		implicitEOF := op == mtWEOF && d.dirtyWrite.Load() && isCharDevice(f)
+		// Not an st device (or ioctl rejected): release it and let the mt CLI handle the request.
 		_ = d.closeLocked()
+		if implicitEOF {
+			count--
+			if count <= 0 {
+				return nil
+			}
+			args = mtArgs(op, count)
+		}
 		_, err = runTool(ctx, d.cfg.CommandTimeout, d.cfg.MtBinary, append([]string{"-f", d.cfg.Device}, args...)...)
 		return err
 	}
 	if err != nil {
 		return fmt.Errorf("tape: %s %s: %w", d.cfg.Device, args[0], err)
+	}
+	if op == mtWEOF || op == mtREW || op == mtOFFL || op == mtFSF || op == mtEOM {
+		d.dirtyWrite.Store(false)
 	}
 	return nil
 }
@@ -470,11 +502,40 @@ func (d *LinuxDrive) Rewind(ctx context.Context) error { return d.op(ctx, mtREW,
 // Offline rewinds and ejects the cartridge, then releases the device. If no
 // medium is threaded in the drive (ENOMEDIUM), it is already offline.
 func (d *LinuxDrive) Offline(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	err := d.opLocked(ctx, mtOFFL, 1)
+	f := d.f
+	transient := false
+	if f == nil {
+		var err error
+		f, err = os.OpenFile(d.cfg.Device, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+		if errors.Is(err, syscall.ENOMEDIUM) {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("tape: open %s: %w", d.cfg.Device, err)
+		}
+		transient = true
+	}
+	err := mtIoctlOp(f, mtOFFL, 1)
+	if transient {
+		_ = f.Close()
+	}
+	if errors.Is(err, syscall.ENOTTY) {
+		_ = d.closeLocked()
+		_, err = runTool(ctx, d.cfg.CommandTimeout, d.cfg.MtBinary, "-f", d.cfg.Device, "offline")
+		if errors.Is(err, syscall.ENOMEDIUM) {
+			return nil
+		}
+		return err
+	}
 	if errors.Is(err, syscall.ENOMEDIUM) {
 		err = nil
+	} else if err != nil {
+		err = fmt.Errorf("tape: %s offline: %w", d.cfg.Device, err)
 	}
 	return errors.Join(err, d.closeLocked())
 }
@@ -585,7 +646,7 @@ func ParseCompressionLogPage32(data []byte) (WriteStats, error) {
 
 // OpenRead returns a reader over the session descriptor.
 func (d *LinuxDrive) OpenRead(ctx context.Context) (io.ReadCloser, error) {
-	f, err := d.openSession(ctx)
+	f, err := d.openSession(ctx, false)
 	if err != nil {
 		return nil, err
 	}
@@ -594,20 +655,20 @@ func (d *LinuxDrive) OpenRead(ctx context.Context) (io.ReadCloser, error) {
 
 // OpenWrite returns a writer over the session descriptor.
 func (d *LinuxDrive) OpenWrite(ctx context.Context) (io.WriteCloser, error) {
-	f, err := d.openSession(ctx)
+	f, err := d.openSession(ctx, true)
 	if err != nil {
 		return nil, err
 	}
-	return linuxWriter{f: f}, nil
+	return linuxWriter{f: f, dirty: &d.dirtyWrite}, nil
 }
 
-func (d *LinuxDrive) openSession(ctx context.Context) (*os.File, error) {
+func (d *LinuxDrive) openSession(ctx context.Context, needWrite bool) (*os.File, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	return d.sessionLocked()
+	return d.sessionLocked(needWrite)
 }
 
 type linuxReader struct{ f *os.File }
@@ -625,8 +686,17 @@ func (r linuxReader) Read(p []byte) (int, error) {
 
 func (linuxReader) Close() error { return nil }
 
-type linuxWriter struct{ f *os.File }
+type linuxWriter struct {
+	f     *os.File
+	dirty *atomic.Bool
+}
 
-func (w linuxWriter) Write(p []byte) (int, error) { return w.f.Write(p) }
+func (w linuxWriter) Write(p []byte) (int, error) {
+	n, err := w.f.Write(p)
+	if n > 0 && w.dirty != nil {
+		w.dirty.Store(true)
+	}
+	return n, err
+}
 
 func (linuxWriter) Close() error { return nil }

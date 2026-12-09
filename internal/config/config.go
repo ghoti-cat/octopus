@@ -28,8 +28,11 @@ const (
 	DriverMock  = "mock"
 )
 
-// MinBlockSizeBytes is the smallest accepted tape block size.
-const MinBlockSizeBytes = 4096
+// MinBlockSizeBytes and MaxBlockSizeBytes bound the accepted tape block size.
+const (
+	MinBlockSizeBytes = 4096
+	MaxBlockSizeBytes = tape.MaxBlockSize
+)
 
 // Config is the root Octopus configuration.
 type Config struct {
@@ -168,8 +171,16 @@ func Load(path string) (*Config, error) {
 // overrides, and validates the result.
 func Parse(data []byte) (*Config, error) {
 	cfg := Default()
-	if _, err := toml.Decode(string(data), &cfg); err != nil {
+	md, err := toml.Decode(string(data), &cfg)
+	if err != nil {
 		return nil, fmt.Errorf("parse toml: %w", err)
+	}
+	if undecoded := md.Undecoded(); len(undecoded) > 0 {
+		keys := make([]string, len(undecoded))
+		for i, k := range undecoded {
+			keys[i] = k.String()
+		}
+		return nil, fmt.Errorf("parse toml: unknown configuration key(s): %s", strings.Join(keys, ", "))
 	}
 	// Decode the drive enabled flags separately to default omitted ones to true.
 	var flags struct {
@@ -236,14 +247,17 @@ func (c *Config) Validate() error {
 	default:
 		add("hardware.driver must be %q or %q, got %q", DriverLinux, DriverMock, h.Driver)
 	}
-	if h.BlockSizeBytes < MinBlockSizeBytes {
-		add("hardware.block_size_bytes must be >= %d", MinBlockSizeBytes)
+	if h.BlockSizeBytes < MinBlockSizeBytes || h.BlockSizeBytes > MaxBlockSizeBytes {
+		add("hardware.block_size_bytes must be between %d and %d", MinBlockSizeBytes, MaxBlockSizeBytes)
 	}
 	if h.DefaultTapeCapacityBytes <= 0 {
 		add("hardware.default_tape_capacity_bytes must be positive")
 	}
 	if h.CommandTimeoutSec <= 0 {
 		add("hardware.command_timeout_sec must be positive")
+	}
+	if len(h.EnabledDrives()) == 0 {
+		add("at least one enabled drive is required in hardware.drives")
 	}
 	errs = append(errs, validateDrives(h.Driver, h.Drives)...)
 	return errors.Join(errs...)

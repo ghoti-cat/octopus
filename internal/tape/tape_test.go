@@ -111,7 +111,7 @@ func TestReadHeaderErrors(t *testing.T) {
 		want error
 	}{
 		{"empty file", bytes.NewReader(nil), ErrEmptyFile},
-		{"truncated", bytes.NewReader(good[:HeaderSize-1]), ErrInvalidHeader},
+		{"truncated", bytes.NewReader(good[:HeaderSize-1]), ErrTruncatedHeader},
 		{"not octopus", bytes.NewReader(make([]byte, HeaderSize)), ErrInvalidMagic},
 		{"oversized st block", errReader{syscall.ENOMEM}, ErrInvalidHeader},
 	}
@@ -957,5 +957,101 @@ func TestParseCompressionLogPage32(t *testing.T) {
 	}
 	if _, err := ParseCompressionLogPage32([]byte{0x0c, 0x00, 0x00, 0x00}); err == nil {
 		t.Fatal("wrong page code should error")
+	}
+}
+
+type enomemReader struct {
+	hdr     []byte
+	hdrSent bool
+	block   []byte
+	done    bool
+}
+
+func (r *enomemReader) Read(p []byte) (int, error) {
+	if !r.hdrSent {
+		n := copy(p, r.hdr)
+		r.hdr = r.hdr[n:]
+		if len(r.hdr) == 0 {
+			r.hdrSent = true
+		}
+		return n, nil
+	}
+	if r.done {
+		return 0, io.EOF
+	}
+	if len(p) < len(r.block) {
+		return 0, syscall.ENOMEM
+	}
+	n := copy(p, r.block)
+	r.done = true
+	return n, nil
+}
+
+func TestReadFragmentGrowsBufferOnENOMEM(t *testing.T) {
+	hdrBlock, err := EncodeHeader(sampleHeader())
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload := testPayload(12_000)
+	src := &enomemReader{hdr: hdrBlock, block: payload}
+	var dst bytes.Buffer
+	_, n, sum, err := ReadFragment(t.Context(), src, &dst, 1024, nil)
+	if err != nil || n != int64(len(payload)) || sum != sha(payload) || !bytes.Equal(dst.Bytes(), payload) {
+		t.Fatalf("ReadFragment ENOMEM growth: n=%d err=%v", n, err)
+	}
+}
+
+func TestLinuxDriveReopensRDWRForOpenWrite(t *testing.T) {
+	dev := filepath.Join(t.TempDir(), "nst0")
+	if err := os.WriteFile(dev, []byte("existing"), 0o400); err != nil {
+		t.Fatal(err)
+	}
+	d, err := NewLinuxDrive(LinuxDriveConfig{ID: "d0", Device: dev})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = d.Close() }()
+	// First OpenRead falls back to O_RDONLY on read-only file.
+	r, err := d.OpenRead(t.Context())
+	if err != nil {
+		t.Fatalf("OpenRead: %v", err)
+	}
+	_ = r.Close()
+	if !d.readOnly {
+		t.Fatal("expected cached session to be readOnly")
+	}
+	// Make device writable again; OpenWrite must reopen O_RDWR instead of reusing O_RDONLY.
+	if err := os.Chmod(dev, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	w, err := d.OpenWrite(t.Context())
+	if err != nil {
+		t.Fatalf("OpenWrite after chmod: %v", err)
+	}
+	if _, err := w.Write([]byte("ok")); err != nil {
+		t.Fatalf("Write after reopen: %v", err)
+	}
+	_ = w.Close()
+	if d.readOnly {
+		t.Fatal("expected readOnly=false after OpenWrite")
+	}
+}
+
+func TestMockDriveCompressedCapacityAlignedWithWriteStats(t *testing.T) {
+	const capBytes = 32 * 1024
+	lib, d0, _ := newTestLibrary(t, t.TempDir(), capBytes, "OCT001L6")
+	ctx := t.Context()
+	if err := errors.Join(lib.Load(ctx, 1, 0), d0.SetCompression(ctx, true)); err != nil {
+		t.Fatal(err)
+	}
+	// 128 KiB of zeros (4x raw tape capacity) should fit on a 32 KiB compressed mock tape.
+	payload := make([]byte, 128*1024)
+	n, err := writeFile(t, d0, payload, 16*1024)
+	if err != nil || n != int64(len(payload)) {
+		t.Fatalf("compressed write n=%d err=%v, want full %d bytes without ENOSPC", n, err, len(payload))
+	}
+	ws, err := d0.(*MockDrive).WriteStats(ctx)
+	if err != nil || !ws.Supported || ws.BytesToMedium >= capBytes {
+		t.Fatalf("WriteStats = %+v, err=%v", ws, err)
 	}
 }

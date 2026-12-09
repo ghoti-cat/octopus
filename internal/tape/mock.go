@@ -41,8 +41,9 @@ type mockElement struct {
 }
 
 type mockState struct {
-	Slots  []mockElement `json:"slots"`
-	Drives []mockElement `json:"drives"`
+	Slots       []mockElement      `json:"slots"`
+	Drives      []mockElement      `json:"drives"`
+	MediumSizes map[string][]int64 `json:"medium_sizes,omitempty"`
 }
 
 // MockLibrary is a disk-backed Changer whose element map persists in
@@ -351,12 +352,40 @@ func (d *MockDrive) settleLocked() {
 	}
 }
 
-func (d *MockDrive) tapeDirLocked() (string, error) {
+func (l *MockLibrary) setFileMediumSizeLocked(tag string, fileNumber int, size int64) {
+	if l.state.MediumSizes == nil {
+		l.state.MediumSizes = make(map[string][]int64)
+	}
+	sizes := l.state.MediumSizes[tag]
+	for len(sizes) <= fileNumber {
+		sizes = append(sizes, 0)
+	}
+	sizes[fileNumber] = size
+	l.state.MediumSizes[tag] = sizes
+	_ = l.saveLocked()
+}
+
+func (l *MockLibrary) truncateMediumSizesLocked(tag string, from int) {
+	if l.state.MediumSizes == nil {
+		return
+	}
+	if sizes, ok := l.state.MediumSizes[tag]; ok && len(sizes) > from {
+		l.state.MediumSizes[tag] = sizes[:from]
+		_ = l.saveLocked()
+	}
+}
+
+func (d *MockDrive) tapeTagAndDirLocked() (string, string, error) {
 	e := d.lib.driveElem(d.cfg.ChangerAddress)
 	if e == nil || !e.Full {
-		return "", fmt.Errorf("%w: %s", ErrDriveEmpty, d.cfg.ID)
+		return "", "", fmt.Errorf("%w: %s", ErrDriveEmpty, d.cfg.ID)
 	}
-	return filepath.Join(d.lib.cfg.RootDir, "tapes", e.VolumeTag), nil
+	return e.VolumeTag, filepath.Join(d.lib.cfg.RootDir, "tapes", e.VolumeTag), nil
+}
+
+func (d *MockDrive) tapeDirLocked() (string, error) {
+	_, dir, err := d.tapeTagAndDirLocked()
+	return dir, err
 }
 
 // with runs fn with the library locked and the loaded tape directory.
@@ -388,9 +417,9 @@ func countTapeFiles(dir string) int {
 }
 
 // truncateTape removes tape files numbered from onward (new data at a
-// position invalidates everything after it) and returns the bytes used by
-// the remaining files.
-func truncateTape(dir string, from int) (int64, error) {
+// position invalidates everything after it) and returns the medium bytes used
+// by the remaining files.
+func (l *MockLibrary) truncateTapeLocked(tag, dir string, from int) (int64, error) {
 	for n := from; ; n++ {
 		err := os.Remove(tapeFilePath(dir, n))
 		if errors.Is(err, fs.ErrNotExist) {
@@ -400,8 +429,14 @@ func truncateTape(dir string, from int) (int64, error) {
 			return 0, fmt.Errorf("tape: truncate mock tape: %w", err)
 		}
 	}
+	l.truncateMediumSizesLocked(tag, from)
+	sizes := l.state.MediumSizes[tag]
 	var used int64
 	for n := range from {
+		if n < len(sizes) && sizes[n] > 0 {
+			used += sizes[n]
+			continue
+		}
 		fi, err := os.Stat(tapeFilePath(dir, n))
 		if err != nil {
 			return 0, fmt.Errorf("tape: stat mock tape: %w", err)
@@ -495,12 +530,17 @@ func (d *MockDrive) WriteEOF(ctx context.Context, count int) error {
 			if d.pending {
 				d.pending = false
 			} else {
-				if _, err := truncateTape(dir, d.fileNumber); err != nil {
+				tag, _, err := d.tapeTagAndDirLocked()
+				if err != nil {
+					return err
+				}
+				if _, err := d.lib.truncateTapeLocked(tag, dir, d.fileNumber); err != nil {
 					return err
 				}
 				if err := os.WriteFile(tapeFilePath(dir, d.fileNumber), nil, 0o640); err != nil {
 					return fmt.Errorf("tape: write filemark: %w", err)
 				}
+				d.lib.setFileMediumSizeLocked(tag, d.fileNumber, 0)
 			}
 			d.fileNumber++
 		}
@@ -528,10 +568,14 @@ func (d *MockDrive) OpenWrite(ctx context.Context) (io.WriteCloser, error) {
 	var w *mockWriter
 	err := d.with(ctx, func(dir string) error {
 		d.settleLocked()
+		tag, _, err := d.tapeTagAndDirLocked()
+		if err != nil {
+			return err
+		}
 		if err := os.MkdirAll(dir, 0o750); err != nil {
 			return fmt.Errorf("tape: create mock tape: %w", err)
 		}
-		used, err := truncateTape(dir, d.fileNumber)
+		used, err := d.lib.truncateTapeLocked(tag, dir, d.fileNumber)
 		if err != nil {
 			return err
 		}
@@ -540,7 +584,7 @@ func (d *MockDrive) OpenWrite(ctx context.Context) (io.WriteCloser, error) {
 			return fmt.Errorf("tape: open mock tape file: %w", err)
 		}
 		d.pending = true
-		mw := &mockWriter{f: f, drive: d, used: used, capacity: d.lib.cfg.TapeCapacityBytes}
+		mw := &mockWriter{f: f, drive: d, volTag: tag, fileNumber: d.fileNumber, used: used, capacity: d.lib.cfg.TapeCapacityBytes}
 		if d.compression {
 			mw.compCounter = &byteCounter{}
 			mw.compWriter, _ = flate.NewWriter(mw.compCounter, flate.BestSpeed)
@@ -579,42 +623,52 @@ func (c *byteCounter) Write(p []byte) (int, error) {
 }
 
 type mockWriter struct {
-	f           *os.File
-	drive       *MockDrive
-	used        int64
-	capacity    int64
-	hostWritten int64
-	compCounter *byteCounter
-	compWriter  *flate.Writer
+	f             *os.File
+	drive         *MockDrive
+	volTag        string
+	fileNumber    int
+	used          int64
+	capacity      int64
+	hostWritten   int64
+	mediumWritten int64
+	compCounter   *byteCounter
+	compWriter    *flate.Writer
 }
 
-// Write writes whole blocks only, failing with ENOSPC once the block would
-// exceed the cartridge capacity.
+// Write writes whole blocks only, failing with ENOSPC once the block's medium
+// size would exceed the cartridge capacity.
 func (w *mockWriter) Write(p []byte) (int, error) {
-	if w.capacity > 0 && w.used+int64(len(p)) > w.capacity {
+	charge := int64(len(p))
+	if w.compWriter != nil && len(p) > 0 {
+		before := w.compCounter.n
+		_, _ = w.compWriter.Write(p)
+		_ = w.compWriter.Flush()
+		compDelta := w.compCounter.n - before
+		charge = min(int64(len(p)), max(1, compDelta))
+	}
+	if w.capacity > 0 && w.used+charge > w.capacity {
 		return 0, &os.PathError{Op: "write", Path: w.f.Name(), Err: syscall.ENOSPC}
 	}
 	n, err := w.f.Write(p)
-	w.used += int64(n)
-	w.hostWritten += int64(n)
-	if w.compWriter != nil && n > 0 {
-		_, _ = w.compWriter.Write(p[:n])
+	if n > 0 {
+		w.hostWritten += int64(n)
+		if n < len(p) {
+			charge = min(charge, int64(n))
+		}
+		w.used += charge
+		w.mediumWritten += charge
 	}
 	return n, err
 }
 
 func (w *mockWriter) Close() error {
-	mediumWritten := w.hostWritten
 	if w.compWriter != nil {
 		_ = w.compWriter.Close()
-		mediumWritten = min(w.hostWritten, max(1, w.compCounter.n))
-		if w.hostWritten == 0 {
-			mediumWritten = 0
-		}
 	}
 	w.drive.lib.mu.Lock()
 	w.drive.bytesFromHost += w.hostWritten
-	w.drive.bytesToMedium += mediumWritten
+	w.drive.bytesToMedium += w.mediumWritten
+	w.drive.lib.setFileMediumSizeLocked(w.volTag, w.fileNumber, w.mediumWritten)
 	w.drive.lib.mu.Unlock()
 	return w.f.Close()
 }

@@ -11,9 +11,13 @@ import (
 	"syscall"
 )
 
-// DefaultBlockSize is the payload streaming block size used when a caller
-// passes a non-positive block size.
-const DefaultBlockSize = 256 * 1024
+const (
+	// DefaultBlockSize is the payload streaming block size used when a caller
+	// passes a non-positive block size.
+	DefaultBlockSize = 256 * 1024
+	// MaxBlockSize is the maximum tape block size (16 MiB SCSI READ(6)/WRITE(6) limit).
+	MaxBlockSize = 16 << 20
+)
 
 var (
 	// ErrTapeFull is returned by WriteFragment when the destination reports
@@ -93,6 +97,10 @@ func ReadFragment(ctx context.Context, src io.Reader, dst io.Writer, blockSize i
 			return hdr, total, hexSum(sum), err
 		}
 		n, rerr := src.Read(buf)
+		if n == 0 && errors.Is(rerr, syscall.ENOMEM) && len(buf) < MaxBlockSize {
+			buf = make([]byte, min(len(buf)*2, MaxBlockSize))
+			continue
+		}
 		if n > 0 {
 			if dst != nil {
 				if err := writeBlock(dst, buf[:n]); err != nil {

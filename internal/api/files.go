@@ -5,10 +5,10 @@ import (
 	"fmt"
 	"io"
 	"mime"
-	"mime/multipart"
 	"net/http"
 	"strings"
 
+	"github.com/ghoti-cat/octopus/internal/engine"
 	"github.com/ghoti-cat/octopus/internal/store"
 )
 
@@ -46,7 +46,8 @@ func (s *Server) handleListFiles(w http.ResponseWriter, r *http.Request, key sto
 }
 
 // handleUpload accepts a raw request body or a multipart/form-data "file"
-// part (optionally preceded by a "key" field) and streams it to staging.
+// part (with an optional "key" field before or after the file part) and
+// streams it to staging.
 func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request, key store.APIKey) error {
 	p, err := s.pool(r.Context(), r, key, true)
 	if err != nil {
@@ -54,67 +55,100 @@ func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request, key store.
 	}
 	objectKey := r.URL.Query().Get("key")
 	contentType := r.URL.Query().Get("content_type")
-	body := io.Reader(r.Body)
 	mediaType, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	var (
+		task store.Task
+		file store.FileRecord
+	)
 	if mediaType == "multipart/form-data" {
-		part, fieldKey, err := multipartFile(r)
+		staged, fieldKey, fileName, partCT, err := s.stageMultipartUpload(r)
 		if err != nil {
 			return err
 		}
-		defer func() { _ = part.Close() }()
+		defer staged.Discard()
 		if objectKey == "" {
 			objectKey = fieldKey
 		}
 		if objectKey == "" {
-			objectKey = part.FileName()
+			objectKey = fileName
 		}
 		if contentType == "" {
-			contentType = part.Header.Get("Content-Type")
+			contentType = partCT
 		}
-		body = part
-	} else if contentType == "" {
-		contentType = r.Header.Get("Content-Type")
+		if strings.TrimSpace(objectKey) == "" {
+			return badRequest("object key is required (?key=...)")
+		}
+		task, file, err = s.engine.CommitArchive(r.Context(), p.ID, objectKey, contentType, staged)
+		if err != nil {
+			return err
+		}
+	} else {
+		if contentType == "" {
+			contentType = r.Header.Get("Content-Type")
+		}
+		if strings.TrimSpace(objectKey) == "" {
+			return badRequest("object key is required (?key=...)")
+		}
+		task, file, err = s.engine.SubmitArchive(r.Context(), p.ID, objectKey, contentType, r.Body)
+		if err != nil {
+			return err
+		}
 	}
-	if strings.TrimSpace(objectKey) == "" {
-		return badRequest("object key is required (?key=...)")
-	}
-	task, file, err := s.engine.SubmitArchive(r.Context(), p.ID, objectKey, contentType, body)
-	if err != nil {
-		return err
-	}
-	s.audit(r, key, "file.upload", "file", p.Name+"/"+file.ObjectKey, "task="+task.ID)
+	s.audit(r, key, "file.upload", "file", p.Name+"/"+file.ObjectKey, "enqueued", "")
 	writeJSON(w, http.StatusAccepted, map[string]any{"task": task, "file": file})
 	return nil
 }
 
-// multipartFile advances to the "file" part, collecting a preceding "key"
-// form field.
-func multipartFile(r *http.Request) (*multipart.Part, string, error) {
+// stageMultipartUpload streams the "file" part to staging while reading all
+// multipart fields so a "key" field placed after "file" is honored without
+// buffering the upload in memory.
+func (s *Server) stageMultipartUpload(r *http.Request) (staged *engine.StagedUpload, fieldKey, fileName, contentType string, err error) {
 	mr, err := r.MultipartReader()
 	if err != nil {
-		return nil, "", badRequest("invalid multipart body: " + err.Error())
+		return nil, "", "", "", badRequest("invalid multipart body: " + err.Error())
 	}
-	var key string
-	for {
-		part, err := mr.NextPart()
-		if errors.Is(err, io.EOF) {
-			return nil, "", badRequest("multipart body has no file part")
+	defer func() {
+		if err != nil && staged != nil {
+			staged.Discard()
+			staged = nil
 		}
-		if err != nil {
-			return nil, "", badRequest("invalid multipart body: " + err.Error())
+	}()
+	for {
+		part, perr := mr.NextPart()
+		if errors.Is(perr, io.EOF) {
+			break
+		}
+		if perr != nil {
+			return staged, "", "", "", badRequest("invalid multipart body: " + perr.Error())
 		}
 		switch part.FormName() {
 		case "file":
-			return part, key, nil
-		case "key":
-			b, err := io.ReadAll(io.LimitReader(part, 4096))
-			if err != nil {
-				return nil, "", badRequest("invalid key field")
+			if staged != nil {
+				_ = part.Close()
+				return staged, "", "", "", badRequest("multipart body must contain only one file part")
 			}
-			key = strings.TrimSpace(string(b))
+			fileName = part.FileName()
+			contentType = part.Header.Get("Content-Type")
+			staged, err = s.engine.StageUpload(r.Context(), part)
+			_ = part.Close()
+			if err != nil {
+				return staged, "", "", "", err
+			}
+		case "key":
+			b, rerr := io.ReadAll(io.LimitReader(part, 4096))
+			_ = part.Close()
+			if rerr != nil {
+				return staged, "", "", "", badRequest("invalid key field")
+			}
+			fieldKey = strings.TrimSpace(string(b))
+		default:
+			_ = part.Close()
 		}
-		_ = part.Close()
 	}
+	if staged == nil {
+		return nil, "", "", "", badRequest("multipart body has no file part")
+	}
+	return staged, fieldKey, fileName, contentType, nil
 }
 
 // poolFile resolves {pool} and {fileId}, requiring the file to be in the pool.
@@ -150,7 +184,7 @@ func (s *Server) handleDeleteFile(w http.ResponseWriter, r *http.Request, key st
 	if err := s.store.SoftDeleteFile(r.Context(), p.ID, f.ID); err != nil {
 		return err
 	}
-	s.audit(r, key, "file.delete", "file", p.Name+"/"+f.ObjectKey, "")
+	s.audit(r, key, "file.delete", "file", p.Name+"/"+f.ObjectKey, "succeeded", "")
 	w.WriteHeader(http.StatusNoContent)
 	return nil
 }
@@ -164,7 +198,7 @@ func (s *Server) handleRestore(w http.ResponseWriter, r *http.Request, key store
 	if err != nil {
 		return err
 	}
-	s.audit(r, key, "file.restore", "file", p.Name+"/"+f.ObjectKey, "task="+task.ID)
+	s.audit(r, key, "file.restore", "file", p.Name+"/"+f.ObjectKey, "enqueued", "")
 	writeJSON(w, http.StatusAccepted, map[string]any{"task": task})
 	return nil
 }
@@ -187,7 +221,7 @@ func (s *Server) handleDeleteFolder(w http.ResponseWriter, r *http.Request, key 
 	if err != nil {
 		return err
 	}
-	s.audit(r, key, "folder.delete", "folder", p.Name+"/"+req.Prefix, fmt.Sprintf("deleted=%d", n))
+	s.audit(r, key, "folder.delete", "folder", p.Name+"/"+req.Prefix, "succeeded", fmt.Sprintf("deleted=%d", n))
 	writeJSON(w, http.StatusOK, map[string]int{"deleted_count": n})
 	return nil
 }

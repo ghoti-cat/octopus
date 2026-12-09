@@ -98,6 +98,20 @@ staging_dir = ""`, "staging_dir"},
 		{"small block", `[hardware]
 changer_device = "/dev/sg2"
 block_size_bytes = 512`, "block_size_bytes"},
+		{"oversized block", `[hardware]
+driver = "mock"
+block_size_bytes = 33554432
+[[hardware.drives]]
+id = "d0"
+device = "mock-nst0"`, "block_size_bytes"},
+		{"unknown key", `[server]
+listen_address = "127.0.0.1:9999"`, "unknown configuration key"},
+		{"no enabled drives", `[hardware]
+driver = "mock"
+[[hardware.drives]]
+id = "d0"
+device = "mock-nst0"
+enabled = false`, "at least one enabled drive"},
 		{"rewinding device", `[hardware]
 changer_device = "/dev/sg2"
 [[hardware.drives]]

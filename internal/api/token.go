@@ -25,9 +25,13 @@ func (s *tokenSigner) mac(taskID string, expires int64) []byte {
 	return h.Sum(nil)
 }
 
-// Issue returns a token of the form "<unix-expiry>.<base64url-mac>".
-func (s *tokenSigner) Issue(taskID string) (token string, expires time.Time) {
+// Issue returns a token of the form "<unix-expiry>.<base64url-mac>", clamped
+// to maxExpires when provided.
+func (s *tokenSigner) Issue(taskID string, maxExpires *time.Time) (token string, expires time.Time) {
 	expires = s.now().Add(s.ttl)
+	if maxExpires != nil && maxExpires.Before(expires) {
+		expires = *maxExpires
+	}
 	exp := expires.Unix()
 	sig := base64.RawURLEncoding.EncodeToString(s.mac(taskID, exp))
 	return strconv.FormatInt(exp, 10) + "." + sig, expires

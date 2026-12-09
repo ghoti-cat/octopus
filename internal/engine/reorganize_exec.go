@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -13,6 +14,23 @@ import (
 	"github.com/ghoti-cat/octopus/internal/store"
 	"github.com/ghoti-cat/octopus/internal/tape"
 )
+
+const reorgManifestName = "manifest.json"
+
+type reorgManifest struct {
+	Version   int                  `json:"version"`
+	TaskID    string               `json:"task_id"`
+	PoolID    string               `json:"pool_id"`
+	PoolName  string               `json:"pool_name"`
+	VolumeTag string               `json:"volume_tag"`
+	Fragments []reorgManifestEntry `json:"fragments"`
+}
+
+type reorgManifestEntry struct {
+	Fragment store.FileFragment `json:"fragment"`
+	File     store.FileRecord   `json:"file"`
+	FileName string             `json:"file_name"`
+}
 
 // ErrNothingToReorganize is returned when a pool has no reclaimable space
 // worth reorganizing.
@@ -32,16 +50,13 @@ func (e *Engine) SubmitReorganize(ctx context.Context, poolID string, force bool
 	if !plan.CanReorganize {
 		return store.Task{}, plan, ErrNothingToReorganize
 	}
-	task, err := e.store.CreateTask(ctx, store.Task{
-		Type: store.TaskTypeReorganizePool, PoolID: plan.PoolID, TotalBytes: plan.EstimatedBytesToMove, Stage: "queued",
+	task, err := e.createTask(ctx, store.Task{
+		Type: store.TaskTypeReorganizePool, PoolID: plan.PoolID, TotalBytes: plan.EstimatedBytesToMove,
+		ReorgForce: force, Stage: "queued",
 	})
 	if err != nil {
 		return store.Task{}, ReorganizePlan{}, err
 	}
-	e.mu.Lock()
-	e.reorgForce[task.ID] = force
-	e.mu.Unlock()
-	e.Wake()
 	return task, plan, nil
 }
 
@@ -58,11 +73,8 @@ type reorg struct {
 	keepStaging bool
 }
 
-func (e *Engine) runReorganize(ctx context.Context, task store.Task) error {
-	e.mu.Lock()
-	force := e.reorgForce[task.ID]
-	delete(e.reorgForce, task.ID)
-	e.mu.Unlock()
+func (e *Engine) runReorganize(ctx context.Context, task store.Task, begin func(string) error) error {
+	force := task.ReorgForce
 	pool, err := e.store.GetPool(ctx, task.PoolID)
 	if err != nil {
 		return err
@@ -72,6 +84,9 @@ func (e *Engine) runReorganize(ctx context.Context, task store.Task) error {
 		return err
 	}
 	defer unlock()
+	if err := begin("planning"); err != nil {
+		return err
+	}
 	infos, err := e.loadTapeInfos(ctx, pool.ID)
 	if err != nil {
 		return err
@@ -87,7 +102,7 @@ func (e *Engine) runReorganize(ctx context.Context, task store.Task) error {
 	}
 	r.w = &spanWriter{
 		e: e, task: task, pool: pool, prog: e.newProgress(ctx, task.ID, plan.EstimatedBytesToMove),
-		dests: &destQueue{e: e},
+		dests: &destQueue{e: e, compression: pool.Compression},
 	}
 	defer func() { e.unmount(r.w.lease) }()
 	defer r.cleanup()
@@ -141,7 +156,7 @@ func (r *reorg) evacuate(ctx context.Context, tag string, stageFirst bool) error
 	}
 	e.unmount(r.w.lease)
 	r.w.lease = nil
-	srcLease, err := e.mount(ctx, r.task.ID, src, true)
+	srcLease, err := e.mount(ctx, r.task.ID, src, true, nil)
 	if err != nil {
 		return err
 	}
@@ -186,9 +201,13 @@ func (r *reorg) evacuate(ctx context.Context, tag string, stageFirst bool) error
 // whether that happened.
 func (r *reorg) writeFromStaging(ctx context.Context, tag string, frags []store.LiveFragment, paths []string, stageFirst bool) (rewrite bool, err error) {
 	e := r.e
+	curIdx := 0
 	rewriteSrc := func(ctx context.Context) error {
 		if rewrite {
 			return errNoDest
+		}
+		if err := writeReorgManifest(r.dir, r.task.ID, r.pool, tag, frags[curIdx:], paths[curIdx:]); err != nil {
+			return fmt.Errorf("engine: write reorganize manifest: %w", err)
 		}
 		rewrite = true
 		r.keepStaging = true
@@ -206,6 +225,7 @@ func (r *reorg) writeFromStaging(ctx context.Context, tag string, frags []store.
 	}
 	e.setStage(ctx, r.task.ID, "writing_from_staging")
 	for i, lf := range frags {
+		curIdx = i
 		wctx := ctx
 		if rewrite {
 			wctx = context.WithoutCancel(ctx) // the staged copy is the only copy
@@ -216,6 +236,129 @@ func (r *reorg) writeFromStaging(ctx context.Context, tag string, frags []store.
 	}
 	r.keepStaging = false
 	return rewrite, nil
+}
+
+func writeReorgManifest(dir, taskID string, pool store.Pool, volumeTag string, frags []store.LiveFragment, paths []string) error {
+	m := reorgManifest{
+		Version:   1,
+		TaskID:    taskID,
+		PoolID:    pool.ID,
+		PoolName:  pool.Name,
+		VolumeTag: volumeTag,
+		Fragments: make([]reorgManifestEntry, 0, len(frags)),
+	}
+	for i, lf := range frags {
+		m.Fragments = append(m.Fragments, reorgManifestEntry{
+			Fragment: lf.Fragment,
+			File:     lf.File,
+			FileName: filepath.Base(paths[i]),
+		})
+	}
+	data, err := json.MarshalIndent(m, "", "  ")
+	if err != nil {
+		return err
+	}
+	tmp := filepath.Join(dir, reorgManifestName+".tmp")
+	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o640)
+	if err != nil {
+		return err
+	}
+	_, werr := f.Write(data)
+	serr := f.Sync()
+	cerr := f.Close()
+	if err := errors.Join(werr, serr, cerr); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	return os.Rename(tmp, filepath.Join(dir, reorgManifestName))
+}
+
+// recoverReorganize inspects staging/reorganize on startup, removing abandoned
+// pre-rewrite staging dirs and replaying any incomplete StageTapeForRewrite
+// manifest back onto tape.
+func (e *Engine) recoverReorganize(ctx context.Context) {
+	base := filepath.Join(e.opts.StagingDir, reorgDir)
+	entries, err := os.ReadDir(base)
+	if err != nil {
+		return
+	}
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		subDir := filepath.Join(base, entry.Name())
+		manifestPath := filepath.Join(subDir, reorgManifestName)
+		data, err := os.ReadFile(manifestPath)
+		if errors.Is(err, os.ErrNotExist) {
+			// Crash occurred before StageTapeForRewrite; source tape is intact.
+			if rerr := os.RemoveAll(subDir); rerr != nil {
+				slog.Warn("remove abandoned reorganize staging dir", "dir", subDir, "error", rerr)
+			}
+			continue
+		}
+		if err != nil {
+			slog.Error("read reorganize recovery manifest", "path", manifestPath, "error", err)
+			continue
+		}
+		var m reorgManifest
+		if err := json.Unmarshal(data, &m); err != nil {
+			slog.Error("parse reorganize recovery manifest", "path", manifestPath, "error", err)
+			continue
+		}
+		if err := e.replayReorganizeManifest(ctx, subDir, m); err != nil {
+			slog.Error("reorganize recovery failed; keeping staging dir for next restart", "dir", subDir, "volume", m.VolumeTag, "error", err)
+			continue
+		}
+		if err := os.RemoveAll(subDir); err != nil {
+			slog.Warn("remove recovered reorganize staging dir", "dir", subDir, "error", err)
+		} else {
+			slog.Info("recovered interrupted in-place reorganization", "task", m.TaskID, "volume", m.VolumeTag)
+		}
+	}
+}
+
+func (e *Engine) replayReorganizeManifest(ctx context.Context, dir string, m reorgManifest) error {
+	pool, err := e.store.GetPool(ctx, m.PoolID)
+	if err != nil {
+		return err
+	}
+	tapes, err := e.store.ListPoolTapes(ctx, pool.ID)
+	if err != nil {
+		return err
+	}
+	dests := &destQueue{e: e, compression: pool.Compression}
+	dests.push(m.VolumeTag)
+	for _, t := range tapes {
+		if t.VolumeTag != m.VolumeTag && t.Available && (t.Status == store.TapeStatusWritable || t.Status == store.TapeStatusBlank) {
+			dests.push(t.VolumeTag)
+		}
+	}
+	r := &reorg{
+		e:    e,
+		task: store.Task{ID: m.TaskID, PoolID: pool.ID, PoolName: pool.Name},
+		pool: pool,
+		dir:  dir,
+		w:    &spanWriter{e: e, task: store.Task{ID: m.TaskID}, pool: pool, dests: dests},
+	}
+	defer func() { e.unmount(r.w.lease) }()
+	for _, item := range m.Fragments {
+		path := filepath.Join(dir, item.FileName)
+		if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
+			continue // already relocated before crash
+		} else if err != nil {
+			return err
+		}
+		lf := store.LiveFragment{Fragment: item.Fragment, File: item.File}
+		if err := r.writeStaged(ctx, lf, path, nil); err != nil {
+			if errors.Is(err, store.ErrNotFound) {
+				// Fragment row was already relocated or removed; discard stale staged payload.
+				_ = os.Remove(path)
+				continue
+			}
+			return err
+		}
+	}
+	return r.reorder(ctx)
 }
 
 // moveDirect streams fragments from the source drive straight into a
@@ -366,7 +509,7 @@ func (r *reorg) reorder(ctx context.Context) error {
 	states := make([]seqState, 0, len(infos))
 	for _, ti := range infos {
 		states = append(states, seqState{
-			tag: ti.t.VolumeTag, seq: ti.t.PoolSeq, status: ti.t.Status, hasData: ti.hasData(), oldest: ti.oldest,
+			tag: ti.t.VolumeTag, seq: ti.t.PoolSeq, status: tapeStoredStatus(ti.t), hasData: ti.hasData(), oldest: ti.oldest,
 		})
 	}
 	return r.e.store.ReorderPoolTapes(ctx, r.pool.ID, orderPoolSeq(states, r.active))
@@ -374,8 +517,9 @@ func (r *reorg) reorder(ctx context.Context) error {
 
 // destQueue is the ordered list of reorganize destination tapes.
 type destQueue struct {
-	e    *Engine
-	tags []string
+	e           *Engine
+	compression bool
+	tags        []string
 }
 
 // current returns the first destination with free space, dropping exhausted
@@ -387,7 +531,7 @@ func (q *destQueue) current(ctx context.Context) (store.Tape, error) {
 			return store.Tape{}, err
 		}
 		writable := t.Status == store.TapeStatusBlank ||
-			(t.Status == store.TapeStatusWritable && t.CapacityBytes-t.UsedBytes > store.FragmentOverheadBytes)
+			(t.Status == store.TapeStatusWritable && (q.compression || t.CapacityBytes-t.UsedBytes > store.FragmentOverheadBytes))
 		if t.Available && writable {
 			return t, nil
 		}

@@ -29,12 +29,12 @@ func (e *Engine) SubmitScan(ctx context.Context, volumeTag string) (store.Task, 
 
 // runScan rewinds the cartridge and reads every tape file header until end of
 // data, upserting the discovered pools, files, and fragments.
-func (e *Engine) runScan(ctx context.Context, task store.Task) error {
+func (e *Engine) runScan(ctx context.Context, task store.Task, begin func(string) error) error {
 	t, err := e.store.GetTape(ctx, task.TargetVolumeTag)
 	if err != nil {
 		return err
 	}
-	l, err := e.mount(ctx, task.ID, t, true)
+	l, err := e.mount(ctx, task.ID, t, true, func() error { return begin("loading_tape") })
 	if err != nil {
 		return err
 	}
@@ -54,6 +54,10 @@ func (e *Engine) runScan(ctx context.Context, task store.Task) error {
 		}
 		if errors.Is(err, tape.ErrEmptyFile) {
 			continue // bare filemark: the drive is already past it
+		}
+		if errors.Is(err, tape.ErrTruncatedHeader) {
+			slog.Warn("skipping truncated tape file", "volume", t.VolumeTag, "file", fileNo, "error", err)
+			continue // io.ReadFull hit EOF and already advanced past the filemark
 		}
 		if isHeaderError(err) {
 			slog.Warn("skipping tape file with unreadable header", "volume", t.VolumeTag, "file", fileNo, "error", err)

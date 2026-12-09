@@ -242,6 +242,13 @@ type destSlot struct {
 	filled bool
 }
 
+func tapeStoredStatus(t store.Tape) string {
+	if t.StoredStatus != "" {
+		return t.StoredStatus
+	}
+	return t.Status
+}
+
 // simulatePacking predicts destination usage at byte granularity: sources
 // (in execution order) are appended to the destination queue, every
 // evacuated source becomes the next rolling destination, and with no initial
@@ -251,7 +258,7 @@ func simulatePacking(infos []*tapeInfo, destinations []string, sources []*tapeIn
 	byTag := make(map[string]*seqState, len(infos))
 	info := make(map[string]*tapeInfo, len(infos))
 	for i, ti := range infos {
-		status := ti.t.Status
+		status := tapeStoredStatus(ti.t)
 		if !ti.hasData() && ti.usable {
 			status = store.TapeStatusBlank
 		}
@@ -344,11 +351,13 @@ func countBlank(states []seqState) int {
 
 // orderPoolSeq orders tapes holding data (full and untouched) by their oldest
 // live file to preserve FIFO order, then the active writable tape followed by
-// other writable tapes, then blank tapes.
+// other writable tapes, then blank tapes. seqState.status must hold the
+// persisted StoredStatus so empty offline tapes sort as blank rather than
+// jumping ahead of populated tapes via a zero oldest timestamp.
 func orderPoolSeq(states []seqState, active string) []string {
 	rank := func(s seqState) int {
 		switch {
-		case s.status == store.TapeStatusBlank || (!s.hasData && s.status != store.TapeStatusOffline && s.status != store.TapeStatusDamaged):
+		case s.status == store.TapeStatusBlank || (!s.hasData && s.status != store.TapeStatusDamaged):
 			return 3
 		case s.status == store.TapeStatusWritable && s.tag == active:
 			return 1
@@ -364,6 +373,12 @@ func orderPoolSeq(states []seqState, active string) []string {
 			return c
 		}
 		if rank(a) == 0 {
+			if a.oldest.IsZero() != b.oldest.IsZero() {
+				if a.oldest.IsZero() {
+					return 1
+				}
+				return -1
+			}
 			if c := a.oldest.Compare(b.oldest); c != 0 {
 				return c
 			}

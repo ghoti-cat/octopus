@@ -45,12 +45,16 @@ func (s *Store) ListLogs(ctx context.Context, f LogFilter) ([]OperationLog, erro
 		args = append(args, action)
 	}
 	if status := strings.TrimSpace(f.Status); status != "" {
-		conds = append(conds, "status = ?")
-		args = append(args, status)
+		if status == "enqueued" {
+			conds = append(conds, "status IN ('enqueued', 'queued')")
+		} else {
+			conds = append(conds, "status = ?")
+			args = append(args, status)
+		}
 	}
 	if q := strings.TrimSpace(f.Query); q != "" {
-		like := "%" + q + "%"
-		conds = append(conds, "(actor_name LIKE ? OR action LIKE ? OR target_id LIKE ? OR detail LIKE ?)")
+		like := "%" + escapeLike(q) + "%"
+		conds = append(conds, `(actor_name LIKE ? ESCAPE '\' OR action LIKE ? ESCAPE '\' OR target_id LIKE ? ESCAPE '\' OR detail LIKE ? ESCAPE '\')`)
 		args = append(args, like, like, like, like)
 	}
 	query := `SELECT id, actor_id, actor_name, action, target_type, target_id, status, detail, created_at FROM operation_logs`
@@ -89,4 +93,8 @@ func (s *Store) PruneOldLogs(ctx context.Context, cutoff time.Time) (int, error)
 	}
 	n, err := res.RowsAffected()
 	return int(n), err
+}
+
+func escapeLike(s string) string {
+	return strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(s)
 }

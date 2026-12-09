@@ -110,11 +110,20 @@ func TestOpenAppliesPragmas(t *testing.T) {
 	s := newStore(t)
 	ctx := context.Background()
 	var mode string
-	var fk int
+	var fk, timeout int
 	check(t, s.db.QueryRowContext(ctx, "PRAGMA journal_mode").Scan(&mode))
 	check(t, s.db.QueryRowContext(ctx, "PRAGMA foreign_keys").Scan(&fk))
-	if mode != "wal" || fk != 1 {
-		t.Fatalf("journal_mode=%s foreign_keys=%d", mode, fk)
+	check(t, s.db.QueryRowContext(ctx, "PRAGMA busy_timeout").Scan(&timeout))
+	if mode != "wal" || fk != 1 || timeout != 5000 {
+		t.Fatalf("journal_mode=%s foreign_keys=%d busy_timeout=%d", mode, fk, timeout)
+	}
+	// Force connection recycling; DSN _pragma parameters must persist on the new conn.
+	s.db.SetConnMaxIdleTime(time.Nanosecond)
+	time.Sleep(2 * time.Millisecond)
+	check(t, s.db.QueryRowContext(ctx, "PRAGMA foreign_keys").Scan(&fk))
+	check(t, s.db.QueryRowContext(ctx, "PRAGMA busy_timeout").Scan(&timeout))
+	if fk != 1 || timeout != 5000 {
+		t.Fatalf("after recycle foreign_keys=%d busy_timeout=%d", fk, timeout)
 	}
 }
 
@@ -398,6 +407,14 @@ func TestMarkFileStoredSupersedesSameKey(t *testing.T) {
 	if second.Status != FileStatusStored || must(s.GetTape(ctx, "AAA001L6")).LiveBytes != 20 {
 		t.Fatalf("second = %+v", second)
 	}
+	// Out-of-order completion of an older upload must not supersede a newer stored version.
+	older := archive(t, s, p.ID, "same.bin", t0.Add(30*time.Minute), frag{"AAA001L6", 15})
+	if f := must(s.GetFile(ctx, second.ID)); f.Status != FileStatusStored {
+		t.Fatalf("newer file was superseded by older upload: status=%s", f.Status)
+	}
+	if older.Status != FileStatusStored {
+		t.Fatalf("older = %+v", older)
+	}
 }
 
 func TestTapeImpactRemovalAndDeletion(t *testing.T) {
@@ -631,7 +648,7 @@ func TestUpsertScannedFragmentRebuildsCatalog(t *testing.T) {
 
 	setupPool(t, s, "other")
 	foreign := base
-	foreign.PoolName, foreign.VolumeTag = "other", "AAA001L6"
+	foreign.PoolName, foreign.VolumeTag, foreign.SizeBytes = "other", "AAA001L6", 10
 	wantErr(t, s.UpsertScannedFragment(ctx, foreign), ErrConflict)
 	wantErr(t, s.UpsertScannedFragment(ctx, ScannedFragment{VolumeTag: "CLN001L1", FileID: "x"}), ErrInvalid)
 	wantErr(t, s.FinishTapeScan(ctx, "NOPE01L6", 0, 0), ErrNotFound)
@@ -693,13 +710,19 @@ func TestTasks(t *testing.T) {
 func TestAPIKeys(t *testing.T) {
 	s := newStore(t)
 	ctx := context.Background()
-	gen := must(s.EnsureBootstrapKey(ctx, ""))
+	genStore := newStore(t)
+	gen := must(genStore.EnsureBootstrapKey(ctx, ""))
 	if len(gen) < 20 {
 		t.Fatalf("generated key %q", gen)
 	}
-	if again := must(s.EnsureBootstrapKey(ctx, "")); again != "" {
+	if again := must(genStore.EnsureBootstrapKey(ctx, "")); again != "" {
 		t.Fatalf("second bootstrap generated %q", again)
 	}
+	genAdmin := must(genStore.AuthenticateAPIKey(ctx, gen))
+	if genAdmin.Name != "superadmin" || genAdmin.Role != RoleFullAccess {
+		t.Fatalf("generated admin = %+v", genAdmin)
+	}
+
 	for range 2 { // registering a configured key is idempotent
 		if g := must(s.EnsureBootstrapKey(ctx, "oct_dev_admin_key")); g != "" {
 			t.Fatalf("configured bootstrap returned %q", g)
@@ -708,6 +731,14 @@ func TestAPIKeys(t *testing.T) {
 	admin := must(s.AuthenticateAPIKey(ctx, "oct_dev_admin_key"))
 	if admin.Name != "superadmin" || admin.Role != RoleFullAccess || admin.LastUsedAt == nil || !admin.CanWrite("any") {
 		t.Fatalf("admin = %+v", admin)
+	}
+	// Adding a second configured bootstrap key gets a unique name instead of colliding.
+	if g := must(s.EnsureBootstrapKey(ctx, "oct_dev_admin_key_2")); g != "" {
+		t.Fatalf("second configured bootstrap returned %q", g)
+	}
+	admin2 := must(s.AuthenticateAPIKey(ctx, "oct_dev_admin_key_2"))
+	if admin2.Name != "superadmin-2" {
+		t.Fatalf("second admin = %+v", admin2)
 	}
 
 	vm := setupPool(t, s, "vm")
@@ -731,6 +762,9 @@ func TestAPIKeys(t *testing.T) {
 		{"bad role", "x", "root", nil, ErrInvalid},
 		{"no name", " ", RoleFullAccess, nil, ErrInvalid},
 		{"scoped without perms", "x", RolePoolScoped, nil, ErrInvalid},
+		{"empty perm flags", "x", RolePoolScoped, []APIKeyPermission{{PoolID: vm.ID}}, ErrInvalid},
+		{"duplicate name exact", "reader", RoleFullAccess, nil, ErrConflict},
+		{"duplicate name case", "ReAdEr", RoleFullAccess, nil, ErrConflict},
 		{"unknown pool", "x", RolePoolScoped, []APIKeyPermission{{PoolID: "nope", CanRead: true}}, ErrNotFound},
 	}
 	for _, tt := range tests {
@@ -751,7 +785,7 @@ func TestAPIKeys(t *testing.T) {
 	check(t, s.DeleteAPIKey(ctx, key.ID))
 	_, err = s.GetAPIKey(ctx, key.ID)
 	wantErr(t, err, ErrNotFound)
-	check(t, s.DeleteAPIKey(ctx, keys[0].ID))
+	check(t, s.DeleteAPIKey(ctx, admin2.ID))
 	wantErr(t, s.DeleteAPIKey(ctx, admin.ID), ErrConflict)
 	wantErr(t, s.DeleteAPIKey(ctx, "missing"), ErrNotFound)
 }
@@ -951,6 +985,114 @@ func TestConcurrentCanceledContextsDoNotPoisonDB(t *testing.T) {
 	}
 	if _, err := s.CreatePool(ctx, PoolInput{Name: "after-storm"}); err != nil {
 		t.Fatalf("post-storm CreatePool: %v", err)
+	}
+}
+
+func TestAuditStoreHardening(t *testing.T) {
+	s := newStore(t)
+	ctx := context.Background()
+	syncSlots(t, s, "AAA001L6", "AAA002L5", "AAA003L6")
+	p := setupPool(t, s, "vm", "AAA001L6", "AAA002L5", "AAA003L6")
+
+	// 1. FailOrphanedFiles fails staging/archiving files without a queued archive task
+	// while keeping staging files that DO have a queued archive task.
+	orphan := must(s.CreateFile(ctx, FileRecord{PoolID: p.ID, ObjectKey: "orphan.bin", SizeBytes: 50}))
+	check(t, s.SetFileStatus(ctx, orphan.ID, FileStatusArchiving))
+	must(s.AddFragment(ctx, FileFragment{FileID: orphan.ID, VolumeTag: "AAA001L6", TapeFileNumber: 0, SizeBytes: 50}))
+	queuedFile := must(s.CreateFile(ctx, FileRecord{PoolID: p.ID, ObjectKey: "queued.bin", SizeBytes: 25}))
+	must(s.CreateTask(ctx, Task{Type: TaskTypeArchive, PoolID: p.ID, FileID: queuedFile.ID, ObjectKey: "queued.bin"}))
+
+	if n := must(s.FailOrphanedFiles(ctx)); n != 1 {
+		t.Fatalf("FailOrphanedFiles = %d, want 1", n)
+	}
+	if got := must(s.GetFile(ctx, orphan.ID)); got.Status != FileStatusFailed {
+		t.Fatalf("orphan status = %s, want failed", got.Status)
+	}
+	if got := must(s.GetFile(ctx, queuedFile.ID)); got.Status != FileStatusStaging {
+		t.Fatalf("queued file status = %s, want staging", got.Status)
+	}
+	if tp := must(s.GetTape(ctx, "AAA001L6")); tp.LiveBytes != 0 {
+		t.Fatalf("orphan tape live_bytes = %d, want 0", tp.LiveBytes)
+	}
+
+	// 2. UpsertScannedFragment ignores 0-byte orphan fragments for non-empty files;
+	// FinishTapeScan resets compressed_size_bytes so clean compressed tapes have 0 DeadBytes.
+	check(t, s.UpsertScannedFragment(ctx, ScannedFragment{
+		PoolName: "vm", VolumeTag: "AAA003L6", TapeFileNumber: 0,
+		FileID: "scan-zero", ObjectKey: "zero.bin", TotalFileSize: 100, SizeBytes: 0,
+	}))
+	if _, err := s.GetFile(ctx, "scan-zero"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("0-byte orphan fragment should be ignored, err=%v", err)
+	}
+	compFile := must(s.CreateFile(ctx, FileRecord{PoolID: p.ID, ObjectKey: "comp.bin", SizeBytes: 1000, Compression: true}))
+	check(t, s.SetFileStatus(ctx, compFile.ID, FileStatusArchiving))
+	must(s.AddFragment(ctx, FileFragment{FileID: compFile.ID, VolumeTag: "AAA003L6", TapeFileNumber: 0, SizeBytes: 1000, CompressedSizeBytes: 400}))
+	check(t, s.MarkFileStored(ctx, compFile.ID))
+	check(t, s.FinishTapeScan(ctx, "AAA003L6", 1, 1000+FragmentOverheadBytes))
+	if tp := must(s.GetTape(ctx, "AAA003L6")); tp.DeadBytes != 0 || tp.LiveBytes != 1000 {
+		t.Fatalf("compressed tape after scan = live:%d dead:%d, want live:1000 dead:0", tp.LiveBytes, tp.DeadBytes)
+	}
+
+	// 3. RelocateFragment succeeds if file became soft-deleted mid-copy.
+	delFile := archive(t, s, p.ID, "del-mid-reorg.bin", t0, frag{"AAA001L6", 120})
+	delFragID := delFile.Fragments[0].ID
+	check(t, s.SoftDeleteFile(ctx, p.ID, delFile.ID))
+	destBefore := must(s.GetTape(ctx, "AAA002L5"))
+	check(t, s.RelocateFragment(ctx, delFragID, []FragmentPlacement{{VolumeTag: "AAA002L5", TapeFileNumber: 0, SizeBytes: 120}}))
+	destAfter := must(s.GetTape(ctx, "AAA002L5"))
+	if destAfter.UsedBytes != destBefore.UsedBytes+120+FragmentOverheadBytes || destAfter.NextFileNumber != 1 || destAfter.LiveBytes != 0 {
+		t.Fatalf("dest after dead relocate = %+v", destAfter)
+	}
+
+	// 4. EvictOldestFilesUntilTapeEmpty respects RestrictMedia and ProtectedTapes.
+	s2 := newStore(t)
+	check(t, s2.SyncDiscoveredTapes(ctx, []DiscoveredTape{
+		{VolumeTag: "T001L6", MediaType: "L6", CapacityBytes: 10_000, LocationType: LocationSlot, LocationAddress: 1},
+		{VolumeTag: "T002L5", MediaType: "L5", CapacityBytes: 10_000, LocationType: LocationSlot, LocationAddress: 2},
+	}))
+	p2 := setupPool(t, s2, "mixed", "T001L6", "T002L5")
+	archive(t, s2, p2.ID, "f1", t0, frag{"T001L6", 100})
+	archive(t, s2, p2.ID, "f2", t0.Add(time.Hour), frag{"T002L5", 100})
+	check(t, s2.SetTapeStatus(ctx, "T001L6", TapeStatusFull))
+	check(t, s2.SetTapeStatus(ctx, "T002L5", TapeStatusFull))
+	_, _, err := s2.EvictOldestFilesUntilTapeEmpty(ctx, p2.ID, EvictOptions{
+		RestrictMedia: true, CompatibleMedia: []string{"L5"}, ProtectedTapes: []string{"T002L5"},
+	})
+	wantErr(t, err, ErrNoEvictableTape)
+	recycled, evicted, err := s2.EvictOldestFilesUntilTapeEmpty(ctx, p2.ID, EvictOptions{
+		RestrictMedia: true, CompatibleMedia: []string{"L5"},
+	})
+	check(t, err)
+	if recycled.VolumeTag != "T002L5" || len(evicted) != 2 {
+		t.Fatalf("recycled=%s evicted=%d", recycled.VolumeTag, len(evicted))
+	}
+
+	// 5. ListLogs escapes LIKE wildcards and matches legacy queued under enqueued.
+	check(t, s.RecordLog(ctx, OperationLog{Action: "file.upload", TargetID: "100%_exact", Status: "enqueued", Detail: "a"}))
+	check(t, s.RecordLog(ctx, OperationLog{Action: "file.upload", TargetID: "100XYZexact", Status: "queued", Detail: "b"}))
+	if got := must(s.ListLogs(ctx, LogFilter{Query: "100%_"})); len(got) != 1 || got[0].TargetID != "100%_exact" {
+		t.Fatalf("LIKE escape logs = %+v", got)
+	}
+	if got := must(s.ListLogs(ctx, LogFilter{Status: "enqueued"})); len(got) != 2 {
+		t.Fatalf("enqueued status filter = %+v, want 2 (enqueued + queued)", got)
+	}
+
+	// 6. ListQueuedTasks FIFO + ListTasks PoolIDs + PruneOldTasks.
+	other := setupPool(t, s, "other")
+	oldNow := t0
+	s.now = func() time.Time { return oldNow }
+	oldTask := must(s.CreateTask(ctx, Task{Type: TaskTypeArchive, PoolID: other.ID}))
+	must(s.UpdateTask(ctx, oldTask.ID, func(tk *Task) error { tk.Status = TaskStatusSucceeded; return nil }))
+	s.now = func() time.Time { return time.Now().UTC() }
+	if pruned := must(s.PruneOldTasks(ctx, t0.Add(time.Hour))); pruned != 1 {
+		t.Fatalf("PruneOldTasks = %d, want 1", pruned)
+	}
+	queued := must(s.ListQueuedTasks(ctx))
+	if len(queued) != 1 || queued[0].FileID != queuedFile.ID {
+		t.Fatalf("ListQueuedTasks = %+v", queued)
+	}
+	if got := must(s.ListTasks(ctx, TaskFilter{PoolIDs: []string{p.ID}})); len(got) != 1 || got[0].PoolID != p.ID {
+		t.Fatalf("ListTasks PoolIDs = %+v", got)
 	}
 }
 

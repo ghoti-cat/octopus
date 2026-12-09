@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -723,5 +724,316 @@ func TestSchedulerExcludesDriveAbsentFromChangerAndValidatesUnloadSlot(t *testin
 	}
 	if _, err := eng.SubmitUnloadDrive(ctx, "drive-0", 99); !errors.Is(err, tape.ErrInvalidAddress) {
 		t.Fatalf("unload into invalid slot = %v, want ErrInvalidAddress", err)
+	}
+}
+
+func TestGracefulClosePreservesQueuedArchiveAndResumes(t *testing.T) {
+	ctx := t.Context()
+	root := t.TempDir()
+	dbPath := filepath.Join(root, "octopus.db")
+	st, err := store.Open(ctx, dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+
+	lib, err := tape.NewMockLibrary(tape.MockConfig{
+		RootDir: filepath.Join(root, "mock"), SlotCount: 4, TapeCapacityBytes: testCap,
+		InitialTapes: []string{"OCT001L6"}, Drives: []tape.MockDriveConfig{{ID: "drive-0", ChangerAddress: 0}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	eng1, err := New(st, lib, lib.Drives(), Options{
+		StagingDir: filepath.Join(root, "staging"), BlockSize: testBlock, PollInterval: 20 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := eng1.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	p, err := st.CreatePool(ctx, store.PoolInput{Name: "vm", VolumeTags: []string{"OCT001L6"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Hold pool lock so submitted archive waits before starting I/O.
+	unlock, err := eng1.sched.lockPool(ctx, p.ID, "blocker")
+	if err != nil {
+		t.Fatal(err)
+	}
+	data := testData(2*testBlock, 42)
+	task, file, err := eng1.SubmitArchive(ctx, p.ID, "keep.bin", "", bytes.NewReader(data))
+	if err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(50 * time.Millisecond)
+	// Graceful Close while waiting must leave task queued and staged .bin intact.
+	eng1.Close()
+	unlock()
+
+	gotTask, err := st.GetTask(ctx, task.ID)
+	if err != nil || gotTask.Status != store.TaskStatusQueued {
+		t.Fatalf("task after graceful close = %+v, err=%v (want queued)", gotTask, err)
+	}
+	if _, err := os.Stat(gotTask.StagingPath); err != nil {
+		t.Fatalf("staged upload deleted on graceful close: %v", err)
+	}
+	// Also drop an orphaned file into staging/uploads to verify startup sweep removes only unreferenced files.
+	orphanPath := filepath.Join(root, "staging", uploadsDir, "orphan.part")
+	if err := os.WriteFile(orphanPath, []byte("junk"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	eng2, err := New(st, lib, lib.Drives(), Options{
+		StagingDir: filepath.Join(root, "staging"), BlockSize: testBlock, PollInterval: 20 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := eng2.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(eng2.Close)
+	if _, err := os.Stat(orphanPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("orphan staging file not swept: %v", err)
+	}
+	rg := &rig{t: t, ctx: ctx, root: root, st: st, lib: lib, eng: eng2}
+	rg.wait(task.ID, store.TaskStatusSucceeded)
+	rg.restore(rg.file(file.ID), data)
+}
+
+func TestScanTapeSkipsTruncatedHeaderWithoutOffByOne(t *testing.T) {
+	r := newRig(t, rigConfig{tapes: []string{"OCT001L6"}, drives: 1})
+	p := r.pool("vm", false, "OCT001L6")
+	d0 := testData(2*testBlock, 1)
+	d2 := testData(2*testBlock, 3)
+	f0 := r.archive(p, "a.bin", d0)
+	f1 := r.archive(p, "corrupt.bin", testData(testBlock, 2))
+	f2 := r.archive(p, "c.bin", d2)
+	_ = f1
+	r.unloadAll()
+	// Corrupt file #1 into a truncated (<4096 B) block.
+	if err := os.WriteFile(filepath.Join(r.root, "mock", "tapes", "OCT001L6", "file_000001.bin"), []byte("short"), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	r.eng.Close()
+
+	fresh := newRig(t, rigConfig{tapes: []string{"OCT001L6"}, drives: 1, root: r.root})
+	scanTask, err := fresh.eng.SubmitScan(fresh.ctx, "OCT001L6")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fresh.wait(scanTask.ID, store.TaskStatusSucceeded)
+	// File #2 must be cataloged at tape_file_number 2 (not shifted off-by-one) and restore cleanly.
+	got0 := fresh.file(f0.ID)
+	got2 := fresh.file(f2.ID)
+	if got2.Fragments[0].TapeFileNumber != 2 {
+		t.Fatalf("file #2 tape_file_number = %d, want 2", got2.Fragments[0].TapeFileNumber)
+	}
+	fresh.restore(got0, d0)
+	fresh.restore(got2, d2)
+}
+
+func TestBlankTapeZeroByteENOSPCAbortsInsteadOfEvictionLoop(t *testing.T) {
+	ctx := t.Context()
+	root := t.TempDir()
+	st, err := store.Open(ctx, filepath.Join(root, "octopus.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	// Tape capacity = exactly 4096 B (fits header only, 0 payload bytes -> n==0 ENOSPC on blank tape).
+	lib, err := tape.NewMockLibrary(tape.MockConfig{
+		RootDir: filepath.Join(root, "mock"), SlotCount: 2, TapeCapacityBytes: tape.HeaderSize,
+		InitialTapes: []string{"OCT001L6"}, Drives: []tape.MockDriveConfig{{ID: "drive-0", ChangerAddress: 0}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	eng, err := New(st, lib, lib.Drives(), Options{
+		StagingDir: filepath.Join(root, "staging"), BlockSize: testBlock, PollInterval: 20 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := eng.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(eng.Close)
+	p, err := st.CreatePool(ctx, store.PoolInput{Name: "loop", AutoEvictOldest: true, VolumeTags: []string{"OCT001L6"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	task, _, err := eng.SubmitArchive(ctx, p.ID, "x.bin", "", bytes.NewReader(testData(100, 1)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rg := &rig{t: t, ctx: ctx, root: root, st: st, lib: lib, eng: eng}
+	failed := rg.wait(task.ID, store.TaskStatusFailed)
+	if failed.ErrorMessage == "" {
+		t.Fatal("expected failure message on 0-byte blank tape ENOSPC")
+	}
+	// Wait for the worker goroutine to complete finish() (including RecordLog)
+	// before inspecting operation logs; failed tasks must emit a system log.
+	eng.Close()
+	logs, err := st.ListLogs(ctx, store.LogFilter{Status: store.TaskStatusFailed})
+	if err != nil || len(logs) == 0 || logs[0].Action != "task.archive" {
+		t.Fatalf("expected system failure log, got %+v, err=%v", logs, err)
+	}
+}
+
+func TestReorganizeCrashRecoveryReplaysManifest(t *testing.T) {
+	ctx := t.Context()
+	root := t.TempDir()
+	dbPath := filepath.Join(root, "octopus.db")
+	st, err := store.Open(ctx, dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	lib, err := tape.NewMockLibrary(tape.MockConfig{
+		RootDir: filepath.Join(root, "mock"), SlotCount: 4, TapeCapacityBytes: testCap,
+		InitialTapes: []string{"OCT001L6"}, Drives: []tape.MockDriveConfig{{ID: "drive-0", ChangerAddress: 0}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	eng1, err := New(st, lib, lib.Drives(), Options{
+		StagingDir: filepath.Join(root, "staging"), BlockSize: testBlock, PollInterval: 20 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := eng1.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	rg1 := &rig{t: t, ctx: ctx, root: root, st: st, lib: lib, eng: eng1}
+	p := rg1.pool("vm", false, "OCT001L6")
+	d1 := testData(3*testBlock, 11)
+	f1 := rg1.archive(p, "keep.bin", d1)
+	live, err := st.ListLiveFragmentsOnTape(ctx, "OCT001L6")
+	if err != nil || len(live) != 1 {
+		t.Fatalf("live = %+v, err=%v", live, err)
+	}
+	// Simulate crash right after writing manifest + StageTapeForRewrite (and before writing back to tape).
+	taskDir := filepath.Join(root, "staging", reorgDir, "crashed-reorg")
+	if err := os.MkdirAll(taskDir, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	fragPath := filepath.Join(taskDir, fmt.Sprintf("fragment-%d.bin", live[0].Fragment.ID))
+	if err := os.WriteFile(fragPath, d1, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeReorgManifest(taskDir, "crashed-reorg", p, "OCT001L6", live, []string{fragPath}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.StageTapeForRewrite(ctx, "OCT001L6"); err != nil {
+		t.Fatal(err)
+	}
+	eng1.Close()
+
+	// Starting a new Engine must replay the manifest back to OCT001L6 and clean up taskDir.
+	eng2, err := New(st, lib, lib.Drives(), Options{
+		StagingDir: filepath.Join(root, "staging"), BlockSize: testBlock, PollInterval: 20 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := eng2.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(eng2.Close)
+	if _, err := os.Stat(taskDir); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("recovered reorganize dir still exists: %v", err)
+	}
+	rg2 := &rig{t: t, ctx: ctx, root: root, st: st, lib: lib, eng: eng2}
+	rg2.restore(rg2.file(f1.ID), d1)
+}
+
+type countingChanger struct {
+	tape.Changer
+	statusCalls atomic.Int64
+}
+
+func (c *countingChanger) Status(ctx context.Context) (*tape.ChangerStatus, error) {
+	c.statusCalls.Add(1)
+	return c.Changer.Status(ctx)
+}
+
+func TestHardwareUsesCachedSnapshotAndTapeGuardsAndClamping(t *testing.T) {
+	ctx := t.Context()
+	root := t.TempDir()
+	st, err := store.Open(ctx, filepath.Join(root, "octopus.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	lib, err := tape.NewMockLibrary(tape.MockConfig{
+		RootDir: filepath.Join(root, "mock"), SlotCount: 2, TapeCapacityBytes: testCap,
+		InitialTapes: []string{"OCT001L6"}, Drives: []tape.MockDriveConfig{{ID: "drive-0", ChangerAddress: 0}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cc := &countingChanger{Changer: lib}
+	eng, err := New(st, cc, lib.Drives(), Options{StagingDir: filepath.Join(root, "staging"), BlockSize: testBlock})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := eng.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(eng.Close)
+
+	callsAfterStart := cc.statusCalls.Load()
+	for range 5 {
+		if _, err := eng.Hardware(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := cc.statusCalls.Load(); got != callsAfterStart {
+		t.Fatalf("Hardware() triggered %d extra physical Status calls, want 0", got-callsAfterStart)
+	}
+
+	// Tape mutation guards reject mutations while tape is pinned.
+	unpin := eng.sched.pinTapes("restore-1", []string{"OCT001L6"})
+	if err := eng.SetTapeStatus(ctx, "OCT001L6", store.TapeStatusDamaged); !errors.Is(err, store.ErrConflict) {
+		t.Fatalf("SetTapeStatus while pinned = %v, want ErrConflict", err)
+	}
+	if _, err := eng.DeleteTapeConfirmed(ctx, "OCT001L6"); !errors.Is(err, store.ErrConflict) {
+		t.Fatalf("DeleteTapeConfirmed while pinned = %v, want ErrConflict", err)
+	}
+	unpin()
+	if err := eng.SetTapeStatus(ctx, "OCT001L6", store.TapeStatusDamaged); err != nil {
+		t.Fatalf("SetTapeStatus after unpin = %v", err)
+	}
+
+	// Staging free-space reserve rejects upload when free < reserve.
+	eng.diskSpaceFn = func(string) (int64, int64, error) {
+		return 10 << 20, 100 << 30, nil // 10 MiB free on 100 GiB disk (< 256 MiB reserve)
+	}
+	if _, err := eng.StageUpload(ctx, bytes.NewReader([]byte("hello"))); !errors.Is(err, ErrInsufficientStagingSpace) {
+		t.Fatalf("StageUpload low space = %v, want ErrInsufficientStagingSpace", err)
+	}
+
+	// compressedPayloadBytes clamps hardware dataset padding <= payloadBytes.
+	gotComp := compressedPayloadBytes(
+		tape.WriteStats{Supported: true, BytesFromHost: 100, BytesToMedium: 100},
+		tape.WriteStats{Supported: true, BytesFromHost: 200, BytesToMedium: 5_000_000},
+		100,
+	)
+	if gotComp != 100 {
+		t.Fatalf("compressedPayloadBytes = %d, want clamped 100", gotComp)
+	}
+
+	// orderPoolSeq uses StoredStatus so an empty offline tape sorts to the end, not pool_seq=1.
+	order := orderPoolSeq([]seqState{
+		{tag: "OFFLINE_EMPTY", seq: 1, status: store.TapeStatusBlank, hasData: false},
+		{tag: "DATA_OLD", seq: 2, status: store.TapeStatusFull, hasData: true, oldest: time.Unix(100, 0)},
+		{tag: "DATA_NEW", seq: 3, status: store.TapeStatusFull, hasData: true, oldest: time.Unix(200, 0)},
+	}, "")
+	if want := []string{"DATA_OLD", "DATA_NEW", "OFFLINE_EMPTY"}; !slices.Equal(order, want) {
+		t.Fatalf("orderPoolSeq = %v, want %v", order, want)
 	}
 }

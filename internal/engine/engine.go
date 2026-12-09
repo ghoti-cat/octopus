@@ -10,7 +10,6 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -71,11 +70,15 @@ type Engine struct {
 
 	mu           sync.Mutex
 	running      map[string]context.CancelFunc
-	reorgForce   map[string]bool
+	poolTask     map[string]string // poolID -> active archive/reorganize taskID
 	lastLogPrune time.Time
 	wake         chan struct{}
 	wg           sync.WaitGroup
 	stop         context.CancelFunc
+	shuttingDown atomic.Bool
+
+	// diskSpaceFn overrides diskSpace in tests.
+	diskSpaceFn func(string) (int64, int64, error)
 
 	// relocated counts fragments moved by reorganize, per transfer mode.
 	relocated struct{ direct, staged atomic.Int64 }
@@ -104,14 +107,14 @@ func New(st *store.Store, changer tape.Changer, drives []tape.Drive, opts Option
 		}
 	}
 	return &Engine{
-		store:      st,
-		changer:    changer,
-		drives:     drives,
-		opts:       opts,
-		sched:      newScheduler(drives),
-		running:    make(map[string]context.CancelFunc),
-		reorgForce: make(map[string]bool),
-		wake:       make(chan struct{}, 1),
+		store:    st,
+		changer:  changer,
+		drives:   drives,
+		opts:     opts,
+		sched:    newScheduler(drives),
+		running:  make(map[string]context.CancelFunc),
+		poolTask: make(map[string]string),
+		wake:     make(chan struct{}, 1),
 	}, nil
 }
 
@@ -121,26 +124,37 @@ const (
 	reorgDir    = "reorganize"
 )
 
-// Start fails tasks interrupted by a previous shutdown, reconciles hardware,
-// and launches the dispatcher. Close stops it.
+// Start recovers interrupted tasks, orphaned files, and staging directories,
+// reconciles hardware, replays any incomplete in-place reorganization, and
+// launches the dispatcher. Close stops it.
 func (e *Engine) Start(ctx context.Context) error {
 	if n, err := e.store.FailInterruptedTasks(ctx); err != nil {
 		return fmt.Errorf("engine: fail interrupted tasks: %w", err)
 	} else if n > 0 {
 		slog.Warn("marked interrupted tasks as failed", "count", n)
 	}
+	if n, err := e.store.FailOrphanedFiles(ctx); err != nil {
+		return fmt.Errorf("engine: fail orphaned files: %w", err)
+	} else if n > 0 {
+		slog.Warn("marked orphaned staging/archiving files as failed", "count", n)
+	}
+	e.sweepOrphanedStaging(ctx)
 	if _, err := e.SyncHardware(ctx); err != nil {
 		slog.Warn("initial hardware sync failed", "error", err)
 	}
+	e.recoverReorganize(ctx)
+	e.shuttingDown.Store(false)
 	runCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	e.stop = cancel
 	e.wg.Go(func() { e.loop(runCtx) })
 	return nil
 }
 
-// Close cancels running tasks, waits for the dispatcher to exit, and closes
-// any open drive descriptors.
+// Close stops the dispatcher, waits for active goroutines to exit, and closes
+// any open drive descriptors. Waiting tasks that have not yet started I/O are
+// left queued so they resume after restart.
 func (e *Engine) Close() {
+	e.shuttingDown.Store(true)
 	if e.stop != nil {
 		e.stop()
 	}
@@ -150,6 +164,73 @@ func (e *Engine) Close() {
 			_ = c.Close()
 		}
 	}
+}
+
+// sweepOrphanedStaging removes files in staging/uploads and staging/restores
+// that are not referenced by any queued/running task or unexpired restore.
+func (e *Engine) sweepOrphanedStaging(ctx context.Context) {
+	refs, err := e.store.ListReferencedStagingPaths(ctx, timeNow())
+	if err != nil {
+		slog.Warn("list referenced staging paths", "error", err)
+		return
+	}
+	keep := make(map[string]bool, len(refs))
+	for _, p := range refs {
+		keep[filepath.Clean(p)] = true
+	}
+	for _, sub := range []string{uploadsDir, restoresDir} {
+		dir := filepath.Join(e.opts.StagingDir, sub)
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			continue
+		}
+		for _, entry := range entries {
+			if entry.IsDir() {
+				continue
+			}
+			full := filepath.Clean(filepath.Join(dir, entry.Name()))
+			if keep[full] {
+				continue
+			}
+			if err := os.Remove(full); err != nil && !errors.Is(err, os.ErrNotExist) {
+				slog.Warn("remove orphaned staging file", "path", full, "error", err)
+			} else {
+				slog.Info("removed orphaned staging file", "path", full)
+			}
+		}
+	}
+}
+
+// SetTapeStatus updates a tape's status after verifying no active task holds
+// or pins the cartridge.
+func (e *Engine) SetTapeStatus(ctx context.Context, tag, status string) error {
+	return e.sched.withTapeGuard(tag, func() error {
+		return e.store.SetTapeStatus(ctx, tag, status)
+	})
+}
+
+// RemoveTapeFromPoolConfirmed removes a tape from its pool after verifying no
+// active task holds or pins the cartridge.
+func (e *Engine) RemoveTapeFromPoolConfirmed(ctx context.Context, poolID, tag string) ([]store.FileRecord, error) {
+	var affected []store.FileRecord
+	err := e.sched.withTapeGuard(tag, func() error {
+		var rerr error
+		affected, rerr = e.store.RemoveTapeFromPoolConfirmed(ctx, poolID, tag)
+		return rerr
+	})
+	return affected, err
+}
+
+// DeleteTapeConfirmed deletes a tape from the catalog after verifying no
+// active task holds or pins the cartridge.
+func (e *Engine) DeleteTapeConfirmed(ctx context.Context, tag string) ([]store.FileRecord, error) {
+	var affected []store.FileRecord
+	err := e.sched.withTapeGuard(tag, func() error {
+		var derr error
+		affected, derr = e.store.DeleteTapeConfirmed(ctx, tag)
+		return derr
+	})
+	return affected, err
 }
 
 // Wake nudges the dispatcher to look for queued tasks.
@@ -176,75 +257,107 @@ func (e *Engine) loop(ctx context.Context) {
 	}
 }
 
+func isPoolSerializedTask(t store.Task) bool {
+	return t.PoolID != "" && (t.Type == store.TaskTypeArchive || t.Type == store.TaskTypeReorganizePool)
+}
+
 func (e *Engine) dispatch(ctx context.Context) {
-	tasks, err := e.store.ListTasks(ctx, store.TaskFilter{Status: store.TaskStatusQueued})
+	tasks, err := e.store.ListQueuedTasks(ctx)
 	if err != nil {
 		if ctx.Err() == nil {
 			slog.Error("list queued tasks", "error", err)
 		}
 		return
 	}
-	slices.Reverse(tasks) // oldest first
 	for _, t := range tasks {
+		poolSerialized := isPoolSerializedTask(t)
 		e.mu.Lock()
-		_, running := e.running[t.ID]
-		if running {
+		if _, running := e.running[t.ID]; running {
+			e.mu.Unlock()
+			continue
+		}
+		if poolSerialized && e.poolTask[t.PoolID] != "" {
 			e.mu.Unlock()
 			continue
 		}
 		taskCtx, cancel := context.WithCancel(ctx)
 		e.running[t.ID] = cancel
+		if poolSerialized {
+			e.poolTask[t.PoolID] = t.ID
+		}
 		e.mu.Unlock()
 		e.wg.Go(func() {
 			defer cancel()
-			e.run(taskCtx, t.ID)
-			e.mu.Lock()
-			delete(e.running, t.ID)
-			e.mu.Unlock()
+			defer func() {
+				e.mu.Lock()
+				delete(e.running, t.ID)
+				if poolSerialized && e.poolTask[t.PoolID] == t.ID {
+					delete(e.poolTask, t.PoolID)
+				}
+				e.mu.Unlock()
+				if !e.shuttingDown.Load() {
+					e.Wake()
+				}
+			}()
+			e.run(taskCtx, t)
 		})
 	}
 }
 
 var errNotQueued = errors.New("engine: task is no longer queued")
 
-func (e *Engine) run(ctx context.Context, taskID string) {
-	now := time.Now().UTC()
-	task, err := e.store.UpdateTask(ctx, taskID, func(t *store.Task) error {
-		if t.Status != store.TaskStatusQueued {
-			return errNotQueued
+func (e *Engine) run(ctx context.Context, task store.Task) {
+	started := false
+	begin := func(stage string) error {
+		if started {
+			e.setStage(ctx, task.ID, stage)
+			return nil
 		}
-		t.Status = store.TaskStatusRunning
-		t.StartedAt = &now
-		t.Stage = "waiting_for_resources"
+		now := time.Now().UTC()
+		updated, err := e.store.UpdateTask(ctx, task.ID, func(t *store.Task) error {
+			if t.Status != store.TaskStatusQueued {
+				return errNotQueued
+			}
+			t.Status = store.TaskStatusRunning
+			t.StartedAt = &now
+			t.Stage = stage
+			return nil
+		})
+		if err != nil {
+			return err
+		}
+		task = updated
+		started = true
+		slog.Info("task started", "task", task.ID, "type", task.Type)
 		return nil
-	})
-	if err != nil {
-		if !errors.Is(err, errNotQueued) && ctx.Err() == nil {
-			slog.Error("start task", "task", taskID, "error", err)
-		}
+	}
+	runErr := e.execute(ctx, task, begin)
+	if errors.Is(runErr, errNotQueued) {
 		return
 	}
-	slog.Info("task started", "task", task.ID, "type", task.Type)
-	runErr := e.execute(ctx, task)
+	if !started && runErr != nil && e.shuttingDown.Load() && errors.Is(ctx.Err(), context.Canceled) {
+		slog.Info("leaving queued task for restart", "task", task.ID, "type", task.Type)
+		return
+	}
 	e.finish(ctx, task, runErr)
 }
 
-func (e *Engine) execute(ctx context.Context, task store.Task) error {
+func (e *Engine) execute(ctx context.Context, task store.Task, begin func(string) error) error {
 	switch task.Type {
 	case store.TaskTypeArchive:
-		return e.runArchive(ctx, task)
+		return e.runArchive(ctx, task, begin)
 	case store.TaskTypeRestore:
-		return e.runRestore(ctx, task)
+		return e.runRestore(ctx, task, begin)
 	case store.TaskTypeScanTape:
-		return e.runScan(ctx, task)
+		return e.runScan(ctx, task, begin)
 	case store.TaskTypeReorganizePool:
-		return e.runReorganize(ctx, task)
+		return e.runReorganize(ctx, task, begin)
 	case store.TaskTypeLoadTape:
-		return e.runLoadTape(ctx, task)
+		return e.runLoadTape(ctx, task, begin)
 	case store.TaskTypeUnloadTape:
-		return e.runUnloadTape(ctx, task)
+		return e.runUnloadTape(ctx, task, begin)
 	case store.TaskTypeSyncHardware:
-		return e.runSyncHardware(ctx, task)
+		return e.runSyncHardware(ctx, task, begin)
 	default:
 		return fmt.Errorf("engine: unknown task type %q", task.Type)
 	}
@@ -255,6 +368,9 @@ func (e *Engine) finish(ctx context.Context, task store.Task, runErr error) {
 	bg := context.WithoutCancel(ctx)
 	now := time.Now().UTC()
 	updated, err := e.store.UpdateTask(bg, task.ID, func(t *store.Task) error {
+		if t.Status == store.TaskStatusCancelled {
+			return nil
+		}
 		t.FinishedAt = &now
 		t.SpeedBps = 0
 		switch {
@@ -282,10 +398,17 @@ func (e *Engine) finish(ctx context.Context, task store.Task, runErr error) {
 	} else {
 		slog.Info("task succeeded", "task", task.ID, "type", task.Type)
 	}
-	e.Wake()
+	if !e.shuttingDown.Load() {
+		e.Wake()
+	}
 }
 
+// recordTaskLog records a system operation log entry only when a background
+// task fails, avoiding redundant duplicates for normal succeeded completions.
 func (e *Engine) recordTaskLog(ctx context.Context, t store.Task) {
+	if t.Status != store.TaskStatusFailed {
+		return
+	}
 	target := t.ObjectKey
 	if target == "" {
 		target = t.TargetVolumeTag
@@ -296,24 +419,13 @@ func (e *Engine) recordTaskLog(ctx context.Context, t store.Task) {
 	if target == "" {
 		target = t.DriveID
 	}
-	detail := t.ErrorMessage
-	if detail == "" {
-		switch {
-		case t.DriveID != "" && t.VolumeTag != "":
-			detail = fmt.Sprintf("drive=%s tape=%s", t.DriveID, t.VolumeTag)
-		case t.DriveID != "":
-			detail = "drive=" + t.DriveID
-		case t.PoolName != "":
-			detail = "pool=" + t.PoolName
-		}
-	}
 	if err := e.store.RecordLog(ctx, store.OperationLog{
 		ActorName:  "system",
 		Action:     "task." + t.Type,
 		TargetType: "task",
 		TargetID:   target,
 		Status:     t.Status,
-		Detail:     detail,
+		Detail:     t.ErrorMessage,
 	}); err != nil {
 		slog.Warn("record task operation log", "task", t.ID, "error", err)
 	}
@@ -339,7 +451,6 @@ func (e *Engine) Cancel(ctx context.Context, taskID string) (store.Task, error) 
 	}
 	e.mu.Lock()
 	cancel, ok := e.running[taskID]
-	delete(e.reorgForce, taskID)
 	e.mu.Unlock()
 	if ok {
 		cancel()
@@ -398,15 +509,22 @@ func (e *Engine) cleanupLogs(ctx context.Context) {
 		return
 	}
 	e.lastLogPrune = now
-	n, err := e.store.PruneOldLogs(ctx, now.Add(-e.opts.LogRetention))
+	cutoff := now.Add(-e.opts.LogRetention)
+	n, err := e.store.PruneOldLogs(ctx, cutoff)
 	if err != nil {
 		if ctx.Err() == nil {
 			slog.Warn("prune expired operation logs", "error", err)
 		}
-		return
-	}
-	if n > 0 {
+	} else if n > 0 {
 		slog.Info("pruned expired operation logs", "count", n, "retention", e.opts.LogRetention)
+	}
+	tn, err := e.store.PruneOldTasks(ctx, cutoff)
+	if err != nil {
+		if ctx.Err() == nil {
+			slog.Warn("prune expired tasks", "error", err)
+		}
+	} else if tn > 0 {
+		slog.Info("pruned expired tasks", "count", tn, "retention", e.opts.LogRetention)
 	}
 }
 

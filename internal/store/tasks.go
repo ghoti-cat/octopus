@@ -18,7 +18,7 @@ const (
 
 const taskColumns = `id, type, pool_id, pool_name, file_id, object_key, target_volume_tag, target_slot, status, stage,
 	progress_bytes, total_bytes, speed_bps, drive_id, volume_tag, staging_path, download_expires_at,
-	error_message, created_at, started_at, finished_at, updated_at`
+	reorg_force, error_message, created_at, started_at, finished_at, updated_at`
 
 var (
 	taskTypes = []string{
@@ -34,7 +34,7 @@ func (s *Store) scanTask(row interface{ Scan(...any) error }) (Task, error) {
 	var created, updated int64
 	err := row.Scan(&t.ID, &t.Type, &t.PoolID, &t.PoolName, &t.FileID, &t.ObjectKey, &t.TargetVolumeTag, &t.TargetSlot, &t.Status,
 		&t.Stage, &t.ProgressBytes, &t.TotalBytes, &t.SpeedBps, &t.DriveID, &t.VolumeTag, &t.StagingPath, &expires,
-		&t.ErrorMessage, &created, &started, &finished, &updated)
+		&t.ReorgForce, &t.ErrorMessage, &created, &started, &finished, &updated)
 	if err != nil {
 		return Task{}, err
 	}
@@ -55,10 +55,10 @@ func (s *Store) getTask(ctx context.Context, q querier, id string) (Task, error)
 
 func saveTask(ctx context.Context, q querier, t *Task) error {
 	_, err := q.ExecContext(ctx, `INSERT OR REPLACE INTO tasks (`+taskColumns+`)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		t.ID, t.Type, t.PoolID, t.PoolName, t.FileID, t.ObjectKey, t.TargetVolumeTag, t.TargetSlot, t.Status, t.Stage,
 		t.ProgressBytes, t.TotalBytes, t.SpeedBps, t.DriveID, t.VolumeTag, t.StagingPath, toNullNanos(t.DownloadExpiresAt),
-		t.ErrorMessage, toNanos(t.CreatedAt), toNullNanos(t.StartedAt), toNullNanos(t.FinishedAt), toNanos(t.UpdatedAt))
+		boolInt(t.ReorgForce), t.ErrorMessage, toNanos(t.CreatedAt), toNullNanos(t.StartedAt), toNullNanos(t.FinishedAt), toNanos(t.UpdatedAt))
 	if err != nil {
 		return fmt.Errorf("save task: %w", err)
 	}
@@ -113,6 +113,10 @@ func (s *Store) ListTasks(ctx context.Context, f TaskFilter) ([]Task, error) {
 			conds = append(conds, kv.col+" = ?")
 			args = append(args, kv.val)
 		}
+	}
+	if len(f.PoolIDs) > 0 {
+		conds = append(conds, "pool_id IN ("+placeholders(len(f.PoolIDs))+")")
+		args = append(args, stringArgs(f.PoolIDs)...)
 	}
 	query := `SELECT ` + taskColumns + ` FROM tasks`
 	if len(conds) > 0 {
@@ -194,9 +198,39 @@ func (s *Store) FailInterruptedTasks(ctx context.Context) (int, error) {
 	return int(n), err
 }
 
+// ListQueuedTasks returns all queued tasks in strict FIFO order (oldest first)
+// without truncation.
+func (s *Store) ListQueuedTasks(ctx context.Context) ([]Task, error) {
+	return s.queryTasks(ctx, `SELECT `+taskColumns+` FROM tasks WHERE status = ? ORDER BY created_at ASC, id ASC`, TaskStatusQueued)
+}
+
 // ListExpiredDownloads returns tasks whose staged download expired at or
 // before now and still reference a staging path.
 func (s *Store) ListExpiredDownloads(ctx context.Context, now time.Time) ([]Task, error) {
 	return s.queryTasks(ctx, `SELECT `+taskColumns+` FROM tasks
 		WHERE staging_path != '' AND download_expires_at IS NOT NULL AND download_expires_at <= ? ORDER BY created_at`, toNanos(now))
+}
+
+// ListReferencedStagingPaths returns all staging_path values still referenced
+// by queued/running tasks or unexpired download-ready restore tasks.
+func (s *Store) ListReferencedStagingPaths(ctx context.Context, now time.Time) ([]string, error) {
+	return queryStrings(ctx, s.db, `SELECT DISTINCT staging_path FROM tasks
+		WHERE staging_path != '' AND (
+			status IN ('queued','running')
+			OR (type = 'restore' AND status = 'succeeded' AND download_expires_at IS NOT NULL AND download_expires_at > ?)
+		)`, toNanos(now))
+}
+
+// PruneOldTasks deletes terminal tasks finished strictly before cutoff that no
+// longer reference a staged file, returning how many rows were removed.
+func (s *Store) PruneOldTasks(ctx context.Context, cutoff time.Time) (int, error) {
+	res, err := s.db.ExecContext(ctx, `DELETE FROM tasks
+		WHERE status IN ('succeeded','failed','cancelled')
+		  AND staging_path = ''
+		  AND COALESCE(finished_at, updated_at) < ?`, toNanos(cutoff))
+	if err != nil {
+		return 0, fmt.Errorf("prune old tasks: %w", err)
+	}
+	n, err := res.RowsAffected()
+	return int(n), err
 }

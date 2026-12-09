@@ -16,9 +16,63 @@ import (
 	"github.com/ghoti-cat/octopus/internal/tape"
 )
 
-// SubmitArchive streams body into the staging directory, registers the file
-// in the catalog, and queues an archive task.
-func (e *Engine) SubmitArchive(ctx context.Context, poolID, objectKey, contentType string, body io.Reader) (store.Task, store.FileRecord, error) {
+// StagedUpload holds a streamed upload temp file before catalog registration.
+type StagedUpload struct {
+	path      string
+	sizeBytes int64
+	sha256    string
+}
+
+// Discard deletes an uncommitted staged upload temp file.
+func (u *StagedUpload) Discard() {
+	if u != nil && u.path != "" {
+		_ = os.Remove(u.path)
+		u.path = ""
+	}
+}
+
+// StageUpload streams body into the uploads staging directory while enforcing
+// the staging free-space reserve and computing its SHA-256 digest.
+func (e *Engine) StageUpload(ctx context.Context, body io.Reader) (*StagedUpload, error) {
+	if err := e.checkStagingSpace(0); err != nil {
+		return nil, err
+	}
+	tmp, err := os.CreateTemp(filepath.Join(e.opts.StagingDir, uploadsDir), "upload-*.part")
+	if err != nil {
+		return nil, fmt.Errorf("engine: create staging file: %w", err)
+	}
+	u := &StagedUpload{path: tmp.Name()}
+	keep := false
+	defer func() {
+		if !keep {
+			u.Discard()
+		}
+	}()
+	sum := sha256.New()
+	dst := &spaceGuardWriter{e: e, w: io.MultiWriter(tmp, sum)}
+	size, err := io.CopyBuffer(dst, body, make([]byte, e.opts.BlockSize))
+	if err == nil && ctx.Err() != nil {
+		err = ctx.Err()
+	}
+	if err == nil {
+		err = tmp.Sync()
+	}
+	if cerr := tmp.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		return nil, fmt.Errorf("engine: stage upload: %w", err)
+	}
+	u.sizeBytes = size
+	u.sha256 = hex.EncodeToString(sum.Sum(nil))
+	keep = true
+	return u, nil
+}
+
+// CommitArchive registers a previously staged upload in the catalog, moves it
+// to its permanent staging name, and queues an archive task. Ownership of
+// staged transfers to CommitArchive on success.
+func (e *Engine) CommitArchive(ctx context.Context, poolID, objectKey, contentType string, staged *StagedUpload) (store.Task, store.FileRecord, error) {
 	pool, err := e.store.GetPool(ctx, poolID)
 	if err != nil {
 		return store.Task{}, store.FileRecord{}, err
@@ -30,51 +84,48 @@ func (e *Engine) SubmitArchive(ctx context.Context, poolID, objectKey, contentTy
 	if contentType == "" {
 		contentType = "application/octet-stream"
 	}
-	tmp, err := os.CreateTemp(filepath.Join(e.opts.StagingDir, uploadsDir), "upload-*.part")
-	if err != nil {
-		return store.Task{}, store.FileRecord{}, fmt.Errorf("engine: create staging file: %w", err)
-	}
-	tmpPath := tmp.Name()
-	keep := false
-	defer func() {
-		if !keep {
-			_ = os.Remove(tmpPath)
-		}
-	}()
-	sum := sha256.New()
-	size, err := io.CopyBuffer(io.MultiWriter(tmp, sum), body, make([]byte, e.opts.BlockSize))
-	if err == nil {
-		err = tmp.Sync()
-	}
-	if cerr := tmp.Close(); err == nil {
-		err = cerr
-	}
-	if err != nil {
-		return store.Task{}, store.FileRecord{}, fmt.Errorf("engine: stage upload: %w", err)
-	}
 	file, err := e.store.CreateFile(ctx, store.FileRecord{
-		PoolID: pool.ID, ObjectKey: key, SizeBytes: size, SHA256: hex.EncodeToString(sum.Sum(nil)),
+		PoolID: pool.ID, ObjectKey: key, SizeBytes: staged.sizeBytes, SHA256: staged.sha256,
 		ContentType: contentType, Compression: pool.Compression,
 	})
 	if err != nil {
 		return store.Task{}, store.FileRecord{}, err
 	}
-	staged := filepath.Join(e.opts.StagingDir, uploadsDir, file.ID+".bin")
-	if err := os.Rename(tmpPath, staged); err != nil {
+	dest := filepath.Join(e.opts.StagingDir, uploadsDir, file.ID+".bin")
+	if err := os.Rename(staged.path, dest); err != nil {
 		_ = e.store.SetFileStatus(ctx, file.ID, store.FileStatusFailed)
 		return store.Task{}, store.FileRecord{}, fmt.Errorf("engine: stage upload: %w", err)
 	}
-	keep = true
+	staged.path = "" // ownership moved to dest
 	task, err := e.createTask(ctx, store.Task{
 		Type: store.TaskTypeArchive, PoolID: pool.ID, FileID: file.ID, ObjectKey: key,
-		TotalBytes: size, StagingPath: staged, Stage: "queued",
+		TotalBytes: staged.sizeBytes, StagingPath: dest, Stage: "queued",
 	})
 	if err != nil {
-		_ = os.Remove(staged)
+		_ = os.Remove(dest)
 		_ = e.store.SetFileStatus(ctx, file.ID, store.FileStatusFailed)
 		return store.Task{}, store.FileRecord{}, err
 	}
 	return task, file, nil
+}
+
+// SubmitArchive streams body into the staging directory, registers the file
+// in the catalog, and queues an archive task.
+func (e *Engine) SubmitArchive(ctx context.Context, poolID, objectKey, contentType string, body io.Reader) (store.Task, store.FileRecord, error) {
+	pool, err := e.store.GetPool(ctx, poolID)
+	if err != nil {
+		return store.Task{}, store.FileRecord{}, err
+	}
+	key, err := store.NormalizeObjectKey(objectKey)
+	if err != nil {
+		return store.Task{}, store.FileRecord{}, err
+	}
+	staged, err := e.StageUpload(ctx, body)
+	if err != nil {
+		return store.Task{}, store.FileRecord{}, err
+	}
+	defer staged.Discard()
+	return e.CommitArchive(ctx, pool.ID, key, contentType, staged)
 }
 
 // abandonArchive marks the file failed and removes its staged upload.
@@ -90,11 +141,18 @@ func (e *Engine) abandonArchive(ctx context.Context, task store.Task) {
 	}
 }
 
-func (e *Engine) runArchive(ctx context.Context, task store.Task) (err error) {
+func (e *Engine) runArchive(ctx context.Context, task store.Task, begin func(string) error) (err error) {
+	started := false
 	defer func() {
-		if err != nil {
-			e.abandonArchive(ctx, task)
+		if err == nil || errors.Is(err, errNotQueued) {
+			return
 		}
+		// On graceful shutdown while still waiting for pool/drive leases before
+		// any write has begun, preserve the staged upload so it resumes after restart.
+		if !started && e.shuttingDown.Load() && errors.Is(ctx.Err(), context.Canceled) {
+			return
+		}
+		e.abandonArchive(ctx, task)
 	}()
 	file, err := e.store.GetFile(ctx, task.FileID)
 	if err != nil {
@@ -109,16 +167,26 @@ func (e *Engine) runArchive(ctx context.Context, task store.Task) (err error) {
 		return err
 	}
 	defer unlock()
-	if err := e.store.SetFileStatus(ctx, file.ID, store.FileStatusArchiving); err != nil {
-		return err
-	}
 	src, err := os.Open(task.StagingPath)
 	if err != nil {
 		return fmt.Errorf("engine: open staged upload: %w", err)
 	}
 	defer func() { _ = src.Close() }()
 
-	w := &spanWriter{e: e, task: task, pool: pool, prog: e.newProgress(ctx, task.ID, file.SizeBytes)}
+	onClaimed := func() error {
+		if err := begin("loading_tape"); err != nil {
+			return err
+		}
+		if !started {
+			started = true
+			if err := e.store.SetFileStatus(ctx, file.ID, store.FileStatusArchiving); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+
+	w := &spanWriter{e: e, task: task, pool: pool, onClaimed: onClaimed}
 	defer func() { e.unmount(w.lease) }()
 	hdr := fragmentHeader(pool.Name, file)
 	if _, err := w.write(ctx, fileSource(src, 0, file.SizeBytes), hdr, func(p store.FragmentPlacement, offset int64, index int) error {
@@ -130,7 +198,9 @@ func (e *Engine) runArchive(ctx context.Context, task store.Task) (err error) {
 	}); err != nil {
 		return err
 	}
-	w.prog.flush()
+	if w.prog != nil {
+		w.prog.flush()
+	}
 	if err := e.store.MarkFileStored(ctx, file.ID); err != nil {
 		return err
 	}
@@ -153,12 +223,13 @@ func fragmentHeader(poolName string, f store.FileRecord) tape.FragmentHeader {
 // destination tapes (reorganize); otherwise the pool's writable or blank
 // tapes are used, evicting the oldest files when the pool allows it.
 type spanWriter struct {
-	e     *Engine
-	task  store.Task
-	pool  store.Pool
-	prog  *progress
-	lease *lease
-	dests *destQueue
+	e         *Engine
+	task      store.Task
+	pool      store.Pool
+	prog      *progress
+	lease     *lease
+	dests     *destQueue
+	onClaimed func() error
 	// noWait makes destination mounts fail with errBusy instead of waiting
 	// (used while another drive is held for drive-to-drive streaming).
 	noWait bool
@@ -192,6 +263,9 @@ func (w *spanWriter) write(ctx context.Context, src payloadSource, hdr tape.Frag
 		if err != nil {
 			return done, err
 		}
+		if w.prog == nil {
+			w.prog = w.e.newProgress(ctx, w.task.ID, hdr.TotalFileSize)
+		}
 		h := hdr
 		h.VolumeTag, h.TapeFileNumber = t.VolumeTag, t.NextFileNumber
 		h.FragmentIndex, h.FragmentOffset = index, hdr.FragmentOffset+done
@@ -206,6 +280,9 @@ func (w *spanWriter) write(ctx context.Context, src payloadSource, hdr tape.Frag
 		}
 		if err != nil && !full {
 			return done, err
+		}
+		if full && n == 0 && t.NextFileNumber == 0 {
+			return done, fmt.Errorf("engine: blank tape %s hit ENOSPC with 0 payload bytes written: %w", t.VolumeTag, err)
 		}
 		if n > 0 || !full {
 			p := store.FragmentPlacement{
@@ -255,6 +332,9 @@ func sampleDriveWriteStats(ctx context.Context, d tape.Drive, enabled bool) tape
 	return st
 }
 
+// compressedPayloadBytes scales measured medium bytes for the payload and
+// clamps it to <= payloadBytes so hardware dataset padding on small files does
+// not inflate logical StoredSizeBytes above SizeBytes.
 func compressedPayloadBytes(before, after tape.WriteStats, payloadBytes int64) int64 {
 	if payloadBytes <= 0 || !before.Supported || !after.Supported {
 		return payloadBytes
@@ -264,7 +344,8 @@ func compressedPayloadBytes(before, after tape.WriteStats, payloadBytes int64) i
 	if deltaHost <= 0 || deltaMedium <= 0 {
 		return payloadBytes
 	}
-	return max(1, int64(float64(deltaMedium)*float64(payloadBytes)/float64(deltaHost)))
+	scaled := int64(float64(deltaMedium) * float64(payloadBytes) / float64(deltaHost))
+	return min(payloadBytes, max(1, scaled))
 }
 
 // writeOne positions the drive at the tape's append point and writes one
@@ -290,13 +371,21 @@ func (w *spanWriter) writeOne(ctx context.Context, t store.Tape, src io.Reader, 
 	if err != nil {
 		return 0, 0, "", fmt.Errorf("engine: open %s for write: %w", t.VolumeTag, err)
 	}
-	n, sum, werr := tape.WriteFragment(ctx, out, src, h, w.e.opts.BlockSize, w.prog.step())
+	var stepFn func(int64)
+	if w.prog != nil {
+		stepFn = w.prog.step()
+	}
+	n, sum, werr := tape.WriteFragment(ctx, out, src, h, w.e.opts.BlockSize, stepFn)
 	cerr := out.Close()
 	if werr != nil && !errors.Is(werr, tape.ErrTapeFull) {
 		return n, n, sum, werr
 	}
 	if cerr != nil && werr == nil {
 		return n, n, sum, fmt.Errorf("engine: close %s: %w", t.VolumeTag, cerr)
+	}
+	if errors.Is(werr, tape.ErrTapeFull) && n == 0 {
+		// Nothing of the payload was committed; avoid writing an orphan 0-byte filemark.
+		return 0, 0, sum, werr
 	}
 	if err := d.WriteEOF(ctx, 1); err != nil {
 		return n, n, sum, fmt.Errorf("engine: write filemark on %s: %w", t.VolumeTag, err)
@@ -321,7 +410,7 @@ func (w *spanWriter) nextTape(ctx context.Context) (store.Tape, error) {
 	if w.lease == nil || w.lease.tag != t.VolumeTag {
 		w.e.unmount(w.lease)
 		w.lease = nil
-		l, err := w.e.mount(ctx, w.task.ID, t, !w.noWait)
+		l, err := w.e.mount(ctx, w.task.ID, t, !w.noWait, w.onClaimed)
 		if err != nil {
 			return store.Tape{}, err
 		}
@@ -345,7 +434,7 @@ func (e *Engine) selectWritableTape(ctx context.Context, pool store.Pool, taskID
 		if t.Status != store.TapeStatusWritable || !usable(t) {
 			continue
 		}
-		if t.CapacityBytes-t.UsedBytes > store.FragmentOverheadBytes {
+		if pool.Compression || t.CapacityBytes-t.UsedBytes > store.FragmentOverheadBytes {
 			return t, nil
 		}
 		// No room for another fragment: mark full so FIFO eviction can recycle it.
@@ -362,7 +451,12 @@ func (e *Engine) selectWritableTape(ctx context.Context, pool store.Pool, taskID
 		return store.Tape{}, fmt.Errorf("%w: %s", ErrNoWritableTape, pool.Name)
 	}
 	e.setStage(ctx, taskID, "evicting_oldest")
-	t, evicted, err := e.store.EvictOldestFilesUntilTapeEmpty(ctx, pool.ID)
+	media, restrict := e.sched.compatibleMediaTypes()
+	t, evicted, err := e.store.EvictOldestFilesUntilTapeEmpty(ctx, pool.ID, store.EvictOptions{
+		RestrictMedia:   restrict,
+		CompatibleMedia: media,
+		ProtectedTapes:  e.sched.pinnedTapes(),
+	})
 	if err != nil {
 		return store.Tape{}, fmt.Errorf("%w: %s: eviction failed: %w", ErrNoWritableTape, pool.Name, err)
 	}

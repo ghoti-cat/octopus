@@ -7,7 +7,10 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"unsafe"
+
+	"golang.org/x/sys/unix"
 )
 
 const (
@@ -54,10 +57,26 @@ func resolveSGDevice(tapePath string) (string, error) {
 	base = strings.TrimPrefix(base, "n")
 	// Strip mode suffixes such as st0a, st0l, st0m -> st0.
 	base = strings.TrimRight(base, "alm")
-	if !strings.HasPrefix(base, "st") {
-		return "", fmt.Errorf("tape: %q is not a Linux st device", tapePath)
+	if strings.HasPrefix(base, "st") {
+		sgDir := filepath.Join("/sys/class/scsi_tape", base, "device", "scsi_generic")
+		if sg, err := findSGInDir(sgDir); err == nil {
+			return sg, nil
+		}
 	}
-	sgDir := filepath.Join("/sys/class/scsi_tape", base, "device", "scsi_generic")
+	fi, err := os.Stat(resolved)
+	if err != nil {
+		return "", err
+	}
+	st, ok := fi.Sys().(*syscall.Stat_t)
+	if !ok {
+		return "", fmt.Errorf("tape: cannot inspect device numbers for %q", tapePath)
+	}
+	devID := fmt.Sprintf("%d:%d", unix.Major(uint64(st.Rdev)), unix.Minor(uint64(st.Rdev))) //nolint:unconvert // Rdev width differs across arches
+	sgDir := filepath.Join("/sys/dev/char", devID, "device", "scsi_generic")
+	return findSGInDir(sgDir)
+}
+
+func findSGInDir(sgDir string) (string, error) {
 	entries, err := os.ReadDir(sgDir)
 	if err != nil {
 		return "", err
@@ -79,7 +98,10 @@ func readCompressionLogPage32(tapePath string) ([]byte, error) {
 	}
 	f, err := os.OpenFile(sgPath, os.O_RDWR, 0)
 	if err != nil {
-		return nil, err
+		f, err = os.OpenFile(sgPath, os.O_RDONLY, 0)
+		if err != nil {
+			return nil, err
+		}
 	}
 	defer func() { _ = f.Close() }()
 

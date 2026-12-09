@@ -12,12 +12,13 @@ import (
 )
 
 // canSeeTask reports whether key may read a task; tasks without a pool
-// (scan_tape) are visible to full_access keys only.
+// (scan_tape) are visible to full_access keys only. Write-only keys may view
+// tasks belonging to pools they can write.
 func canSeeTask(key store.APIKey, t store.Task) bool {
 	if key.Role == store.RoleFullAccess {
 		return true
 	}
-	return t.PoolID != "" && key.CanRead(t.PoolID)
+	return t.PoolID != "" && (key.CanRead(t.PoolID) || key.CanWrite(t.PoolID))
 }
 
 // canControlTask reports whether key may cancel a task.
@@ -32,21 +33,19 @@ func canControlTask(key store.APIKey, t store.Task) bool {
 }
 
 func (s *Server) visibleTasks(r *http.Request, key store.APIKey, f store.TaskFilter) ([]store.Task, error) {
-	limit := f.Limit
-	if key.Role != store.RoleFullAccess {
-		f.Limit = 0 // filter after loading so scoped keys still get a full page
-	}
-	tasks, err := s.store.ListTasks(r.Context(), f)
-	if err != nil {
-		return nil, err
-	}
-	out := make([]store.Task, 0, len(tasks))
-	for _, t := range tasks {
-		if canSeeTask(key, t) && (limit <= 0 || len(out) < limit) {
-			out = append(out, t)
+	if key.Role != store.RoleFullAccess && f.PoolID == "" {
+		allowed := make([]string, 0, len(key.Permissions))
+		for _, p := range key.Permissions {
+			if p.CanRead || p.CanWrite {
+				allowed = append(allowed, p.PoolID)
+			}
 		}
+		if len(allowed) == 0 {
+			return []store.Task{}, nil
+		}
+		f.PoolIDs = allowed
 	}
-	return out, nil
+	return s.store.ListTasks(r.Context(), f)
 }
 
 func (s *Server) handleListTasks(w http.ResponseWriter, r *http.Request, key store.APIKey) error {
@@ -61,7 +60,7 @@ func (s *Server) handleListTasks(w http.ResponseWriter, r *http.Request, key sto
 		if err != nil {
 			return err
 		}
-		if !key.CanRead(p.ID) {
+		if !key.CanRead(p.ID) && !key.CanWrite(p.ID) {
 			return notFound("pool not found")
 		}
 		f.PoolID = p.ID
@@ -106,7 +105,7 @@ func (s *Server) handleCancelTask(w http.ResponseWriter, r *http.Request, key st
 	if err != nil {
 		return err
 	}
-	s.audit(r, key, "task.cancel", "task", t.ID, "type="+t.Type)
+	s.audit(r, key, "task.cancel", "task", t.ID, "succeeded", "type="+t.Type)
 	writeJSON(w, http.StatusOK, t)
 	return nil
 }
@@ -116,10 +115,13 @@ func (s *Server) handleDownloadToken(w http.ResponseWriter, r *http.Request, key
 	if err != nil {
 		return err
 	}
+	if !key.CanRead(t.PoolID) {
+		return forbidden("API key lacks read permission on pool")
+	}
 	if !t.DownloadReady {
 		return conflict("download_not_ready", "task has no restored file ready for download")
 	}
-	token, expires := s.tokens.Issue(t.ID)
+	token, expires := s.tokens.Issue(t.ID, t.DownloadExpiresAt)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"token":      token,
 		"url":        "/api/v1/tasks/" + url.PathEscape(t.ID) + "/download?token=" + url.QueryEscape(token),
@@ -143,8 +145,13 @@ func (s *Server) handleDownload(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, err)
 			return
 		}
-		if _, err := s.task(r, key); err != nil {
+		t, err := s.task(r, key)
+		if err != nil {
 			writeErr(w, err)
+			return
+		}
+		if !key.CanRead(t.PoolID) {
+			writeErr(w, forbidden("API key lacks read permission on pool"))
 			return
 		}
 	}
@@ -172,6 +179,8 @@ func (s *Server) serveDownload(w http.ResponseWriter, r *http.Request, taskID st
 	if rec, err := s.store.GetFile(r.Context(), t.FileID); err == nil && rec.ContentType != "" {
 		contentType = rec.ContentType
 	}
+	w.Header().Set("Cache-Control", "private, no-store")
+	w.Header().Set("Referrer-Policy", "no-referrer")
 	w.Header().Set("Content-Type", contentType)
 	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q; filename*=UTF-8''%s", asciiName(name), url.PathEscape(name)))
 	http.ServeContent(w, r, name, info.ModTime(), f)

@@ -457,7 +457,9 @@ func TestRestoreDownloadAndMissingTape(t *testing.T) {
 	e.expect(http.StatusOK, adminKey, "POST", "/api/v1/tasks/"+s.Task.ID+"/download-token", nil).decode(t, &tok)
 	r = e.call("", "GET", tok.URL, nil)
 	if r.status != http.StatusOK || !bytes.Equal(r.body, data) || r.header.Get("Content-Type") != "video/mp4" ||
-		!strings.Contains(r.header.Get("Content-Disposition"), "vm-100.vma") {
+		!strings.Contains(r.header.Get("Content-Disposition"), "vm-100.vma") ||
+		r.header.Get("Cache-Control") != "private, no-store" ||
+		r.header.Get("Referrer-Policy") != "no-referrer" {
 		t.Fatalf("token download = %d (%d bytes) %v", r.status, len(r.body), r.header)
 	}
 	r = e.call(adminKey, "GET", "/api/v1/tasks/"+s.Task.ID+"/download", nil, "Range", "bytes=10-19")
@@ -504,13 +506,25 @@ func TestHardwareTapesAndReorganizeEndpoints(t *testing.T) {
 	e.expect(http.StatusAccepted, adminKey, "POST", "/api/v1/hardware/drives/drive-0/unload", map[string]any{}).decode(t, &unloadSub)
 	e.waitTask(unloadSub.Task.ID, store.TaskStatusSucceeded)
 
-	// Operation logs should record both user actions and async task completions.
+	// Operation logs should record user actions with enqueued status for async
+	// tasks and without verbose task=<uuid> clutter or redundant succeeded system rows.
 	var logResp struct {
 		Logs []store.OperationLog `json:"logs"`
 	}
 	e.expect(http.StatusOK, adminKey, "GET", "/api/v1/logs", nil).decode(t, &logResp)
 	if len(logResp.Logs) < 3 {
 		t.Fatalf("expected operation logs, got %+v", logResp.Logs)
+	}
+	for _, l := range logResp.Logs {
+		if strings.HasPrefix(l.Action, "hardware.") && l.Status != "enqueued" {
+			t.Fatalf("async log %s status = %q, want enqueued", l.Action, l.Status)
+		}
+		if strings.Contains(l.Detail, "task=") {
+			t.Fatalf("log detail still contains verbose task= uuid: %+v", l)
+		}
+		if l.ActorName == "system" && l.Status == store.TaskStatusSucceeded {
+			t.Fatalf("unexpected redundant succeeded system task log: %+v", l)
+		}
 	}
 
 	e.createPool("vm", "OCT001L6", "OCT002L6")
@@ -574,12 +588,129 @@ func TestTaskCancelAndDownloadNotReady(t *testing.T) {
 func TestTokenSigner(t *testing.T) {
 	now := time.Unix(1_000, 0)
 	s := &tokenSigner{secret: []byte("k"), ttl: time.Minute, now: func() time.Time { return now }}
-	tok, _ := s.Issue("task-1")
+	tok, exp := s.Issue("task-1", nil)
+	if !exp.Equal(now.Add(time.Minute)) {
+		t.Fatalf("exp = %v", exp)
+	}
 	if !s.Verify("task-1", tok) || s.Verify("task-2", tok) || s.Verify("task-1", tok+"x") || s.Verify("task-1", "garbage") {
 		t.Fatal("token verification mismatch")
+	}
+	// Clamped expiry cannot exceed maxExpires.
+	short := now.Add(15 * time.Second)
+	clampedTok, clampedExp := s.Issue("task-1", &short)
+	if !clampedExp.Equal(short) {
+		t.Fatalf("clamped exp = %v, want %v", clampedExp, short)
+	}
+	now = now.Add(20 * time.Second)
+	if s.Verify("task-1", clampedTok) {
+		t.Fatal("clamped token accepted after download expiry")
 	}
 	now = now.Add(2 * time.Minute)
 	if s.Verify("task-1", tok) {
 		t.Fatal("expired token accepted")
+	}
+}
+
+func TestOverviewScopingWriteOnlyKeysAndTrailingMultipartKey(t *testing.T) {
+	e := newEnv(t, "OCT001L6", "OCT002L6", "OCT003L6", "OCT004L6", "CLNU00L1", "")
+	alpha := e.createPool("alpha", "OCT001L6")
+	beta := e.createPool("beta", "OCT002L6")
+	// Remove OCT004L6 so it becomes offline (and must be excluded from Total).
+	if err := e.lib.RemoveCartridge("OCT004L6"); err != nil {
+		t.Fatal(err)
+	}
+	var syncSub submitted
+	e.expect(http.StatusAccepted, adminKey, "POST", "/api/v1/hardware/sync", nil).decode(t, &syncSub)
+	e.waitTask(syncSub.Task.ID, store.TaskStatusSucceeded)
+
+	// Full-access overview counts:
+	// Online data: OCT001L6 (assigned), OCT002L6 (assigned), OCT003L6 (idle) => Usable=3, Assigned=2, Idle=1
+	// Online unsupported: CLNU00L1, "" => Unsupported=2
+	// Total online in library = 3 + 2 = 5 (OCT004L6 is Offline=1, excluded from Total).
+	var adminOv overviewResponse
+	e.expect(http.StatusOK, adminKey, "GET", "/api/v1/overview", nil).decode(t, &adminOv)
+	wantAdmin := tapeCounts{Total: 5, Usable: 3, Assigned: 2, Idle: 1, Unsupported: 2, Offline: 1}
+	if adminOv.TapeCounts != wantAdmin || len(adminOv.Drives) != 1 || adminOv.Staging.Path == "" {
+		t.Fatalf("admin overview = counts:%+v drives:%d path:%q", adminOv.TapeCounts, len(adminOv.Drives), adminOv.Staging.Path)
+	}
+
+	// Create pool-scoped reader for alpha and write-only key for alpha.
+	var created struct {
+		Key    store.APIKey `json:"key"`
+		RawKey string       `json:"raw_key"`
+	}
+	e.expect(http.StatusCreated, adminKey, "POST", "/api/v1/keys", map[string]any{
+		"name": "alpha-reader", "role": store.RolePoolScoped,
+		"permissions": []map[string]any{{"pool_id": alpha.ID, "can_read": true, "can_write": false}},
+	}).decode(t, &created)
+	readerKey := created.RawKey
+	e.expect(http.StatusCreated, adminKey, "POST", "/api/v1/keys", map[string]any{
+		"name": "alpha-writer-only", "role": store.RolePoolScoped,
+		"permissions": []map[string]any{{"pool_id": alpha.ID, "can_read": false, "can_write": true}},
+	}).decode(t, &created)
+	writeOnlyKey := created.RawKey
+	// Duplicate key name (case-insensitive) must return 409 Conflict.
+	e.expect(http.StatusConflict, adminKey, "POST", "/api/v1/keys", map[string]any{
+		"name": "ALPHA-READER", "role": store.RoleFullAccess,
+	})
+
+	// Scoped overview must redact Drives, Staging.Path, Idle, and Unsupported.
+	var scopedOv overviewResponse
+	e.expect(http.StatusOK, readerKey, "GET", "/api/v1/overview", nil).decode(t, &scopedOv)
+	wantScoped := tapeCounts{Total: 1, Usable: 1, Assigned: 1, Idle: 0, Unsupported: 0, Offline: 0}
+	if scopedOv.TapeCounts != wantScoped || len(scopedOv.Drives) != 0 || scopedOv.Staging.Path != "" || scopedOv.Staging.TotalBytes <= 0 {
+		t.Fatalf("scoped overview = %+v", scopedOv)
+	}
+
+	// Write-only key can upload with multipart where "key" follows "file", and view its task.
+	var mp bytes.Buffer
+	w := multipart.NewWriter(&mp)
+	fw, _ := w.CreateFormFile("file", "ignored.bin")
+	_, _ = fw.Write(payload(256, 7))
+	_ = w.WriteField("key", "ingest/trailing-key.bin")
+	_ = w.Close()
+	r := e.call(writeOnlyKey, "POST", "/api/v1/pools/alpha/files", mp.Bytes(), "Content-Type", w.FormDataContentType())
+	if r.status != http.StatusAccepted {
+		t.Fatalf("write-only trailing-key multipart upload = %d %s", r.status, r.body)
+	}
+	var upSub submitted
+	r.decode(t, &upSub)
+	if upSub.File.ObjectKey != "ingest/trailing-key.bin" {
+		t.Fatalf("object key = %q, want ingest/trailing-key.bin", upSub.File.ObjectKey)
+	}
+	e.waitTask(upSub.Task.ID, store.TaskStatusSucceeded)
+	e.expect(http.StatusOK, writeOnlyKey, "GET", "/api/v1/tasks/"+upSub.Task.ID, nil)
+	e.expect(http.StatusNotFound, writeOnlyKey, "GET", "/api/v1/pools/alpha/files", nil)
+
+	// Restore the file as reader; write-only key must be forbidden from downloading it.
+	var restSub submitted
+	e.expect(http.StatusAccepted, readerKey, "POST", "/api/v1/pools/alpha/files/"+upSub.File.ID+"/restore", nil).decode(t, &restSub)
+	e.waitTask(restSub.Task.ID, store.TaskStatusSucceeded)
+	e.expect(http.StatusForbidden, writeOnlyKey, "POST", "/api/v1/tasks/"+restSub.Task.ID+"/download-token", nil)
+	e.expect(http.StatusForbidden, writeOnlyKey, "GET", "/api/v1/tasks/"+restSub.Task.ID+"/download", nil)
+
+	// Create >205 tasks in beta so a non-SQL 200-row limit would hide alpha's tasks.
+	for i := range 205 {
+		tk, err := e.st.CreateTask(e.ctx, store.Task{Type: store.TaskTypeRestore, PoolID: beta.ID, ObjectKey: fmt.Sprintf("b/%d", i)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := e.st.UpdateTask(e.ctx, tk.ID, func(t *store.Task) error { t.Status = store.TaskStatusSucceeded; return nil }); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var alphaTasks struct {
+		Tasks []store.Task `json:"tasks"`
+	}
+	e.expect(http.StatusOK, readerKey, "GET", "/api/v1/tasks", nil).decode(t, &alphaTasks)
+	if len(alphaTasks.Tasks) < 2 {
+		t.Fatalf("scoped SQL task filtering returned %d tasks after 205 beta tasks, want >=2", len(alphaTasks.Tasks))
+	}
+
+	// Sanitized 500 response must never leak internal error details.
+	rec := httptest.NewRecorder()
+	writeErr(rec, fmt.Errorf("sql: secret /var/lib/octopus/private.db failure"))
+	if rec.Code != http.StatusInternalServerError || strings.Contains(rec.Body.String(), "private.db") {
+		t.Fatalf("500 response leaked details: %d %s", rec.Code, rec.Body.String())
 	}
 }

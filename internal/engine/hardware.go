@@ -6,10 +6,13 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
+	"time"
 
 	"github.com/ghoti-cat/octopus/internal/store"
 	"github.com/ghoti-cat/octopus/internal/tape"
 )
+
+const postMoveRefreshTimeout = 30 * time.Second
 
 // DriveState is the API view of one configured drive.
 type DriveState struct {
@@ -68,24 +71,17 @@ func (e *Engine) cachedChanger() *tape.ChangerStatus {
 	return st
 }
 
-// currentChanger returns the live changer status when the changer lock is free,
-// or the latest cached snapshot while a robotic operation is in progress.
+// currentChanger returns the cached changer status once initialized, querying
+// the physical changer only when no snapshot has been captured yet.
 func (e *Engine) currentChanger(ctx context.Context) (*tape.ChangerStatus, error) {
-	if e.changerMu.TryLock() {
-		defer e.changerMu.Unlock()
-		st, err := e.changer.Status(ctx)
-		if err != nil {
-			return nil, fmt.Errorf("engine: changer status: %w", err)
-		}
-		e.cacheChanger(st)
-		e.syncSchedulerHints(st, false)
-		return st, nil
-	}
 	if st := e.cachedChanger(); st != nil {
 		return st, nil
 	}
 	e.changerMu.Lock()
 	defer e.changerMu.Unlock()
+	if st := e.cachedChanger(); st != nil {
+		return st, nil
+	}
 	st, err := e.changer.Status(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("engine: changer status: %w", err)
@@ -93,6 +89,16 @@ func (e *Engine) currentChanger(ctx context.Context) (*tape.ChangerStatus, error
 	e.cacheChanger(st)
 	e.syncSchedulerHints(st, false)
 	return st, nil
+}
+
+// refreshAfterMoveLocked reconciles changer and catalog state after a robotic
+// move under a detached timeout so cancellation mid-move cannot leave the cache
+// or SQLite tape locations stale. e.changerMu must be held.
+func (e *Engine) refreshAfterMoveLocked(ctx context.Context) error {
+	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), postMoveRefreshTimeout)
+	defer cancel()
+	_, err := e.refreshLocked(rctx)
+	return err
 }
 
 // Hardware returns the current changer status without modifying the catalog.
@@ -214,19 +220,25 @@ func (e *Engine) driveByID(id string) tape.Drive {
 }
 
 // mount claims a drive and the cartridge for taskID and loads it. When block
-// is false and resources are busy it returns errBusy.
-func (e *Engine) mount(ctx context.Context, taskID string, t store.Tape, block bool) (*lease, error) {
+// is false and resources are busy it returns errBusy. If onClaimed is non-nil
+// it is invoked right after the scheduler lease is acquired (before robotic
+// load), releasing the lease if onClaimed returns an error.
+func (e *Engine) mount(ctx context.Context, taskID string, t store.Tape, block bool, onClaimed func() error) (*lease, error) {
 	if !t.Available {
 		return nil, fmt.Errorf("%w: %s", ErrTapeNotInLibrary, t.VolumeTag)
-	}
-	if block {
-		e.setStage(ctx, taskID, "waiting_for_drive")
 	}
 	drive, err := e.sched.claim(ctx, taskID, t.VolumeTag, t.MediaType, block)
 	if err != nil {
 		return nil, err
 	}
-	e.setStage(ctx, taskID, "loading_tape")
+	if onClaimed != nil {
+		if err := onClaimed(); err != nil {
+			e.sched.release(drive.ID(), t.VolumeTag)
+			return nil, err
+		}
+	} else {
+		e.setStage(ctx, taskID, "loading_tape")
+	}
 	if err := e.loadInto(ctx, drive, t.VolumeTag); err != nil {
 		e.sched.release(drive.ID(), t.VolumeTag)
 		return nil, err
@@ -254,31 +266,38 @@ func (e *Engine) loadInto(ctx context.Context, drive tape.Drive, volumeTag strin
 	if err != nil {
 		return fmt.Errorf("engine: changer status: %w", err)
 	}
+	moved := false
+	defer func() {
+		if moved {
+			if rerr := e.refreshAfterMoveLocked(ctx); rerr != nil {
+				slog.Warn("refresh after load", "error", rerr)
+			}
+		}
+	}()
 	if el := st.Drive(drive.ChangerAddress()); el != nil && el.Full {
 		if el.VolumeTag == volumeTag {
 			e.sched.setLoaded(drive.ID(), volumeTag)
 			return nil
 		}
+		moved = true
 		if err := e.unloadToSlotLocked(ctx, st, drive.ChangerAddress(), 0); err != nil {
 			return err
 		}
 	}
-	slot, err := e.locateLocked(ctx, volumeTag)
+	slot, err := e.locateLocked(ctx, volumeTag, &moved)
 	if err != nil {
 		return err
 	}
+	moved = true
 	if err := e.changer.Load(ctx, slot, drive.ChangerAddress()); err != nil {
 		return fmt.Errorf("engine: load %s from slot %d into %s: %w", volumeTag, slot, drive.ID(), err)
-	}
-	if _, err := e.refreshLocked(ctx); err != nil {
-		slog.Warn("refresh after load", "error", err)
 	}
 	return nil
 }
 
 // locateLocked returns the storage slot holding volumeTag, first unloading it
-// from another drive when needed.
-func (e *Engine) locateLocked(ctx context.Context, volumeTag string) (int, error) {
+// from another idle drive when needed.
+func (e *Engine) locateLocked(ctx context.Context, volumeTag string, moved *bool) (int, error) {
 	for range 2 {
 		st, err := e.changer.Status(ctx)
 		if err != nil {
@@ -291,6 +310,10 @@ func (e *Engine) locateLocked(ctx context.Context, volumeTag string) (int, error
 		if i < 0 {
 			break
 		}
+		if drv := e.driveByAddress(st.Drives[i].Address); drv != nil && e.sched.isDriveBusy(drv.ID()) {
+			return 0, fmt.Errorf("%w: drive %s holding %s is busy", ErrDriveBusy, drv.ID(), volumeTag)
+		}
+		*moved = true
 		if err := e.unloadToSlotLocked(ctx, st, st.Drives[i].Address, 0); err != nil {
 			return 0, err
 		}
@@ -354,8 +377,10 @@ func (e *Engine) SubmitSyncHardware(ctx context.Context) (store.Task, error) {
 	})
 }
 
-func (e *Engine) runSyncHardware(ctx context.Context, task store.Task) error {
-	e.setStage(ctx, task.ID, "syncing_hardware")
+func (e *Engine) runSyncHardware(ctx context.Context, _ store.Task, begin func(string) error) error {
+	if err := begin("syncing_hardware"); err != nil {
+		return err
+	}
 	_, err := e.SyncHardware(ctx)
 	return err
 }
@@ -451,24 +476,72 @@ func validateLoadSlot(drive tape.Drive, st *tape.ChangerStatus, slot int) (tape.
 	return *s, nil
 }
 
-func (e *Engine) runLoadTape(ctx context.Context, task store.Task) error {
-	e.setStage(ctx, task.ID, "waiting_for_drive")
-	drive, err := e.sched.claimDrive(ctx, task.ID, task.DriveID)
-	if err != nil {
+func (e *Engine) runDriveTask(
+	ctx context.Context,
+	task store.Task,
+	stage string,
+	begin func(string) error,
+	exec func(context.Context, store.Task, tape.Drive, *[]string) ([]string, error),
+) error {
+	wantTags := []string{}
+	if task.TargetVolumeTag != "" {
+		wantTags = append(wantTags, task.TargetVolumeTag)
+	}
+	for {
+		drive, locked, err := e.sched.claimDriveAndTapes(ctx, task.ID, task.DriveID, wantTags...)
+		if err != nil {
+			return err
+		}
+		if err := begin(stage); err != nil {
+			e.sched.releaseDriveAndTapes(drive.ID(), task.ID, locked)
+			return err
+		}
+		retryTags, err := exec(ctx, task, drive, &locked)
+		e.sched.releaseDriveAndTapes(drive.ID(), task.ID, locked)
+		if len(retryTags) > 0 {
+			wantTags = retryTags
+			continue
+		}
 		return err
 	}
-	defer e.sched.release(drive.ID(), "")
+}
 
+func (e *Engine) runLoadTape(ctx context.Context, task store.Task, begin func(string) error) error {
+	return e.runDriveTask(ctx, task, "loading_tape", begin, e.execLoadTape)
+}
+
+func (e *Engine) execLoadTape(ctx context.Context, task store.Task, drive tape.Drive, locked *[]string) ([]string, error) {
 	e.changerMu.Lock()
 	defer e.changerMu.Unlock()
 	st, err := e.changer.Status(ctx)
 	if err != nil {
-		return fmt.Errorf("engine: changer status: %w", err)
+		return nil, fmt.Errorf("engine: changer status: %w", err)
 	}
 	e.cacheChanger(st)
 	s, err := validateLoadSlot(drive, st, task.TargetSlot)
 	if err != nil {
-		return err
+		return nil, err
+	}
+	var displaced string
+	if el := st.Drive(drive.ChangerAddress()); el != nil && el.Full {
+		displaced = el.VolumeTag
+	}
+	for _, tag := range []string{s.VolumeTag, displaced} {
+		if tag == "" || slices.Contains(*locked, tag) {
+			continue
+		}
+		if !e.sched.tryLockTape(task.ID, tag) {
+			// Another task holds this cartridge; release changerMu & retry atomically.
+			retry := slices.Clone(*locked)
+			if s.VolumeTag != "" && !slices.Contains(retry, s.VolumeTag) {
+				retry = append(retry, s.VolumeTag)
+			}
+			if displaced != "" && !slices.Contains(retry, displaced) {
+				retry = append(retry, displaced)
+			}
+			return retry, nil
+		}
+		*locked = append(*locked, tag)
 	}
 	if s.VolumeTag != task.VolumeTag {
 		e.updateTask(ctx, task.ID, func(t *store.Task) {
@@ -476,41 +549,44 @@ func (e *Engine) runLoadTape(ctx context.Context, task store.Task) error {
 			t.VolumeTag = s.VolumeTag
 		})
 	}
-	if el := st.Drive(drive.ChangerAddress()); el != nil && el.Full {
-		if el.VolumeTag == s.VolumeTag {
-			_, err := e.refreshLocked(ctx)
-			return err
+	if displaced != "" {
+		if displaced == s.VolumeTag {
+			return nil, e.refreshAfterMoveLocked(ctx)
 		}
 		e.setStage(ctx, task.ID, "unloading_tape")
 		if err := e.unloadToSlotLocked(ctx, st, drive.ChangerAddress(), 0); err != nil {
-			return err
+			_ = e.refreshAfterMoveLocked(ctx)
+			return nil, err
 		}
 	}
 	e.setStage(ctx, task.ID, "loading_tape")
 	opErr := e.changer.Load(ctx, task.TargetSlot, drive.ChangerAddress())
-	_, refreshErr := e.refreshLocked(ctx)
-	return errors.Join(opErr, refreshErr)
+	refreshErr := e.refreshAfterMoveLocked(ctx)
+	return nil, errors.Join(opErr, refreshErr)
 }
 
-func (e *Engine) runUnloadTape(ctx context.Context, task store.Task) error {
-	e.setStage(ctx, task.ID, "waiting_for_drive")
-	drive, err := e.sched.claimDrive(ctx, task.ID, task.DriveID)
-	if err != nil {
-		return err
-	}
-	defer e.sched.release(drive.ID(), "")
+func (e *Engine) runUnloadTape(ctx context.Context, task store.Task, begin func(string) error) error {
+	return e.runDriveTask(ctx, task, "unloading_tape", begin, e.execUnloadTape)
+}
 
-	e.setStage(ctx, task.ID, "unloading_tape")
+func (e *Engine) execUnloadTape(ctx context.Context, task store.Task, drive tape.Drive, locked *[]string) ([]string, error) {
 	e.changerMu.Lock()
 	defer e.changerMu.Unlock()
 	st, err := e.changer.Status(ctx)
 	if err != nil {
-		return fmt.Errorf("engine: changer status: %w", err)
+		return nil, fmt.Errorf("engine: changer status: %w", err)
 	}
 	e.cacheChanger(st)
 	el := st.Drive(drive.ChangerAddress())
 	if el == nil || !el.Full {
-		return fmt.Errorf("%w: %s", tape.ErrDriveEmpty, drive.ID())
+		return nil, fmt.Errorf("%w: %s", tape.ErrDriveEmpty, drive.ID())
+	}
+	if el.VolumeTag != "" && !slices.Contains(*locked, el.VolumeTag) {
+		if !e.sched.tryLockTape(task.ID, el.VolumeTag) {
+			retry := append(slices.Clone(*locked), el.VolumeTag)
+			return retry, nil
+		}
+		*locked = append(*locked, el.VolumeTag)
 	}
 	if task.VolumeTag == "" && el.VolumeTag != "" {
 		e.updateTask(ctx, task.ID, func(t *store.Task) {
@@ -519,6 +595,6 @@ func (e *Engine) runUnloadTape(ctx context.Context, task store.Task) error {
 		})
 	}
 	opErr := e.unloadToSlotLocked(ctx, st, drive.ChangerAddress(), task.TargetSlot)
-	_, refreshErr := e.refreshLocked(ctx)
-	return errors.Join(opErr, refreshErr)
+	refreshErr := e.refreshAfterMoveLocked(ctx)
+	return nil, errors.Join(opErr, refreshErr)
 }
