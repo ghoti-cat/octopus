@@ -263,7 +263,7 @@ export function PoolDetailPage() {
               <Tab
                 value="tapes"
                 label={
-                  <Stack direction="row" spacing={0.75} alignItems="center">
+                  <Stack direction="row" spacing={0.5} alignItems="center">
                     <span>{t('poolDetail.tab.tapes')}</span>
                     <Chip size="small" variant="outlined" label={detail?.tapes.length ?? 0} />
                   </Stack>

@@ -100,7 +100,7 @@ function SidebarNav({
     <Box sx={{ display: 'flex', flexDirection: 'column', height: '100%', width: 248 }}>
       {showBrand && (
         <>
-          <Box sx={{ px: 2.5, height: 56, display: 'flex', alignItems: 'center' }}>
+          <Box sx={{ pl: 1.5, pr: 2.5, height: 56, display: 'flex', alignItems: 'center' }}>
             <BrandHeader />
           </Box>
           <Divider />
@@ -132,7 +132,7 @@ function SidebarNav({
                 },
               })}
             >
-              <ListItemIcon sx={{ minWidth: 34 }}>{item.icon}</ListItemIcon>
+              <ListItemIcon sx={{ minWidth: 27 }}>{item.icon}</ListItemIcon>
               <ListItemText
                 primary={t(item.labelKey)}
                 primaryTypographyProps={{ variant: 'body2', fontWeight: active ? 600 : 500 }}
@@ -144,7 +144,7 @@ function SidebarNav({
       {me && (
         <Box sx={{ px: 2, py: 1.5, borderTop: 1, borderColor: 'divider' }}>
           <Stack direction="row" spacing={1} alignItems="center" justifyContent="space-between">
-            <Stack direction="row" spacing={0.75} alignItems="center" sx={{ minWidth: 0, flex: 1 }}>
+            <Stack direction="row" spacing={0.5} alignItems="center" sx={{ minWidth: 0, flex: 1 }}>
               <PersonOutlineIcon fontSize="small" color="action" sx={{ flexShrink: 0 }} />
               <Typography variant="body2" fontWeight={600} noWrap title={me.name}>
                 {me.name}
@@ -184,7 +184,8 @@ export function AppShell({ children }: { children: ReactNode }) {
         square
         sx={{
           height: 56,
-          px: { xs: 2, md: 2.5 },
+          pl: 1.5,
+          pr: { xs: 2, md: 2.5 },
           borderBottom: 1,
           borderColor: 'divider',
           display: 'flex',

@@ -159,7 +159,7 @@ function FileBrowserTable({
                     sx={{
                       display: 'inline-flex',
                       alignItems: 'center',
-                      gap: 1,
+                      gap: 0.5,
                       fontWeight: 600,
                       textAlign: 'left',
                       overflowWrap: 'anywhere',
@@ -216,7 +216,7 @@ function FileBrowserTable({
                   </TableCell>
                 )}
                 <TableCell sx={{ minWidth: 220, maxWidth: 420 }}>
-                  <Stack direction="row" spacing={1} alignItems="center">
+                  <Stack direction="row" spacing={0.5} alignItems="center">
                     <InsertDriveFileOutlinedIcon
                       fontSize="small"
                       color="action"

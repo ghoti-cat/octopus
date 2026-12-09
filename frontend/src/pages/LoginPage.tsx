@@ -54,7 +54,8 @@ export function LoginPage() {
     >
       <Box
         sx={{
-          px: 3,
+          pl: 1.5,
+          pr: 3,
           py: 2,
           display: 'flex',
           justifyContent: 'space-between',

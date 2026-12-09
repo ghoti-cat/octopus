@@ -85,7 +85,7 @@ function TapeHeaderBadges({
 }
 
 const COMPACT_MENU_ITEM_SX = { py: 0.5, px: 1.5, minHeight: 30 } as const;
-const COMPACT_MENU_ICON_SX = { minWidth: 28, color: 'inherit' } as const;
+const COMPACT_MENU_ICON_SX = { minWidth: 22, color: 'inherit' } as const;
 const COMPACT_MENU_TEXT_PROPS = { variant: 'body2' as const, fontSize: '0.8125rem' };
 
 function TapeCatalogDetails({ tape, actions }: { tape?: Tape; actions?: ReactNode }) {

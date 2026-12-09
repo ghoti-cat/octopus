@@ -98,14 +98,39 @@ export function createOctopusTheme(mode: PaletteMode): Theme {
       MuiButton: {
         styleOverrides: {
           root: { whiteSpace: 'nowrap' },
+          startIcon: {
+            marginRight: 4,
+            marginLeft: -2,
+            '&.MuiButton-iconSizeSmall': {
+              marginRight: 3,
+            },
+          },
+          endIcon: {
+            marginLeft: 4,
+            marginRight: -2,
+          },
+          iconSizeSmall: {
+            '& > *:first-of-type': {
+              fontSize: 16,
+            },
+          },
+        },
+      },
+      MuiTab: {
+        styleOverrides: {
+          root: {
+            '& .MuiTab-iconWrapper': {
+              marginRight: 4,
+            },
+          },
         },
       },
       MuiChip: {
         styleOverrides: {
           root: { fontWeight: 500, whiteSpace: 'nowrap' },
           iconSmall: {
-            marginLeft: 7,
-            marginRight: -2,
+            marginLeft: '7px',
+            marginRight: '-4px',
           },
         },
       },
