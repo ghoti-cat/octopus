@@ -358,7 +358,7 @@ function SlotCard({
 
   const renderSlotHeaderBadge = () => {
     if (!slot.full) {
-      return null;
+      return <Chip size="small" color="secondary" label={t('hardware.slotEmpty')} />;
     }
     if (slot.unsupported) {
       return (
@@ -377,16 +377,7 @@ function SlotCard({
   };
 
   const renderSlotBody = () => {
-    if (!slot.full) {
-      return (
-        <Box sx={{ flex: 1, display: 'flex', alignItems: 'center' }}>
-          <Typography variant="body2" color="text.disabled">
-            {t('hardware.slotEmpty')}
-          </Typography>
-        </Box>
-      );
-    }
-    if (slot.unsupported) {
+    if (!slot.full || slot.unsupported) {
       return null;
     }
     return (
@@ -411,7 +402,7 @@ function SlotCard({
       sx={(theme) => ({
         height: '100%',
         minWidth: 0,
-        minHeight: slot.full && !slot.unsupported ? 136 : 84,
+        minHeight: 136,
         p: 1.75,
         display: 'flex',
         flexDirection: 'column',
@@ -779,6 +770,7 @@ export function HardwarePage() {
                   display: 'grid',
                   gap: 1.5,
                   gridTemplateColumns: { xs: '1fr', lg: 'repeat(2, minmax(0, 1fr))' },
+                  gridAutoRows: '1fr',
                 }}
               >
                 {hw.slots.map((slot) => {

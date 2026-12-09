@@ -169,6 +169,8 @@ describe('hardware slot actions, task tracker dock, and operation logs', () => {
 
     expect(await screen.findByText('Tape Slots')).toBeInTheDocument();
     expect(screen.getByText('Slot 1')).toBeInTheDocument();
+    expect(screen.getByText('Slot 2')).toBeInTheDocument();
+    expect(screen.getByText('Empty Slot').closest('.MuiChip-colorSecondary')).toBeTruthy();
     expect(screen.getByText('SN:')).toBeInTheDocument();
     expect(screen.getByText('M0009KL5')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Copy' })).not.toBeInTheDocument();
