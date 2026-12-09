@@ -81,6 +81,20 @@ type DriveStatus struct {
 	BlockNumber    int  `json:"block_number"`
 }
 
+// WriteStats reports cumulative uncompressed host bytes and compressed medium
+// bytes observed by the drive's hardware compression engine.
+type WriteStats struct {
+	Supported     bool
+	BytesFromHost int64
+	BytesToMedium int64
+}
+
+// WriteStatsProvider is optionally implemented by drives that expose hardware
+// compression write counters (such as SCSI Data Compression Log Page 0x32).
+type WriteStatsProvider interface {
+	WriteStats(ctx context.Context) (WriteStats, error)
+}
+
 // Changer moves cartridges between storage slots and drives.
 type Changer interface {
 	// Status returns the current element map.

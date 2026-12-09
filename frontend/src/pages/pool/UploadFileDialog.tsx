@@ -137,9 +137,13 @@ export function UploadFileDialog({
                 {t('upload.chooseFile')}
                 <input type="file" hidden onChange={onFilePick} />
               </Button>
-              <Typography variant="caption" color="text.secondary">
+              <Typography
+                variant="caption"
+                color="text.secondary"
+                sx={{ overflowWrap: 'anywhere', wordBreak: 'break-word', maxWidth: '100%' }}
+              >
                 {selectedFile
-                  ? `${selectedFile.name} (${formatBytes(selectedFile.size)})`
+                  ? `${selectedFile.name} · ${formatBytes(selectedFile.size)}`
                   : t('upload.dropHint')}
               </Typography>
             </Stack>

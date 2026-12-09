@@ -65,6 +65,7 @@ const (
 	TaskTypeReorganizePool = "reorganize_pool"
 	TaskTypeLoadTape       = "load_tape"
 	TaskTypeUnloadTape     = "unload_tape"
+	TaskTypeSyncHardware   = "sync_hardware"
 )
 
 // Task statuses.
@@ -94,6 +95,7 @@ type Pool struct {
 	TotalCapacityBytes int64     `json:"total_capacity_bytes"`
 	UsedBytes          int64     `json:"used_bytes"`
 	LiveBytes          int64     `json:"live_bytes"`
+	LogicalLiveBytes   int64     `json:"logical_live_bytes"`
 	DeadBytes          int64     `json:"dead_bytes"`
 	CreatedAt          time.Time `json:"created_at"`
 	UpdatedAt          time.Time `json:"updated_at"`
@@ -115,6 +117,14 @@ type PoolUpdate struct {
 	AutoEvictOldest *bool   `json:"auto_evict_oldest,omitempty"`
 }
 
+// TapeSegment represents a contiguous physical span on a tape in write order.
+// Kind is "live" (active stored/archiving data) or "reclaimable" (soft-deleted,
+// evicted, or failed data awaiting compaction/reuse).
+type TapeSegment struct {
+	Kind  string `json:"kind"`
+	Bytes int64  `json:"bytes"`
+}
+
 // Tape is a labeled data cartridge known to the catalog.
 type Tape struct {
 	VolumeTag string `json:"volume_tag"`
@@ -124,14 +134,16 @@ type Tape struct {
 	MediaType string `json:"media_type"`
 	// Status is the lifecycle status, reported as "offline" while the
 	// cartridge is absent (location_type "offline") and not damaged.
-	Status          string `json:"status"`
-	CapacityBytes   int64  `json:"capacity_bytes"`
-	UsedBytes       int64  `json:"used_bytes"`
-	LiveBytes       int64  `json:"live_bytes"`
-	DeadBytes       int64  `json:"dead_bytes"`
-	NextFileNumber  int    `json:"next_file_number"`
-	LocationType    string `json:"location_type"`
-	LocationAddress int    `json:"location_address"`
+	Status           string        `json:"status"`
+	CapacityBytes    int64         `json:"capacity_bytes"`
+	UsedBytes        int64         `json:"used_bytes"`
+	LiveBytes        int64         `json:"live_bytes"`
+	LogicalLiveBytes int64         `json:"logical_live_bytes"`
+	DeadBytes        int64         `json:"dead_bytes"`
+	Segments         []TapeSegment `json:"segments"`
+	NextFileNumber   int           `json:"next_file_number"`
+	LocationType     string        `json:"location_type"`
+	LocationAddress  int           `json:"location_address"`
 	// Available reports that the cartridge is present and not damaged.
 	Available  bool       `json:"available"`
 	LastSeenAt *time.Time `json:"last_seen_at"`
@@ -151,15 +163,16 @@ type DiscoveredTape struct {
 
 // FileFragment is one contiguous part of a file stored as one tape file.
 type FileFragment struct {
-	ID             int64     `json:"id"`
-	FileID         string    `json:"file_id"`
-	FragmentIndex  int       `json:"fragment_index"`
-	VolumeTag      string    `json:"volume_tag"`
-	TapeFileNumber int       `json:"tape_file_number"`
-	FragmentOffset int64     `json:"fragment_offset"`
-	SizeBytes      int64     `json:"size_bytes"`
-	FragmentSHA256 string    `json:"fragment_sha256"`
-	CreatedAt      time.Time `json:"created_at"`
+	ID                  int64     `json:"id"`
+	FileID              string    `json:"file_id"`
+	FragmentIndex       int       `json:"fragment_index"`
+	VolumeTag           string    `json:"volume_tag"`
+	TapeFileNumber      int       `json:"tape_file_number"`
+	FragmentOffset      int64     `json:"fragment_offset"`
+	SizeBytes           int64     `json:"size_bytes"`
+	CompressedSizeBytes int64     `json:"compressed_size_bytes"`
+	FragmentSHA256      string    `json:"fragment_sha256"`
+	CreatedAt           time.Time `json:"created_at"`
 }
 
 // FileRecord is an archived object with its fragments and availability.
@@ -169,6 +182,7 @@ type FileRecord struct {
 	PoolName          string         `json:"pool_name"`
 	ObjectKey         string         `json:"object_key"`
 	SizeBytes         int64          `json:"size_bytes"`
+	StoredSizeBytes   int64          `json:"stored_size_bytes"`
 	SHA256            string         `json:"sha256"`
 	ContentType       string         `json:"content_type"`
 	Compression       bool           `json:"compression"`
@@ -220,10 +234,11 @@ type LiveFragment struct {
 
 // FragmentPlacement is one destination piece of a relocated fragment.
 type FragmentPlacement struct {
-	VolumeTag      string
-	TapeFileNumber int
-	SizeBytes      int64
-	FragmentSHA256 string
+	VolumeTag           string
+	TapeFileNumber      int
+	SizeBytes           int64
+	CompressedSizeBytes int64
+	FragmentSHA256      string
 }
 
 // ScannedFragment is a fragment header and payload summary read by scan_tape.

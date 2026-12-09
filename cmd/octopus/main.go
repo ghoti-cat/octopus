@@ -65,6 +65,7 @@ func run(ctx context.Context, configPath string) error {
 		StagingDir:           cfg.Storage.StagingDir,
 		BlockSize:            cfg.Hardware.BlockSizeBytes,
 		RestoreRetention:     cfg.Storage.RestoreRetention(),
+		LogRetention:         cfg.Storage.LogRetention(),
 		DefaultCapacityBytes: cfg.Hardware.DefaultTapeCapacityBytes,
 	})
 	if err != nil {

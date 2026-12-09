@@ -63,9 +63,10 @@ CREATE TABLE IF NOT EXISTS file_fragments (
 	fragment_index   INTEGER NOT NULL,
 	volume_tag       TEXT NOT NULL,
 	tape_file_number INTEGER NOT NULL,
-	fragment_offset  INTEGER NOT NULL,
-	size_bytes       INTEGER NOT NULL,
-	fragment_sha256  TEXT NOT NULL DEFAULT '',
+	fragment_offset       INTEGER NOT NULL,
+	size_bytes            INTEGER NOT NULL,
+	compressed_size_bytes INTEGER NOT NULL DEFAULT 0,
+	fragment_sha256       TEXT NOT NULL DEFAULT '',
 	created_at       INTEGER NOT NULL,
 	UNIQUE (file_id, fragment_offset)
 );
@@ -164,6 +165,10 @@ func Open(ctx context.Context, path string) (*Store, error) {
 		}
 	}
 	if err := ensureColumn(ctx, db, "tasks", "target_slot", "INTEGER NOT NULL DEFAULT 0"); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	if err := ensureColumn(ctx, db, "file_fragments", "compressed_size_bytes", "INTEGER NOT NULL DEFAULT 0"); err != nil {
 		_ = db.Close()
 		return nil, err
 	}

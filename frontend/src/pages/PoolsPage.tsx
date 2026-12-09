@@ -10,6 +10,7 @@ import Stack from '@mui/material/Stack';
 import Table from '@mui/material/Table';
 import TableBody from '@mui/material/TableBody';
 import TableCell from '@mui/material/TableCell';
+import TableContainer from '@mui/material/TableContainer';
 import TableHead from '@mui/material/TableHead';
 import TableRow from '@mui/material/TableRow';
 import Tooltip from '@mui/material/Tooltip';
@@ -108,91 +109,99 @@ export function PoolsPage() {
         {!loading && pools.length === 0 ? (
           <EmptyState message={t('pools.empty')} />
         ) : (
-          <Table>
-            <TableHead>
-              <TableRow>
-                <TableCell>{t('pools.col.name')}</TableCell>
-                <TableCell>{t('pools.col.policies')}</TableCell>
-                <TableCell align="right">{t('pools.col.tapes')}</TableCell>
-                <TableCell align="right">{t('pools.col.files')}</TableCell>
-                <TableCell>{t('pools.col.capacity')}</TableCell>
-                {isFullAccess && <TableCell align="right">{t('common.actions')}</TableCell>}
-              </TableRow>
-            </TableHead>
-            <TableBody>
-              {pools.map((pool) => (
-                <TableRow key={pool.id} hover>
-                  <TableCell>
-                    <Link
-                      component={RouterLink}
-                      to={`/pools/${encodeURIComponent(pool.name)}`}
-                      underline="hover"
-                      sx={{ fontWeight: 700 }}
-                    >
-                      {pool.name}
-                    </Link>
-                    {pool.description && (
-                      <Typography variant="caption" color="text.secondary" display="block">
-                        {pool.description}
-                      </Typography>
-                    )}
-                  </TableCell>
-                  <TableCell>
-                    <Stack direction="row" spacing={0.75} flexWrap="wrap" useFlexGap>
-                      <Chip
-                        size="small"
-                        variant={pool.compression ? 'filled' : 'outlined'}
-                        color={pool.compression ? 'primary' : 'default'}
-                        label={t('pools.policy.compression')}
-                      />
-                      <Chip
-                        size="small"
-                        variant={pool.auto_evict_oldest ? 'filled' : 'outlined'}
-                        color={pool.auto_evict_oldest ? 'warning' : 'default'}
-                        label={t('pools.policy.autoEvict')}
-                      />
-                    </Stack>
-                  </TableCell>
-                  <TableCell align="right">{pool.tape_count}</TableCell>
-                  <TableCell align="right">{pool.file_count}</TableCell>
-                  <TableCell>
-                    <CapacityBar
-                      liveBytes={pool.live_bytes}
-                      usedBytes={pool.used_bytes}
-                      totalBytes={pool.total_capacity_bytes}
-                      compact
-                    />
-                  </TableCell>
-                  {isFullAccess && (
-                    <TableCell align="right">
-                      <Tooltip title={t('common.edit')}>
-                        <IconButton
-                          size="small"
-                          aria-label={t('common.edit')}
-                          onClick={() => {
-                            setEditing(pool);
-                            setDialogOpen(true);
-                          }}
-                        >
-                          <EditOutlinedIcon fontSize="small" />
-                        </IconButton>
-                      </Tooltip>
-                      <Tooltip title={t('common.delete')}>
-                        <IconButton
-                          size="small"
-                          color="error"
-                          aria-label={t('common.delete')}
-                          onClick={() => setDeleteTarget(pool)}
-                        >
-                          <DeleteOutlineIcon fontSize="small" />
-                        </IconButton>
-                      </Tooltip>
-                    </TableCell>
-                  )}
+          <TableContainer sx={{ overflowX: 'auto' }}>
+            <Table>
+              <TableHead>
+                <TableRow>
+                  <TableCell>{t('pools.col.name')}</TableCell>
+                  <TableCell>{t('pools.col.policies')}</TableCell>
+                  <TableCell align="right">{t('pools.col.tapes')}</TableCell>
+                  <TableCell align="right">{t('pools.col.files')}</TableCell>
+                  <TableCell sx={{ minWidth: 240 }}>{t('pools.col.capacity')}</TableCell>
+                  {isFullAccess && <TableCell align="right">{t('common.actions')}</TableCell>}
                 </TableRow>
-              ))}
-            </TableBody>
-          </Table>
+              </TableHead>
+              <TableBody>
+                {pools.map((pool) => (
+                  <TableRow key={pool.id} hover>
+                    <TableCell sx={{ whiteSpace: 'nowrap' }}>
+                      <Link
+                        component={RouterLink}
+                        to={`/pools/${encodeURIComponent(pool.name)}`}
+                        underline="hover"
+                        sx={{ fontWeight: 700 }}
+                      >
+                        {pool.name}
+                      </Link>
+                      {pool.description && (
+                        <Typography variant="caption" color="text.secondary" display="block">
+                          {pool.description}
+                        </Typography>
+                      )}
+                    </TableCell>
+                    <TableCell>
+                      <Stack direction="row" spacing={0.75} flexWrap="wrap" useFlexGap>
+                        <Chip
+                          size="small"
+                          variant={pool.compression ? 'filled' : 'outlined'}
+                          color={pool.compression ? 'primary' : 'default'}
+                          label={t('pools.policy.compression')}
+                        />
+                        <Chip
+                          size="small"
+                          variant={pool.auto_evict_oldest ? 'filled' : 'outlined'}
+                          color={pool.auto_evict_oldest ? 'warning' : 'default'}
+                          label={t('pools.policy.autoEvict')}
+                        />
+                      </Stack>
+                    </TableCell>
+                    <TableCell align="right" sx={{ whiteSpace: 'nowrap' }}>
+                      {pool.tape_count}
+                    </TableCell>
+                    <TableCell align="right" sx={{ whiteSpace: 'nowrap' }}>
+                      {pool.file_count}
+                    </TableCell>
+                    <TableCell sx={{ minWidth: 240 }}>
+                      <CapacityBar
+                        liveBytes={pool.live_bytes}
+                        usedBytes={pool.used_bytes}
+                        logicalLiveBytes={pool.logical_live_bytes}
+                        deadBytes={pool.dead_bytes}
+                        totalBytes={pool.total_capacity_bytes}
+                        compact
+                      />
+                    </TableCell>
+                    {isFullAccess && (
+                      <TableCell align="right" sx={{ whiteSpace: 'nowrap' }}>
+                        <Tooltip title={t('common.edit')}>
+                          <IconButton
+                            size="small"
+                            aria-label={t('common.edit')}
+                            onClick={() => {
+                              setEditing(pool);
+                              setDialogOpen(true);
+                            }}
+                          >
+                            <EditOutlinedIcon fontSize="small" />
+                          </IconButton>
+                        </Tooltip>
+                        <Tooltip title={t('common.delete')}>
+                          <IconButton
+                            size="small"
+                            color="error"
+                            aria-label={t('common.delete')}
+                            onClick={() => setDeleteTarget(pool)}
+                          >
+                            <DeleteOutlineIcon fontSize="small" />
+                          </IconButton>
+                        </Tooltip>
+                      </TableCell>
+                    )}
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          </TableContainer>
         )}
       </Card>
 

@@ -32,20 +32,29 @@ function KpiCard({
 }) {
   return (
     <Card sx={{ height: '100%' }}>
-      <CardContent>
-        <Typography variant="caption" color="text.secondary" sx={{ textTransform: 'uppercase' }}>
-          {label}
-        </Typography>
-        <Typography variant="h4" sx={{ mt: 0.75, mb: 1, fontVariantNumeric: 'tabular-nums' }}>
-          {value}
-        </Typography>
-        {progress !== undefined && (
-          <LinearProgress
-            variant="determinate"
-            value={progress}
-            sx={{ height: 6, borderRadius: 99, mb: 1 }}
-          />
-        )}
+      <CardContent
+        sx={{
+          height: '100%',
+          display: 'flex',
+          flexDirection: 'column',
+          justifyContent: 'space-between',
+        }}
+      >
+        <Box>
+          <Typography variant="caption" color="text.secondary" sx={{ textTransform: 'uppercase' }}>
+            {label}
+          </Typography>
+          <Typography variant="h4" sx={{ mt: 0.75, mb: 1, fontVariantNumeric: 'tabular-nums' }}>
+            {value}
+          </Typography>
+          {progress !== undefined && (
+            <LinearProgress
+              variant="determinate"
+              value={progress}
+              sx={{ height: 6, borderRadius: 99, mb: 1 }}
+            />
+          )}
+        </Box>
         <Typography variant="caption" color="text.secondary">
           {footer}
         </Typography>
@@ -59,9 +68,13 @@ export function OverviewPage() {
   const fetchOverview = useCallback((signal: AbortSignal) => api.getOverview(signal), []);
   const { data, loading, error, clearError, reload } = usePollingQuery(fetchOverview, 4000);
 
-  const activeTaskCount =
-    data?.recent_tasks.filter((tk) => tk.status === 'queued' || tk.status === 'running').length ??
-    0;
+  const activeTasks =
+    data?.recent_tasks.filter((tk) => tk.status === 'queued' || tk.status === 'running') ?? [];
+  const overviewTasks =
+    data?.recent_tasks.filter(
+      (tk) => tk.status === 'queued' || tk.status === 'running' || tk.download_ready,
+    ) ?? [];
+  const activeTaskCount = activeTasks.length;
   const stagingUsed = data ? Math.max(0, data.staging.total_bytes - data.staging.free_bytes) : 0;
   const stagingPct = data ? formatPercent(stagingUsed, data.staging.total_bytes) : 0;
 
@@ -90,6 +103,7 @@ export function OverviewPage() {
               display: 'grid',
               gap: 2,
               gridTemplateColumns: { xs: '1fr', sm: 'repeat(2, 1fr)', lg: 'repeat(4, 1fr)' },
+              gridAutoRows: '1fr',
             }}
           >
             <KpiCard
@@ -128,22 +142,27 @@ export function OverviewPage() {
               <Typography variant="subtitle1" sx={{ mb: 1.5 }}>
                 {t('overview.drivesTitle')}
               </Typography>
-              <Stack
-                direction={{ xs: 'column', sm: 'row' }}
-                spacing={1.5}
-                flexWrap="wrap"
-                useFlexGap
+              <Box
+                sx={{
+                  display: 'grid',
+                  gap: 1.5,
+                  gridTemplateColumns: { xs: '1fr', sm: 'repeat(2, 1fr)' },
+                  gridAutoRows: '1fr',
+                }}
               >
                 {data.drives.map((drv) => (
                   <Box
                     key={drv.id}
                     sx={{
+                      height: '100%',
+                      minHeight: 104,
                       p: 1.5,
-                      minWidth: 240,
                       border: 1,
                       borderColor: 'divider',
                       borderRadius: 1.5,
-                      flex: '1 1 240px',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      justifyContent: 'space-between',
                     }}
                   >
                     <Stack direction="row" justifyContent="space-between" alignItems="center">
@@ -158,18 +177,19 @@ export function OverviewPage() {
                       variant="caption"
                       color="text.secondary"
                       display="block"
+                      noWrap
                       sx={{ mt: 0.75 }}
                     >
                       {drv.device}
                     </Typography>
                     <Typography variant="body2" sx={{ mt: 0.5 }}>
                       {drv.loaded
-                        ? t('overview.driveLoaded', { tag: drv.volume_tag, slot: drv.source_slot })
+                        ? t('overview.driveLoaded', { tag: drv.volume_tag })
                         : t('overview.driveEmpty')}
                     </Typography>
                   </Box>
                 ))}
-              </Stack>
+              </Box>
             </CardContent>
           </Card>
 
@@ -187,7 +207,7 @@ export function OverviewPage() {
                 </Button>
               </Stack>
               <TasksTable
-                tasks={data.recent_tasks.slice(0, 8)}
+                tasks={overviewTasks.slice(0, 8)}
                 emptyMessage={t('overview.noTasks')}
                 compact
                 onDownload={(taskId) => void triggerTaskDownload(taskId)}
@@ -208,6 +228,7 @@ export function OverviewPage() {
                     display: 'grid',
                     gap: 2,
                     gridTemplateColumns: { xs: '1fr', md: 'repeat(2, 1fr)' },
+                    gridAutoRows: '1fr',
                   }}
                 >
                   {data.pools.map((pool) => (
@@ -216,10 +237,14 @@ export function OverviewPage() {
                       component={RouterLink}
                       to={`/pools/${encodeURIComponent(pool.name)}`}
                       sx={{
+                        height: '100%',
                         p: 2,
                         border: 1,
                         borderColor: 'divider',
                         borderRadius: 1.5,
+                        display: 'flex',
+                        flexDirection: 'column',
+                        justifyContent: 'space-between',
                         textDecoration: 'none',
                         color: 'inherit',
                         '&:hover': { borderColor: 'primary.main' },
@@ -240,6 +265,8 @@ export function OverviewPage() {
                       <CapacityBar
                         liveBytes={pool.live_bytes}
                         usedBytes={pool.used_bytes}
+                        logicalLiveBytes={pool.logical_live_bytes}
+                        deadBytes={pool.dead_bytes}
                         totalBytes={pool.total_capacity_bytes}
                       />
                     </Box>

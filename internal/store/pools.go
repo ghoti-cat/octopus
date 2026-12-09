@@ -18,20 +18,29 @@ SELECT p.id, p.name, p.description, p.compression, p.auto_evict_oldest, p.create
 	(SELECT COUNT(*) FROM files f WHERE f.pool_id = p.id AND f.status = 'stored'),
 	(SELECT COALESCE(SUM(t.capacity_bytes), 0) FROM tapes t WHERE t.pool_id = p.id),
 	(SELECT COALESCE(SUM(t.used_bytes), 0) FROM tapes t WHERE t.pool_id = p.id),
-	(SELECT COALESCE(SUM(t.live_bytes), 0) FROM tapes t WHERE t.pool_id = p.id)
+	(SELECT COALESCE(SUM(t.live_bytes), 0) FROM tapes t WHERE t.pool_id = p.id),
+	(SELECT COALESCE(SUM(ff.size_bytes), 0) FROM file_fragments ff
+		JOIN files f ON f.id = ff.file_id
+		JOIN tapes t ON t.volume_tag = ff.volume_tag
+		WHERE t.pool_id = p.id AND f.status IN ` + liveStatuses + `),
+	(SELECT COUNT(*) FROM file_fragments ff
+		JOIN files f ON f.id = ff.file_id
+		JOIN tapes t ON t.volume_tag = ff.volume_tag
+		WHERE t.pool_id = p.id AND f.status IN ` + liveStatuses + `)
 FROM pools p`
 
 func scanPool(row interface{ Scan(...any) error }) (Pool, error) {
 	var p Pool
 	var created, updated int64
+	var liveFrags int
 	err := row.Scan(&p.ID, &p.Name, &p.Description, &p.Compression, &p.AutoEvictOldest, &created, &updated,
-		&p.TapeCount, &p.FileCount, &p.TotalCapacityBytes, &p.UsedBytes, &p.LiveBytes)
+		&p.TapeCount, &p.FileCount, &p.TotalCapacityBytes, &p.UsedBytes, &p.LiveBytes, &p.LogicalLiveBytes, &liveFrags)
 	if err != nil {
 		return Pool{}, err
 	}
 	p.CreatedAt = fromNanos(created)
 	p.UpdatedAt = fromNanos(updated)
-	p.DeadBytes = max(0, p.UsedBytes-p.LiveBytes)
+	p.DeadBytes = max(0, p.UsedBytes-p.LiveBytes-int64(liveFrags)*FragmentOverheadBytes)
 	return p, nil
 }
 

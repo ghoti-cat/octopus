@@ -4,7 +4,7 @@ export const enMessages = {
   'nav.overview': 'Overview',
   'nav.pools': 'Storage Pools',
   'nav.tasks': 'Tasks Queue',
-  'nav.hardware': 'Hardware & Tapes',
+  'nav.hardware': 'Tape Library',
   'nav.logs': 'Operation Logs',
   'nav.keys': 'API Keys',
 
@@ -80,6 +80,7 @@ export const enMessages = {
   'taskType.reorganize_pool': 'Reorganize Pool',
   'taskType.load_tape': 'Load Tape',
   'taskType.unload_tape': 'Unload Tape',
+  'taskType.sync_hardware': 'Sync Hardware',
 
   // Task Stages
   'taskStage.queued': 'Queued',
@@ -87,6 +88,7 @@ export const enMessages = {
   'taskStage.waiting_for_drive': 'Waiting for Drive',
   'taskStage.loading_tape': 'Loading Cartridge',
   'taskStage.unloading_tape': 'Unloading Cartridge',
+  'taskStage.syncing_hardware': 'Syncing Hardware',
   'taskStage.evicting_oldest': 'Evicting Oldest Files',
   'taskStage.writing': 'Writing to Tape',
   'taskStage.reading': 'Reading from Tape',
@@ -126,9 +128,9 @@ export const enMessages = {
   'overview.driveIdle': 'Idle',
   'overview.driveBusy': 'Busy',
   'overview.driveEmpty': 'Empty',
-  'overview.driveLoaded': 'Loaded: {{tag}} (Slot {{slot}})',
-  'overview.recentTasksTitle': 'Active & Recent Tasks',
-  'overview.noTasks': 'No tasks recorded yet.',
+  'overview.driveLoaded': 'Loaded: {{tag}}',
+  'overview.recentTasksTitle': 'Active Tasks',
+  'overview.noTasks': 'No active tasks in queue.',
   'overview.poolsSummaryTitle': 'Pool Capacity Summary',
   'overview.noPools': 'No storage pools configured yet.',
   'overview.viewAllTasks': 'View all tasks',
@@ -155,7 +157,7 @@ export const enMessages = {
     'Configures tape drive hardware compression before writing fragments. Turn off for already-compressed streams like .vma.zst or H.265 video.',
   'pools.form.evictLabel': 'Auto-Evict Oldest Files (FIFO)',
   'pools.form.evictHelp':
-    'When all pool tapes are full, automatically evicts oldest files until a full cartridge has zero live data, then resets it to Blank for BOT reuse.',
+    'When all pool tapes are full, automatically evicts the oldest files in chronological order.',
   'pools.form.tapesLabel': 'Initial Tape Set (Optional)',
   'pools.form.tapesHelp':
     'Optionally assign online, labeled, unassigned cartridges to this pool immediately.',
@@ -170,8 +172,11 @@ export const enMessages = {
     'This pool has no cartridges assigned yet. Add at least one labeled cartridge before archiving files onto tape.',
   'poolDetail.addTapesShortcut': 'Go to Tape Set',
   'poolDetail.reorgShortcut': 'Reorganize Tapes',
-  'poolDetail.stat.live': 'Live {{value}}',
-  'poolDetail.stat.dead': 'Dead {{value}}',
+  'poolDetail.stat.live': 'Used {{value}}',
+  'poolDetail.stat.liveCompressed': 'Used {{used}} (Original {{original}} · {{ratio}}x)',
+  'poolDetail.stat.liveCompressedNoRatio': 'Used {{used}} (Original {{original}})',
+  'poolDetail.stat.dead': 'Reclaimable {{value}}',
+  'poolDetail.stat.free': 'Free {{value}}',
 
   // Tape Set
   'poolTapes.title': 'Tape Set',
@@ -243,13 +248,22 @@ export const enMessages = {
   'files.empty': 'No files or folders at this location.',
   'files.col.name': 'Name',
   'files.col.size': 'Size',
+  'files.compressedSize': 'Compressed {{value}}',
   'files.col.fragments': 'Fragments',
   'files.col.availability': 'Availability',
   'files.col.storedAt': 'Stored',
   'files.folderSummary': '{{count}} file(s)',
   'files.available': 'Available',
   'files.unavailable': 'Unavailable',
+  'files.pendingArchive': 'Pending Archive',
+  'files.pendingArchiveTooltip': 'Queued or writing to tape; available for restore once stored.',
+  'files.archiveFailed': 'Archive Failed',
+  'files.archiveFailedTooltip': 'Archiving to tape failed.',
+  'files.incompleteTooltip': 'One or more tape fragments are missing.',
   'files.unavailableTooltip': 'Missing or damaged tape(s): {{volumes}}',
+  'files.dropToUpload': 'Drop file(s) here to upload to {{folder}}',
+  'files.dropUploading':
+    'Uploading {{name}} ({{index}}/{{total}})… {{loaded}} / {{totalBytes}} ({{speed}})',
   'files.inspect': 'Inspect',
   'files.restore': 'Restore',
   'files.restoreTooltip': 'Stage file from tape to local disk for download',
@@ -270,11 +284,11 @@ export const enMessages = {
   'upload.objectKeyLabel': 'Target Path (Object Key)',
   'upload.objectKeyHelper':
     'Use "/" separators to organize virtual folders (e.g. pve/node1/vm-101.vma.zst).',
-  'upload.startButton': 'Start Streaming Upload',
-  'upload.uploading': 'Streaming to staging… {{loaded}} / {{total}} ({{speed}})',
+  'upload.startButton': 'Start Upload',
+  'upload.uploading': 'Uploading to staging… {{loaded}} / {{total}} ({{speed}})',
   'upload.cancelUpload': 'Cancel Upload',
   'upload.note':
-    'Files stream directly from disk via XMLHttpRequest without loading into browser memory, then archive asynchronously onto pool tapes.',
+    'Files upload directly to server staging, then archive asynchronously onto pool tapes.',
 
   // Fragment Inspector Drawer
   'fragments.title': 'File Details & Tape Fragments',
@@ -282,13 +296,15 @@ export const enMessages = {
   'fragments.sha256': 'SHA-256 Digest',
   'fragments.contentType': 'Content Type',
   'fragments.compression': 'Compression',
+  'fragments.storedSize': 'Compressed Size',
   'fragments.availability': 'Availability',
   'fragments.tableTitle': 'Physical Tape Fragments',
   'fragments.col.index': '#',
   'fragments.col.volumeTag': 'VolumeTag',
   'fragments.col.tapeFile': 'Tape File #',
   'fragments.col.offset': 'Byte Offset',
-  'fragments.col.size': 'Fragment Size',
+  'fragments.col.size': 'Original Size',
+  'fragments.col.compressedSize': 'Compressed',
   'fragments.col.sha256': 'Fragment SHA-256',
 
   // Tasks Page
@@ -304,14 +320,15 @@ export const enMessages = {
   'tasks.col.device': 'Drive / Tape',
   'tasks.download': 'Download',
   'tasks.cancel': 'Cancel',
-  'tasks.empty': 'No tasks match the selected filters.',
+  'tasks.empty': 'No active tasks in queue.',
+  'tasks.readyDownloadsTitle': 'Ready for Download',
 
-  // Hardware & Tapes Page
-  'hardware.title': 'Hardware & Tapes',
+  // Tape Library Page
+  'hardware.title': 'Tape Library',
   'hardware.subtitle': 'Tape slots, tape drives, media validation, and catalog recovery.',
   'hardware.syncButton': 'Sync Hardware',
   'hardware.driver': 'Driver',
-  'hardware.changer': 'Changer Device',
+  'hardware.changer': 'Tape Library Device',
   'hardware.drivesTitle': 'Tape Drives',
   'hardware.load': 'Load',
   'hardware.loadIntoDrive': 'Load into {{drive}}',
@@ -372,6 +389,7 @@ export const enMessages = {
   'logAction.task.reorganize_pool': 'Reorganize Pool Task',
   'logAction.task.load_tape': 'Load Tape Task',
   'logAction.task.unload_tape': 'Unload Tape Task',
+  'logAction.task.sync_hardware': 'Sync Hardware Task',
   'logAction.key.create': 'Create API Key',
   'logAction.key.delete': 'Revoke API Key',
 

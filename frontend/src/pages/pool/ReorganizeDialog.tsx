@@ -139,6 +139,7 @@ export function ReorganizeDialog({ open, poolName, onClose, onStarted }: Reorgan
                   display: 'grid',
                   gap: 1.5,
                   gridTemplateColumns: { xs: '1fr', sm: 'repeat(2, 1fr)', md: 'repeat(4, 1fr)' },
+                  gridAutoRows: '1fr',
                 }}
               >
                 {[

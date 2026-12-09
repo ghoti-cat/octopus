@@ -1,6 +1,7 @@
 package tape
 
 import (
+	"compress/flate"
 	"context"
 	"encoding/json"
 	"errors"
@@ -310,14 +311,19 @@ func (l *MockLibrary) InsertCartridge(slot int, volumeTag string) error {
 // MockDrive is a virtual drive of a MockLibrary. Its position is a tape file
 // number; all state is guarded by the library mutex.
 type MockDrive struct {
-	lib         *MockLibrary
-	cfg         MockDriveConfig
-	fileNumber  int
-	pending     bool // a tape file was opened for write and not yet terminated
-	compression bool
+	lib           *MockLibrary
+	cfg           MockDriveConfig
+	fileNumber    int
+	pending       bool // a tape file was opened for write and not yet terminated
+	compression   bool
+	bytesFromHost int64
+	bytesToMedium int64
 }
 
-var _ Drive = (*MockDrive)(nil)
+var (
+	_ Drive              = (*MockDrive)(nil)
+	_ WriteStatsProvider = (*MockDrive)(nil)
+)
 
 // ID returns the configured drive identifier.
 func (d *MockDrive) ID() string { return d.cfg.ID }
@@ -502,6 +508,20 @@ func (d *MockDrive) WriteEOF(ctx context.Context, count int) error {
 	})
 }
 
+// WriteStats reports simulated cumulative host and medium byte counters.
+func (d *MockDrive) WriteStats(ctx context.Context) (WriteStats, error) {
+	if err := ctx.Err(); err != nil {
+		return WriteStats{}, err
+	}
+	d.lib.mu.Lock()
+	defer d.lib.mu.Unlock()
+	return WriteStats{
+		Supported:     true,
+		BytesFromHost: d.bytesFromHost,
+		BytesToMedium: d.bytesToMedium,
+	}, nil
+}
+
 // OpenWrite starts a new tape file at the current position, discarding that
 // file and every later one (overwriting from BOT reuses the whole tape).
 func (d *MockDrive) OpenWrite(ctx context.Context) (io.WriteCloser, error) {
@@ -520,7 +540,12 @@ func (d *MockDrive) OpenWrite(ctx context.Context) (io.WriteCloser, error) {
 			return fmt.Errorf("tape: open mock tape file: %w", err)
 		}
 		d.pending = true
-		w = &mockWriter{f: f, used: used, capacity: d.lib.cfg.TapeCapacityBytes}
+		mw := &mockWriter{f: f, drive: d, used: used, capacity: d.lib.cfg.TapeCapacityBytes}
+		if d.compression {
+			mw.compCounter = &byteCounter{}
+			mw.compWriter, _ = flate.NewWriter(mw.compCounter, flate.BestSpeed)
+		}
+		w = mw
 		return nil
 	})
 	return w, err
@@ -546,10 +571,21 @@ func (d *MockDrive) OpenRead(ctx context.Context) (io.ReadCloser, error) {
 	return r, err
 }
 
+type byteCounter struct{ n int64 }
+
+func (c *byteCounter) Write(p []byte) (int, error) {
+	c.n += int64(len(p))
+	return len(p), nil
+}
+
 type mockWriter struct {
-	f        *os.File
-	used     int64
-	capacity int64
+	f           *os.File
+	drive       *MockDrive
+	used        int64
+	capacity    int64
+	hostWritten int64
+	compCounter *byteCounter
+	compWriter  *flate.Writer
 }
 
 // Write writes whole blocks only, failing with ENOSPC once the block would
@@ -560,10 +596,28 @@ func (w *mockWriter) Write(p []byte) (int, error) {
 	}
 	n, err := w.f.Write(p)
 	w.used += int64(n)
+	w.hostWritten += int64(n)
+	if w.compWriter != nil && n > 0 {
+		_, _ = w.compWriter.Write(p[:n])
+	}
 	return n, err
 }
 
-func (w *mockWriter) Close() error { return w.f.Close() }
+func (w *mockWriter) Close() error {
+	mediumWritten := w.hostWritten
+	if w.compWriter != nil {
+		_ = w.compWriter.Close()
+		mediumWritten = min(w.hostWritten, max(1, w.compCounter.n))
+		if w.hostWritten == 0 {
+			mediumWritten = 0
+		}
+	}
+	w.drive.lib.mu.Lock()
+	w.drive.bytesFromHost += w.hostWritten
+	w.drive.bytesToMedium += mediumWritten
+	w.drive.lib.mu.Unlock()
+	return w.f.Close()
+}
 
 type mockReader struct {
 	f          *os.File

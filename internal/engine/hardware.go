@@ -345,6 +345,21 @@ func pickUnloadSlot(st *tape.ChangerStatus, source int) int {
 	return 0
 }
 
+// SubmitSyncHardware queues an asynchronous sync_hardware task that refreshes
+// the changer element map and reconciles tape locations in SQLite.
+func (e *Engine) SubmitSyncHardware(ctx context.Context) (store.Task, error) {
+	return e.createTask(ctx, store.Task{
+		Type:  store.TaskTypeSyncHardware,
+		Stage: "queued",
+	})
+}
+
+func (e *Engine) runSyncHardware(ctx context.Context, task store.Task) error {
+	e.setStage(ctx, task.ID, "syncing_hardware")
+	_, err := e.SyncHardware(ctx)
+	return err
+}
+
 // SubmitLoadDrive validates the request and queues an asynchronous load_tape
 // task on driveID from slot. If another cartridge is mounted when the task
 // executes, it is unloaded to its source slot automatically.

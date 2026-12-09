@@ -120,12 +120,17 @@ func (s *Server) handleHardware(w http.ResponseWriter, r *http.Request, _ store.
 }
 
 func (s *Server) handleHardwareSync(w http.ResponseWriter, r *http.Request, key store.APIKey) error {
-	hw, err := s.engine.SyncHardware(r.Context())
+	task, err := s.engine.SubmitSyncHardware(r.Context())
 	if err != nil {
 		return err
 	}
-	s.audit(r, key, "hardware.sync", "hardware", hw.Changer.Device, "succeeded", "")
-	return s.writeHardware(w, r, hw)
+	target := s.opts.ChangerDevice
+	if target == "" {
+		target = "hardware"
+	}
+	s.audit(r, key, "hardware.sync", "hardware", target, "task="+task.ID)
+	writeJSON(w, http.StatusAccepted, map[string]any{"task": task})
+	return nil
 }
 
 type slotRequest struct {
@@ -145,7 +150,7 @@ func (s *Server) handleLoad(w http.ResponseWriter, r *http.Request, key store.AP
 	if err != nil {
 		return err
 	}
-	s.audit(r, key, "hardware.load", "drive", driveID, "queued",
+	s.audit(r, key, "hardware.load", "drive", driveID,
 		fmt.Sprintf("slot=%d tape=%s task=%s", req.Slot, task.VolumeTag, task.ID))
 	writeJSON(w, http.StatusAccepted, map[string]any{"task": task})
 	return nil
@@ -165,7 +170,7 @@ func (s *Server) handleUnload(w http.ResponseWriter, r *http.Request, key store.
 	if task.VolumeTag != "" {
 		detail = fmt.Sprintf("tape=%s %s", task.VolumeTag, detail)
 	}
-	s.audit(r, key, "hardware.unload", "drive", driveID, "queued", detail)
+	s.audit(r, key, "hardware.unload", "drive", driveID, detail)
 	writeJSON(w, http.StatusAccepted, map[string]any{"task": task})
 	return nil
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"time"
 )
 
 const (
@@ -77,4 +78,15 @@ func (s *Store) ListLogs(ctx context.Context, f LogFilter) ([]OperationLog, erro
 		logs = append(logs, l)
 	}
 	return logs, rows.Err()
+}
+
+// PruneOldLogs deletes operation_logs created strictly before cutoff and
+// returns how many rows were removed.
+func (s *Store) PruneOldLogs(ctx context.Context, cutoff time.Time) (int, error) {
+	res, err := s.db.ExecContext(ctx, `DELETE FROM operation_logs WHERE created_at < ?`, toNanos(cutoff))
+	if err != nil {
+		return 0, fmt.Errorf("prune operation logs: %w", err)
+	}
+	n, err := res.RowsAffected()
+	return int(n), err
 }

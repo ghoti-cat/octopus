@@ -43,7 +43,7 @@ func (s *Server) handleCreatePool(w http.ResponseWriter, r *http.Request, key st
 	if len(in.VolumeTags) > 0 {
 		detail = "tapes=" + strings.Join(in.VolumeTags, ",")
 	}
-	s.audit(r, key, "pool.create", "pool", p.Name, "succeeded", detail)
+	s.audit(r, key, "pool.create", "pool", p.Name, detail)
 	writeJSON(w, http.StatusCreated, p)
 	return nil
 }
@@ -77,7 +77,7 @@ func (s *Server) handleUpdatePool(w http.ResponseWriter, r *http.Request, key st
 	if err != nil {
 		return err
 	}
-	s.audit(r, key, "pool.update", "pool", p.Name, "succeeded", "")
+	s.audit(r, key, "pool.update", "pool", p.Name, "")
 	writeJSON(w, http.StatusOK, p)
 	return nil
 }
@@ -90,7 +90,7 @@ func (s *Server) handleDeletePool(w http.ResponseWriter, r *http.Request, key st
 	if err := s.store.DeletePool(r.Context(), p.ID); err != nil {
 		return err
 	}
-	s.audit(r, key, "pool.delete", "pool", p.Name, "succeeded", "")
+	s.audit(r, key, "pool.delete", "pool", p.Name, "")
 	w.WriteHeader(http.StatusNoContent)
 	return nil
 }
@@ -113,7 +113,7 @@ func (s *Server) handleAssignTapes(w http.ResponseWriter, r *http.Request, key s
 	if err != nil {
 		return err
 	}
-	s.audit(r, key, "pool.add_tapes", "pool", p.Name, "succeeded", strings.Join(req.VolumeTags, ","))
+	s.audit(r, key, "pool.add_tapes", "pool", p.Name, strings.Join(req.VolumeTags, ","))
 	writeJSON(w, http.StatusOK, map[string]any{"tapes": tapes})
 	return nil
 }
@@ -188,7 +188,7 @@ func (s *Server) handleRemovePoolTape(w http.ResponseWriter, r *http.Request, ke
 	if _, err := s.store.RemoveTapeFromPoolConfirmed(r.Context(), p.ID, t.VolumeTag); err != nil {
 		return err
 	}
-	s.audit(r, key, "pool.remove_tape", "tape", t.VolumeTag, "succeeded", "pool="+p.Name)
+	s.audit(r, key, "pool.remove_tape", "tape", t.VolumeTag, "pool="+p.Name)
 	w.WriteHeader(http.StatusNoContent)
 	return nil
 }
@@ -236,7 +236,7 @@ func (s *Server) handleReorganize(w http.ResponseWriter, r *http.Request, key st
 	if err != nil {
 		return err
 	}
-	s.audit(r, key, "pool.reorganize", "pool", p.Name, "queued", "task="+task.ID)
+	s.audit(r, key, "pool.reorganize", "pool", p.Name, "task="+task.ID)
 	writeJSON(w, http.StatusAccepted, map[string]any{"task": task, "plan": plan})
 	return nil
 }

@@ -23,7 +23,7 @@ const taskColumns = `id, type, pool_id, pool_name, file_id, object_key, target_v
 var (
 	taskTypes = []string{
 		TaskTypeArchive, TaskTypeRestore, TaskTypeScanTape, TaskTypeReorganizePool,
-		TaskTypeLoadTape, TaskTypeUnloadTape,
+		TaskTypeLoadTape, TaskTypeUnloadTape, TaskTypeSyncHardware,
 	}
 	taskStatuses = []string{TaskStatusQueued, TaskStatusRunning, TaskStatusSucceeded, TaskStatusFailed, TaskStatusCancelled}
 )

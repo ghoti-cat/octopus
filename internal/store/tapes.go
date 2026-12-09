@@ -8,10 +8,16 @@ import (
 	"strings"
 )
 
+const effectiveFragBytes = `CASE WHEN ff.compressed_size_bytes > 0 THEN ff.compressed_size_bytes ELSE ff.size_bytes END`
+
 const tapeSelect = `
 SELECT t.volume_tag, COALESCE(t.pool_id, ''), COALESCE(p.name, ''), t.pool_seq, t.media_type, t.status,
 	t.capacity_bytes, t.used_bytes, t.live_bytes, t.next_file_number, t.location_type, t.location_address,
-	t.last_seen_at, t.updated_at
+	t.last_seen_at, t.updated_at,
+	(SELECT COALESCE(SUM(ff.size_bytes), 0) FROM file_fragments ff JOIN files f ON f.id = ff.file_id
+		WHERE ff.volume_tag = t.volume_tag AND f.status IN ` + liveStatuses + `),
+	(SELECT COUNT(*) FROM file_fragments ff JOIN files f ON f.id = ff.file_id
+		WHERE ff.volume_tag = t.volume_tag AND f.status IN ` + liveStatuses + `)
 FROM tapes t LEFT JOIN pools p ON p.id = t.pool_id`
 
 // liveStatuses are file statuses whose fragments count as live tape data.
@@ -31,15 +37,16 @@ func scanTape(row interface{ Scan(...any) error }) (Tape, error) {
 	var t Tape
 	var lastSeen sql.NullInt64
 	var updated int64
+	var liveFrags int
 	err := row.Scan(&t.VolumeTag, &t.PoolID, &t.PoolName, &t.PoolSeq, &t.MediaType, &t.StoredStatus,
 		&t.CapacityBytes, &t.UsedBytes, &t.LiveBytes, &t.NextFileNumber, &t.LocationType, &t.LocationAddress,
-		&lastSeen, &updated)
+		&lastSeen, &updated, &t.LogicalLiveBytes, &liveFrags)
 	if err != nil {
 		return Tape{}, err
 	}
 	t.LastSeenAt = fromNullNanos(lastSeen)
 	t.UpdatedAt = fromNanos(updated)
-	t.DeadBytes = max(0, t.UsedBytes-t.LiveBytes)
+	t.DeadBytes = max(0, t.UsedBytes-t.LiveBytes-int64(liveFrags)*FragmentOverheadBytes)
 	t.Status = t.StoredStatus
 	online := t.LocationType != LocationOffline
 	if !online && t.StoredStatus != TapeStatusDamaged {
@@ -54,21 +61,100 @@ func queryTapes(ctx context.Context, q querier, where string, args ...any) ([]Ta
 	if err != nil {
 		return nil, err
 	}
-	defer closeQuietly(rows)
 	tapes := []Tape{}
 	for rows.Next() {
 		t, err := scanTape(rows)
 		if err != nil {
+			_ = rows.Close()
 			return nil, err
 		}
 		tapes = append(tapes, t)
 	}
-	return tapes, rows.Err()
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if err := attachTapeSegments(ctx, q, tapes); err != nil {
+		return nil, err
+	}
+	return tapes, nil
+}
+
+func appendSegment(segs []TapeSegment, kind string, bytes int64) []TapeSegment {
+	if bytes <= 0 {
+		return segs
+	}
+	if n := len(segs); n > 0 && segs[n-1].Kind == kind {
+		segs[n-1].Bytes += bytes
+		return segs
+	}
+	return append(segs, TapeSegment{Kind: kind, Bytes: bytes})
+}
+
+func loadTapeSegmentChunk(ctx context.Context, q querier, tags []string, byTag map[string][]TapeSegment) error {
+	rows, err := q.QueryContext(ctx, `SELECT ff.volume_tag, `+effectiveFragBytes+`, f.status
+		FROM file_fragments ff JOIN files f ON f.id = ff.file_id
+		WHERE ff.volume_tag IN (`+placeholders(len(tags))+`)
+		ORDER BY ff.volume_tag, ff.tape_file_number, ff.id`, stringArgs(tags)...)
+	if err != nil {
+		return fmt.Errorf("query tape segments: %w", err)
+	}
+	defer closeQuietly(rows)
+	for rows.Next() {
+		var tag, status string
+		var size int64
+		if err := rows.Scan(&tag, &size, &status); err != nil {
+			return fmt.Errorf("scan tape segment: %w", err)
+		}
+		kind := "reclaimable"
+		if status == FileStatusStored || status == FileStatusArchiving {
+			kind = "live"
+		}
+		byTag[tag] = appendSegment(byTag[tag], kind, size+FragmentOverheadBytes)
+	}
+	return rows.Err()
+}
+
+func attachTapeSegments(ctx context.Context, q querier, tapes []Tape) error {
+	if len(tapes) == 0 {
+		return nil
+	}
+	tags := make([]string, len(tapes))
+	for i := range tapes {
+		tapes[i].Segments = []TapeSegment{}
+		tags[i] = tapes[i].VolumeTag
+	}
+	byTag := map[string][]TapeSegment{}
+	for chunk := range slices.Chunk(tags, fragmentChunk) {
+		if err := loadTapeSegmentChunk(ctx, q, chunk, byTag); err != nil {
+			return err
+		}
+	}
+	for i := range tapes {
+		segs := byTag[tapes[i].VolumeTag]
+		var covered int64
+		for _, seg := range segs {
+			covered += seg.Bytes
+		}
+		segs = appendSegment(segs, "reclaimable", tapes[i].UsedBytes-covered)
+		if segs != nil {
+			tapes[i].Segments = segs
+		}
+	}
+	return nil
 }
 
 func getTape(ctx context.Context, q querier, tag string) (Tape, error) {
-	t, err := scanTape(q.QueryRowContext(ctx, tapeSelect+` WHERE t.volume_tag = ?`, tag))
-	return t, notFound(err, "tape "+tag)
+	tapes, err := queryTapes(ctx, q, `WHERE t.volume_tag = ?`, tag)
+	if err != nil {
+		return Tape{}, err
+	}
+	if len(tapes) == 0 {
+		return Tape{}, fmt.Errorf("tape %s: %w", tag, ErrNotFound)
+	}
+	return tapes[0], nil
 }
 
 // isDataTag reports whether tag is a labeled, non-cleaning volume tag.
@@ -298,7 +384,7 @@ func recomputeLive(ctx context.Context, q querier, tags []string) error {
 		return nil
 	}
 	_, err := q.ExecContext(ctx, `UPDATE tapes SET live_bytes = (
-			SELECT COALESCE(SUM(ff.size_bytes), 0) FROM file_fragments ff JOIN files f ON f.id = ff.file_id
+			SELECT COALESCE(SUM(`+effectiveFragBytes+`), 0) FROM file_fragments ff JOIN files f ON f.id = ff.file_id
 			WHERE ff.volume_tag = tapes.volume_tag AND f.status IN `+liveStatuses+`)
 		WHERE volume_tag IN (`+placeholders(len(tags))+`)`, stringArgs(tags)...)
 	if err != nil {

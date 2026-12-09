@@ -73,7 +73,7 @@ describe('role-based navigation', () => {
     renderWithAuth('/');
 
     await waitFor(() => {
-      expect(screen.getByText('Hardware & Tapes')).toBeInTheDocument();
+      expect(screen.getByText('Tape Library')).toBeInTheDocument();
     });
     expect(screen.getByRole('link', { name: 'Operation Logs' })).toBeInTheDocument();
     expect(screen.getByRole('link', { name: 'API Keys' })).toBeInTheDocument();
@@ -114,7 +114,7 @@ describe('role-based navigation', () => {
     await waitFor(() => {
       expect(screen.getByRole('link', { name: 'Storage Pools' })).toBeInTheDocument();
     });
-    expect(screen.queryByText('Hardware & Tapes')).not.toBeInTheDocument();
+    expect(screen.queryByText('Tape Library')).not.toBeInTheDocument();
     expect(screen.queryByText('Operation Logs')).not.toBeInTheDocument();
     expect(screen.queryByText('API Keys')).not.toBeInTheDocument();
   });

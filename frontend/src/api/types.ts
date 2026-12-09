@@ -29,11 +29,17 @@ export interface Pool {
   total_capacity_bytes: number;
   used_bytes: number;
   live_bytes: number;
+  logical_live_bytes?: number;
   dead_bytes: number;
 }
 
 export type TapeStatus = 'blank' | 'writable' | 'full' | 'damaged' | 'offline';
 export type TapeLocationType = 'slot' | 'drive' | 'import_export' | 'offline';
+
+export interface TapeSegment {
+  kind: 'live' | 'reclaimable';
+  bytes: number;
+}
 
 export interface Tape {
   volume_tag: string;
@@ -45,7 +51,9 @@ export interface Tape {
   capacity_bytes: number;
   used_bytes: number;
   live_bytes: number;
+  logical_live_bytes?: number;
   dead_bytes: number;
+  segments?: TapeSegment[];
   next_file_number: number;
   location_type: TapeLocationType;
   location_address: number;
@@ -92,7 +100,13 @@ export interface TapeCounts {
 }
 
 export type TaskType =
-  'archive' | 'restore' | 'scan_tape' | 'reorganize_pool' | 'load_tape' | 'unload_tape';
+  | 'archive'
+  | 'restore'
+  | 'scan_tape'
+  | 'reorganize_pool'
+  | 'load_tape'
+  | 'unload_tape'
+  | 'sync_hardware';
 export type TaskStatus = 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled';
 
 export interface Task {
@@ -143,6 +157,7 @@ export interface FileFragment {
   tape_file_number: number;
   fragment_offset: number;
   size_bytes: number;
+  compressed_size_bytes?: number;
   fragment_sha256: string;
   created_at: string;
 }
@@ -153,6 +168,7 @@ export interface FileRecord {
   pool_name: string;
   object_key: string;
   size_bytes: number;
+  stored_size_bytes?: number;
   sha256: string;
   content_type: string;
   compression: boolean;

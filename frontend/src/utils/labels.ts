@@ -17,6 +17,7 @@ const STAGE_KEYS: Record<string, TranslationKey> = {
   waiting_for_drive: 'taskStage.waiting_for_drive',
   loading_tape: 'taskStage.loading_tape',
   unloading_tape: 'taskStage.unloading_tape',
+  syncing_hardware: 'taskStage.syncing_hardware',
   evicting_oldest: 'taskStage.evicting_oldest',
   writing: 'taskStage.writing',
   reading: 'taskStage.reading',
@@ -56,6 +57,7 @@ const LOG_ACTION_KEYS: Record<string, TranslationKey> = {
   'task.reorganize_pool': 'logAction.task.reorganize_pool',
   'task.load_tape': 'logAction.task.load_tape',
   'task.unload_tape': 'logAction.task.unload_tape',
+  'task.sync_hardware': 'logAction.task.sync_hardware',
   'key.create': 'logAction.key.create',
   'key.delete': 'logAction.key.delete',
 };

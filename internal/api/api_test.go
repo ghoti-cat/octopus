@@ -423,7 +423,9 @@ func TestRestoreDownloadAndMissingTape(t *testing.T) {
 	if err := e.lib.RemoveCartridge("OCT002L6"); err != nil {
 		t.Fatal(err)
 	}
-	e.expect(http.StatusOK, adminKey, "POST", "/api/v1/hardware/sync", nil)
+	var sync1 submitted
+	e.expect(http.StatusAccepted, adminKey, "POST", "/api/v1/hardware/sync", nil).decode(t, &sync1)
+	e.waitTask(sync1.Task.ID, store.TaskStatusSucceeded)
 	var rec store.FileRecord
 	e.expect(http.StatusOK, adminKey, "GET", "/api/v1/pools/vm/files/"+f.ID, nil).decode(t, &rec)
 	if rec.Available || !slices.Equal(rec.MissingVolumes, []string{"OCT002L6"}) || len(rec.Fragments) != 2 {
@@ -440,7 +442,9 @@ func TestRestoreDownloadAndMissingTape(t *testing.T) {
 	if err := e.lib.InsertCartridge(2, "OCT002L6"); err != nil {
 		t.Fatal(err)
 	}
-	e.expect(http.StatusOK, adminKey, "POST", "/api/v1/hardware/sync", nil)
+	var sync2 submitted
+	e.expect(http.StatusAccepted, adminKey, "POST", "/api/v1/hardware/sync", nil).decode(t, &sync2)
+	e.waitTask(sync2.Task.ID, store.TaskStatusSucceeded)
 
 	var s submitted
 	e.expect(http.StatusAccepted, adminKey, "POST", "/api/v1/pools/vm/files/"+f.ID+"/restore", nil).decode(t, &s)

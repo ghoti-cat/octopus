@@ -82,7 +82,7 @@ func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request, key store.
 	if err != nil {
 		return err
 	}
-	s.audit(r, key, "file.upload", "file", p.Name+"/"+file.ObjectKey, "queued", "task="+task.ID)
+	s.audit(r, key, "file.upload", "file", p.Name+"/"+file.ObjectKey, "task="+task.ID)
 	writeJSON(w, http.StatusAccepted, map[string]any{"task": task, "file": file})
 	return nil
 }
@@ -150,7 +150,7 @@ func (s *Server) handleDeleteFile(w http.ResponseWriter, r *http.Request, key st
 	if err := s.store.SoftDeleteFile(r.Context(), p.ID, f.ID); err != nil {
 		return err
 	}
-	s.audit(r, key, "file.delete", "file", p.Name+"/"+f.ObjectKey, "succeeded", "")
+	s.audit(r, key, "file.delete", "file", p.Name+"/"+f.ObjectKey, "")
 	w.WriteHeader(http.StatusNoContent)
 	return nil
 }
@@ -164,7 +164,7 @@ func (s *Server) handleRestore(w http.ResponseWriter, r *http.Request, key store
 	if err != nil {
 		return err
 	}
-	s.audit(r, key, "file.restore", "file", p.Name+"/"+f.ObjectKey, "queued", "task="+task.ID)
+	s.audit(r, key, "file.restore", "file", p.Name+"/"+f.ObjectKey, "task="+task.ID)
 	writeJSON(w, http.StatusAccepted, map[string]any{"task": task})
 	return nil
 }
@@ -187,7 +187,7 @@ func (s *Server) handleDeleteFolder(w http.ResponseWriter, r *http.Request, key 
 	if err != nil {
 		return err
 	}
-	s.audit(r, key, "folder.delete", "folder", p.Name+"/"+req.Prefix, "succeeded", fmt.Sprintf("deleted=%d", n))
+	s.audit(r, key, "folder.delete", "folder", p.Name+"/"+req.Prefix, fmt.Sprintf("deleted=%d", n))
 	writeJSON(w, http.StatusOK, map[string]int{"deleted_count": n})
 	return nil
 }

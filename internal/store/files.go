@@ -143,7 +143,7 @@ func attachFragments(ctx context.Context, q querier, files []FileRecord) error {
 
 func loadFragments(ctx context.Context, q querier, ids []string, byFile map[string][]fragmentRow) error {
 	rows, err := q.QueryContext(ctx, `SELECT ff.id, ff.file_id, ff.fragment_index, ff.volume_tag, ff.tape_file_number,
-			ff.fragment_offset, ff.size_bytes, ff.fragment_sha256, ff.created_at,
+			ff.fragment_offset, ff.size_bytes, ff.compressed_size_bytes, ff.fragment_sha256, ff.created_at,
 			COALESCE(t.location_type, 'offline'), COALESCE(t.status, '')
 		FROM file_fragments ff LEFT JOIN tapes t ON t.volume_tag = ff.volume_tag
 		WHERE ff.file_id IN (`+placeholders(len(ids))+`) ORDER BY ff.file_id, ff.fragment_offset`, stringArgs(ids)...)
@@ -155,8 +155,11 @@ func loadFragments(ctx context.Context, q querier, ids []string, byFile map[stri
 		var r fragmentRow
 		var created int64
 		if err := rows.Scan(&r.ID, &r.FileID, &r.FragmentIndex, &r.VolumeTag, &r.TapeFileNumber, &r.FragmentOffset,
-			&r.SizeBytes, &r.FragmentSHA256, &created, &r.location, &r.status); err != nil {
+			&r.SizeBytes, &r.CompressedSizeBytes, &r.FragmentSHA256, &created, &r.location, &r.status); err != nil {
 			return err
+		}
+		if r.CompressedSizeBytes <= 0 {
+			r.CompressedSizeBytes = r.SizeBytes
 		}
 		r.CreatedAt = fromNanos(created)
 		byFile[r.FileID] = append(byFile[r.FileID], r)
@@ -170,7 +173,7 @@ func applyFragments(f *FileRecord, frags []fragmentRow) {
 	f.VolumeTags = []string{}
 	f.MissingVolumes = []string{}
 	damaged := false
-	var next int64
+	var next, storedTotal int64
 	contiguous := true
 	for _, r := range frags {
 		f.Fragments = append(f.Fragments, r.FileFragment)
@@ -179,6 +182,7 @@ func applyFragments(f *FileRecord, frags []fragmentRow) {
 		}
 		contiguous = contiguous && r.FragmentOffset == next
 		next = r.FragmentOffset + r.SizeBytes
+		storedTotal += r.CompressedSizeBytes
 		bad := r.location == LocationOffline || r.status == TapeStatusDamaged
 		if bad && !slices.Contains(f.MissingVolumes, r.VolumeTag) {
 			f.MissingVolumes = append(f.MissingVolumes, r.VolumeTag)
@@ -186,6 +190,11 @@ func applyFragments(f *FileRecord, frags []fragmentRow) {
 		damaged = damaged || r.status == TapeStatusDamaged
 	}
 	f.FragmentCount = len(frags)
+	if len(frags) > 0 {
+		f.StoredSizeBytes = storedTotal
+	} else {
+		f.StoredSizeBytes = f.SizeBytes
+	}
 	switch {
 	case f.Status != FileStatusStored:
 		f.UnavailableReason = ReasonNotStored
@@ -344,15 +353,19 @@ func insertFragment(ctx context.Context, tx *sql.Tx, frag FileFragment) (int64, 
 	if frag.SizeBytes < 0 || frag.FragmentOffset < 0 || frag.TapeFileNumber < 0 {
 		return 0, fmt.Errorf("%w: negative fragment size, offset, or file number", ErrInvalid)
 	}
-	res, err := tx.ExecContext(ctx, `INSERT INTO file_fragments (file_id, fragment_index, volume_tag, tape_file_number, fragment_offset, size_bytes, fragment_sha256, created_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?)`, frag.FileID, frag.FragmentIndex, frag.VolumeTag, frag.TapeFileNumber,
-		frag.FragmentOffset, frag.SizeBytes, frag.FragmentSHA256, toNanos(frag.CreatedAt))
+	effectiveBytes := frag.SizeBytes
+	if frag.CompressedSizeBytes > 0 {
+		effectiveBytes = frag.CompressedSizeBytes
+	}
+	res, err := tx.ExecContext(ctx, `INSERT INTO file_fragments (file_id, fragment_index, volume_tag, tape_file_number, fragment_offset, size_bytes, compressed_size_bytes, fragment_sha256, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`, frag.FileID, frag.FragmentIndex, frag.VolumeTag, frag.TapeFileNumber,
+		frag.FragmentOffset, frag.SizeBytes, effectiveBytes, frag.FragmentSHA256, toNanos(frag.CreatedAt))
 	if err != nil {
 		return 0, fmt.Errorf("insert fragment: %w", err)
 	}
 	_, err = tx.ExecContext(ctx, `UPDATE tapes SET used_bytes = used_bytes + ?, next_file_number = MAX(next_file_number, ?),
 		status = CASE WHEN status = 'blank' THEN 'writable' ELSE status END, updated_at = ? WHERE volume_tag = ?`,
-		frag.SizeBytes+FragmentOverheadBytes, frag.TapeFileNumber+1, toNanos(frag.CreatedAt), frag.VolumeTag)
+		effectiveBytes+FragmentOverheadBytes, frag.TapeFileNumber+1, toNanos(frag.CreatedAt), frag.VolumeTag)
 	if err != nil {
 		return 0, fmt.Errorf("update tape counters: %w", err)
 	}
@@ -598,7 +611,7 @@ func (s *Store) RelocateFragment(ctx context.Context, fragmentID int64, placemen
 		for _, pl := range placements {
 			frag := FileFragment{FileID: src.FileID, FragmentIndex: src.FragmentIndex, VolumeTag: pl.VolumeTag,
 				TapeFileNumber: pl.TapeFileNumber, FragmentOffset: offset, SizeBytes: pl.SizeBytes,
-				FragmentSHA256: pl.FragmentSHA256, CreatedAt: s.now()}
+				CompressedSizeBytes: pl.CompressedSizeBytes, FragmentSHA256: pl.FragmentSHA256, CreatedAt: s.now()}
 			if _, err := insertFragment(ctx, tx, frag); err != nil {
 				return err
 			}

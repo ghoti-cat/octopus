@@ -3,6 +3,7 @@ package tape
 import (
 	"bufio"
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
@@ -511,6 +512,75 @@ func (d *LinuxDrive) SetCompression(ctx context.Context, enabled bool) error {
 // WriteEOF writes count filemarks.
 func (d *LinuxDrive) WriteEOF(ctx context.Context, count int) error {
 	return d.op(ctx, mtWEOF, count)
+}
+
+// WriteStats queries SCSI Data Compression Log Page 0x32 from the drive's
+// sibling /dev/sg* node to obtain exact uncompressed host and compressed medium
+// byte counters. If unsupported or inaccessible, Supported is false.
+func (d *LinuxDrive) WriteStats(ctx context.Context) (WriteStats, error) {
+	if err := ctx.Err(); err != nil {
+		return WriteStats{}, err
+	}
+	raw, err := readCompressionLogPage32(d.cfg.Device)
+	if err != nil {
+		return WriteStats{}, err
+	}
+	return ParseCompressionLogPage32(raw)
+}
+
+// ParseCompressionLogPage32 decodes SCSI Data Compression Log Page 0x32
+// (LTO-5/6/7/8/9 SSC-4 format), combining the MiB counters (0x0006, 0x0008)
+// with their signed byte remainders (0x0007, 0x0009).
+func ParseCompressionLogPage32(data []byte) (WriteStats, error) {
+	if len(data) < 4 {
+		return WriteStats{}, errors.New("tape: log page 0x32 too short")
+	}
+	if data[0]&0x3F != 0x32 {
+		return WriteStats{}, fmt.Errorf("tape: unexpected log page 0x%02x", data[0]&0x3F)
+	}
+	pageLen := int(binary.BigEndian.Uint16(data[2:4]))
+	end := min(len(data), 4+pageLen)
+
+	var (
+		mbFromHost, mbToMedium   int64
+		remFromHost, remToMedium int64
+		hasHostMB, hasMediumMB   bool
+	)
+	for off := 4; off+4 <= end; {
+		code := binary.BigEndian.Uint16(data[off : off+2])
+		plen := int(data[off+3])
+		valStart := off + 4
+		valEnd := valStart + plen
+		if valEnd > end {
+			break
+		}
+		val := data[valStart:valEnd]
+		if plen == 4 {
+			u := binary.BigEndian.Uint32(val)
+			switch code {
+			case 0x0006:
+				mbFromHost = int64(u)
+				hasHostMB = true
+			case 0x0007:
+				remFromHost = int64(int32(u))
+			case 0x0008:
+				mbToMedium = int64(u)
+				hasMediumMB = true
+			case 0x0009:
+				remToMedium = int64(int32(u))
+			}
+		}
+		off = valEnd
+	}
+	if !hasHostMB || !hasMediumMB {
+		return WriteStats{}, nil
+	}
+	const mib = 1 << 20
+	return WriteStats{
+		Supported:     true,
+		BytesFromHost: max(0, mbFromHost*mib+remFromHost),
+		BytesToMedium: max(0, mbToMedium*mib+remToMedium),
+	}, nil
 }
 
 // OpenRead returns a reader over the session descriptor.

@@ -124,7 +124,7 @@ func (e *Engine) runArchive(ctx context.Context, task store.Task) (err error) {
 	if _, err := w.write(ctx, fileSource(src, 0, file.SizeBytes), hdr, func(p store.FragmentPlacement, offset int64, index int) error {
 		_, err := e.store.AddFragment(ctx, store.FileFragment{
 			FileID: file.ID, FragmentIndex: index, VolumeTag: p.VolumeTag, TapeFileNumber: p.TapeFileNumber,
-			FragmentOffset: offset, SizeBytes: p.SizeBytes, FragmentSHA256: p.FragmentSHA256,
+			FragmentOffset: offset, SizeBytes: p.SizeBytes, CompressedSizeBytes: p.CompressedSizeBytes, FragmentSHA256: p.FragmentSHA256,
 		})
 		return err
 	}); err != nil {
@@ -199,7 +199,7 @@ func (w *spanWriter) write(ctx context.Context, src payloadSource, hdr tape.Frag
 		if err != nil {
 			return done, err
 		}
-		n, sum, err := w.writeOne(ctx, t, r, h)
+		n, compressed, sum, err := w.writeOne(ctx, t, r, h)
 		full := errors.Is(err, tape.ErrTapeFull)
 		if ferr := finish(err == nil); ferr != nil && (err == nil || full) {
 			err, full = ferr, false
@@ -208,7 +208,10 @@ func (w *spanWriter) write(ctx context.Context, src payloadSource, hdr tape.Frag
 			return done, err
 		}
 		if n > 0 || !full {
-			p := store.FragmentPlacement{VolumeTag: t.VolumeTag, TapeFileNumber: t.NextFileNumber, SizeBytes: n, FragmentSHA256: sum}
+			p := store.FragmentPlacement{
+				VolumeTag: t.VolumeTag, TapeFileNumber: t.NextFileNumber,
+				SizeBytes: n, CompressedSizeBytes: compressed, FragmentSHA256: sum,
+			}
 			if err := commit(p, h.FragmentOffset, index); err != nil {
 				return done, err
 			}
@@ -237,9 +240,37 @@ func (w *spanWriter) nextIndex(index int) int {
 	return index + 1
 }
 
+func sampleDriveWriteStats(ctx context.Context, d tape.Drive, enabled bool) tape.WriteStats {
+	if !enabled {
+		return tape.WriteStats{}
+	}
+	p, ok := d.(tape.WriteStatsProvider)
+	if !ok {
+		return tape.WriteStats{}
+	}
+	st, err := p.WriteStats(ctx)
+	if err != nil {
+		return tape.WriteStats{}
+	}
+	return st
+}
+
+func compressedPayloadBytes(before, after tape.WriteStats, payloadBytes int64) int64 {
+	if payloadBytes <= 0 || !before.Supported || !after.Supported {
+		return payloadBytes
+	}
+	deltaHost := after.BytesFromHost - before.BytesFromHost
+	deltaMedium := after.BytesToMedium - before.BytesToMedium
+	if deltaHost <= 0 || deltaMedium <= 0 {
+		return payloadBytes
+	}
+	return max(1, int64(float64(deltaMedium)*float64(payloadBytes)/float64(deltaHost)))
+}
+
 // writeOne positions the drive at the tape's append point and writes one
-// fragment followed by a filemark.
-func (w *spanWriter) writeOne(ctx context.Context, t store.Tape, src io.Reader, h tape.FragmentHeader) (int64, string, error) {
+// fragment followed by a filemark, returning uncompressed payload bytes,
+// measured compressed medium bytes, and the fragment SHA-256.
+func (w *spanWriter) writeOne(ctx context.Context, t store.Tape, src io.Reader, h tape.FragmentHeader) (int64, int64, string, error) {
 	d := w.lease.drive
 	var err error
 	if t.NextFileNumber == 0 {
@@ -248,28 +279,30 @@ func (w *spanWriter) writeOne(ctx context.Context, t store.Tape, src io.Reader, 
 		err = d.SeekFile(ctx, t.NextFileNumber)
 	}
 	if err != nil {
-		return 0, "", fmt.Errorf("engine: position %s at file %d: %w", t.VolumeTag, t.NextFileNumber, err)
+		return 0, 0, "", fmt.Errorf("engine: position %s at file %d: %w", t.VolumeTag, t.NextFileNumber, err)
 	}
 	if err := d.SetCompression(ctx, w.pool.Compression); err != nil {
-		return 0, "", fmt.Errorf("engine: set compression: %w", err)
+		return 0, 0, "", fmt.Errorf("engine: set compression: %w", err)
 	}
+	beforeStats := sampleDriveWriteStats(ctx, d, w.pool.Compression)
 	w.e.setStage(ctx, w.task.ID, "writing")
 	out, err := d.OpenWrite(ctx)
 	if err != nil {
-		return 0, "", fmt.Errorf("engine: open %s for write: %w", t.VolumeTag, err)
+		return 0, 0, "", fmt.Errorf("engine: open %s for write: %w", t.VolumeTag, err)
 	}
 	n, sum, werr := tape.WriteFragment(ctx, out, src, h, w.e.opts.BlockSize, w.prog.step())
 	cerr := out.Close()
 	if werr != nil && !errors.Is(werr, tape.ErrTapeFull) {
-		return n, sum, werr
+		return n, n, sum, werr
 	}
 	if cerr != nil && werr == nil {
-		return n, sum, fmt.Errorf("engine: close %s: %w", t.VolumeTag, cerr)
+		return n, n, sum, fmt.Errorf("engine: close %s: %w", t.VolumeTag, cerr)
 	}
 	if err := d.WriteEOF(ctx, 1); err != nil {
-		return n, sum, fmt.Errorf("engine: write filemark on %s: %w", t.VolumeTag, err)
+		return n, n, sum, fmt.Errorf("engine: write filemark on %s: %w", t.VolumeTag, err)
 	}
-	return n, sum, werr
+	afterStats := sampleDriveWriteStats(ctx, d, w.pool.Compression && beforeStats.Supported)
+	return n, compressedPayloadBytes(beforeStats, afterStats, n), sum, werr
 }
 
 // nextTape returns the current destination tape, mounted, re-reading its

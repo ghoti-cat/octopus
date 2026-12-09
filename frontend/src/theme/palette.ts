@@ -65,14 +65,33 @@ export function createOctopusTheme(mode: PaletteMode): Theme {
             fontSize: '0.75rem',
             textTransform: 'uppercase',
             letterSpacing: '0.04em',
+            whiteSpace: 'nowrap',
             color: isDark ? '#94a3b8' : '#475569',
             backgroundColor: isDark ? 'rgba(15, 23, 42, 0.65)' : '#f8fafc',
           },
+          body: {
+            verticalAlign: 'middle',
+          },
+        },
+      },
+      MuiButton: {
+        styleOverrides: {
+          root: { whiteSpace: 'nowrap' },
         },
       },
       MuiChip: {
         styleOverrides: {
-          root: { fontWeight: 500 },
+          root: { fontWeight: 500, whiteSpace: 'nowrap' },
+        },
+      },
+      MuiDialogTitle: {
+        styleOverrides: {
+          root: { overflowWrap: 'anywhere', wordBreak: 'break-word' },
+        },
+      },
+      MuiDialogContent: {
+        styleOverrides: {
+          root: { overflowWrap: 'anywhere', wordBreak: 'break-word' },
         },
       },
     },

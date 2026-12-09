@@ -2,12 +2,15 @@ import { useCallback, useState } from 'react';
 import Box from '@mui/material/Box';
 import Button from '@mui/material/Button';
 import Card from '@mui/material/Card';
+import CardContent from '@mui/material/CardContent';
+import Chip from '@mui/material/Chip';
 import CircularProgress from '@mui/material/CircularProgress';
 import FormControl from '@mui/material/FormControl';
 import InputLabel from '@mui/material/InputLabel';
 import MenuItem from '@mui/material/MenuItem';
 import Select from '@mui/material/Select';
 import Stack from '@mui/material/Stack';
+import Typography from '@mui/material/Typography';
 import RefreshIcon from '@mui/icons-material/Refresh';
 import { api, triggerTaskDownload } from '../api/client';
 import type { TaskStatus, TaskType } from '../api/types';
@@ -25,8 +28,9 @@ const TASK_TYPES: TaskType[] = [
   'reorganize_pool',
   'load_tape',
   'unload_tape',
+  'sync_hardware',
 ];
-const TASK_STATUSES: TaskStatus[] = ['queued', 'running', 'succeeded', 'failed', 'cancelled'];
+const ACTIVE_STATUSES: TaskStatus[] = ['queued', 'running'];
 
 export function TasksPage() {
   const { t } = useI18n();
@@ -53,6 +57,11 @@ export function TasksPage() {
     reload,
   } = usePollingQuery(fetchTasks, 3000);
   const error = actionError ?? pollError;
+
+  const activeTasks = (tasks ?? []).filter(
+    (tk) => tk.status === 'queued' || tk.status === 'running',
+  );
+  const readyDownloads = (tasks ?? []).filter((tk) => tk.download_ready);
 
   const handleCancel = async (taskId: string) => {
     try {
@@ -121,7 +130,7 @@ export function TasksPage() {
             onChange={(e) => setStatusFilter(e.target.value)}
           >
             <MenuItem value="">{t('common.all')}</MenuItem>
-            {TASK_STATUSES.map((st) => (
+            {ACTIVE_STATUSES.map((st) => (
               <MenuItem key={st} value={st}>
                 {t(`status.task.${st}`)}
               </MenuItem>
@@ -130,20 +139,38 @@ export function TasksPage() {
         </FormControl>
       </Stack>
 
-      <Card>
-        {tasks === null ? (
-          <Stack alignItems="center" sx={{ py: 5 }}>
-            <CircularProgress size={24} />
-          </Stack>
-        ) : (
-          <TasksTable
-            tasks={tasks}
-            emptyMessage={t('tasks.empty')}
-            onDownload={(taskId) => void handleDownload(taskId)}
-            onCancel={(taskId) => void handleCancel(taskId)}
-          />
+      <Stack spacing={3}>
+        <Card>
+          {tasks === null ? (
+            <Stack alignItems="center" sx={{ py: 5 }}>
+              <CircularProgress size={24} />
+            </Stack>
+          ) : (
+            <TasksTable
+              tasks={activeTasks}
+              emptyMessage={t('tasks.empty')}
+              onDownload={(taskId) => void handleDownload(taskId)}
+              onCancel={(taskId) => void handleCancel(taskId)}
+            />
+          )}
+        </Card>
+
+        {!statusFilter && readyDownloads.length > 0 && (
+          <Card>
+            <CardContent>
+              <Stack direction="row" spacing={1} alignItems="center" sx={{ mb: 1.5 }}>
+                <Typography variant="subtitle1">{t('tasks.readyDownloadsTitle')}</Typography>
+                <Chip size="small" variant="outlined" label={readyDownloads.length} />
+              </Stack>
+              <TasksTable
+                tasks={readyDownloads}
+                emptyMessage={t('tasks.empty')}
+                onDownload={(taskId) => void handleDownload(taskId)}
+              />
+            </CardContent>
+          </Card>
         )}
-      </Card>
+      </Stack>
     </Box>
   );
 }

@@ -186,6 +186,8 @@ export function PoolDetailPage() {
                   <CapacityBar
                     liveBytes={pool.live_bytes}
                     usedBytes={pool.used_bytes}
+                    logicalLiveBytes={pool.logical_live_bytes}
+                    deadBytes={pool.dead_bytes}
                     totalBytes={pool.total_capacity_bytes}
                   />
                 </Box>
@@ -211,7 +213,12 @@ export function PoolDetailPage() {
           <Tab value="files" label={t('poolDetail.tab.files')} />
           <Tab
             value="tapes"
-            label={`${t('poolDetail.tab.tapes')} (${detail?.tapes.length ?? 0})`}
+            label={
+              <Stack direction="row" spacing={0.75} alignItems="center">
+                <span>{t('poolDetail.tab.tapes')}</span>
+                <Chip size="small" variant="outlined" label={detail?.tapes.length ?? 0} />
+              </Stack>
+            }
           />
         </Tabs>
       </Box>

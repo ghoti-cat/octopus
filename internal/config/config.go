@@ -49,11 +49,17 @@ type StorageConfig struct {
 	DatabasePath          string `toml:"database_path"`
 	StagingDir            string `toml:"staging_dir"`
 	RestoreRetentionHours int    `toml:"restore_retention_hours"`
+	LogRetentionDays      int    `toml:"log_retention_days"`
 }
 
 // RestoreRetention returns how long restored files stay downloadable.
 func (s StorageConfig) RestoreRetention() time.Duration {
 	return time.Duration(s.RestoreRetentionHours) * time.Hour
+}
+
+// LogRetention returns how long operation logs are retained before pruning.
+func (s StorageConfig) LogRetention() time.Duration {
+	return time.Duration(s.LogRetentionDays) * 24 * time.Hour
 }
 
 // AuthConfig configures API key bootstrap.
@@ -115,6 +121,7 @@ func Default() Config {
 			DatabasePath:          "/var/lib/octopus/octopus.db",
 			StagingDir:            "/var/lib/octopus/staging",
 			RestoreRetentionHours: 24,
+			LogRetentionDays:      365,
 		},
 		Hardware: HardwareConfig{
 			Driver:                   DriverLinux,
@@ -206,6 +213,9 @@ func (c *Config) Validate() error {
 	}
 	if c.Storage.RestoreRetentionHours <= 0 {
 		add("storage.restore_retention_hours must be positive")
+	}
+	if c.Storage.LogRetentionDays <= 0 {
+		add("storage.log_retention_days must be positive")
 	}
 	h := c.Hardware
 	switch h.Driver {

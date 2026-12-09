@@ -1,4 +1,5 @@
 import { useCallback, useMemo, useState, type MouseEvent } from 'react';
+import { alpha, type Theme } from '@mui/material/styles';
 import Box from '@mui/material/Box';
 import Button from '@mui/material/Button';
 import Card from '@mui/material/Card';
@@ -29,6 +30,15 @@ import { errorMessage } from '../utils/format';
 import { formatMediaType } from '../utils/labels';
 import { usePollingQuery } from '../utils/usePollingQuery';
 
+const COMPACT_ACTION_SX = {
+  px: 1,
+  py: 0.25,
+  minWidth: 0,
+  fontSize: '0.75rem',
+  lineHeight: 1.5,
+  whiteSpace: 'nowrap',
+} as const;
+
 function compatibleDrivesForSlot(drives: DriveState[], slot: SlotState): DriveState[] {
   const media = slot.media_type.trim().toUpperCase();
   return drives.filter((drv) => {
@@ -49,9 +59,9 @@ function TapeCatalogDetails({ tape, mediaType }: { tape?: Tape; mediaType: strin
         )}
         {tape && <TapeStatusChip status={tape.status} />}
         {tape && (
-          <Typography variant="caption" color="text.secondary">
+          <Typography variant="caption" color="text.secondary" noWrap>
             {t('hardware.col.pool')}:{' '}
-            {tape.pool_name ? `${tape.pool_name} (#${tape.pool_seq})` : t('hardware.unassigned')}
+            {tape.pool_name ? `${tape.pool_name} #${tape.pool_seq}` : t('hardware.unassigned')}
           </Typography>
         )}
       </Stack>
@@ -59,7 +69,10 @@ function TapeCatalogDetails({ tape, mediaType }: { tape?: Tape; mediaType: strin
         <CapacityBar
           liveBytes={tape.live_bytes}
           usedBytes={tape.used_bytes}
+          logicalLiveBytes={tape.logical_live_bytes}
+          deadBytes={tape.dead_bytes}
           totalBytes={tape.capacity_bytes}
+          segments={tape.segments}
           compact
         />
       )}
@@ -89,7 +102,8 @@ function TapeCatalogActions({
         <Button
           size="small"
           variant="outlined"
-          startIcon={<ScannerOutlinedIcon fontSize="small" />}
+          sx={COMPACT_ACTION_SX}
+          startIcon={<ScannerOutlinedIcon sx={{ fontSize: 15 }} />}
           disabled={tape.location_type === 'offline'}
           onClick={() => onScan(tape.volume_tag)}
         >
@@ -100,6 +114,7 @@ function TapeCatalogActions({
         size="small"
         color={tape.status === 'damaged' ? 'success' : 'warning'}
         variant="outlined"
+        sx={COMPACT_ACTION_SX}
         onClick={() => onToggleDamaged(tape)}
       >
         {tape.status === 'damaged' ? t('hardware.unmarkDamaged') : t('hardware.markDamaged')}
@@ -109,7 +124,8 @@ function TapeCatalogActions({
           size="small"
           color="error"
           variant="outlined"
-          startIcon={<DeleteOutlineIcon fontSize="small" />}
+          sx={COMPACT_ACTION_SX}
+          startIcon={<DeleteOutlineIcon sx={{ fontSize: 15 }} />}
           onClick={() => onDelete(tape.volume_tag)}
         >
           {t('hardware.deleteTape')}
@@ -136,7 +152,13 @@ function LoadSlotButton({
     return (
       <Tooltip title={t('hardware.noCompatibleDrive')}>
         <span>
-          <Button size="small" variant="contained" startIcon={<InputOutlinedIcon />} disabled>
+          <Button
+            size="small"
+            variant="contained"
+            sx={COMPACT_ACTION_SX}
+            startIcon={<InputOutlinedIcon sx={{ fontSize: 15 }} />}
+            disabled
+          >
             {t('hardware.load')}
           </Button>
         </span>
@@ -157,7 +179,8 @@ function LoadSlotButton({
       <Button
         size="small"
         variant="contained"
-        startIcon={<InputOutlinedIcon fontSize="small" />}
+        sx={COMPACT_ACTION_SX}
+        startIcon={<InputOutlinedIcon sx={{ fontSize: 15 }} />}
         onClick={handleClick}
       >
         {t('hardware.load')}
@@ -177,6 +200,16 @@ function LoadSlotButton({
       </Menu>
     </>
   );
+}
+
+function slotCardBg(theme: Theme, slot: SlotState): string {
+  if (!slot.full) {
+    return alpha(theme.palette.action.hover, 0.35);
+  }
+  if (slot.unsupported) {
+    return alpha(theme.palette.warning.main, 0.08);
+  }
+  return theme.palette.background.paper;
 }
 
 function SlotCard({
@@ -204,13 +237,9 @@ function SlotCard({
     return t('hardware.unsupportedGeneric');
   };
 
-  const renderSlotIdentity = () => {
+  const renderSlotHeaderBadge = () => {
     if (!slot.full) {
-      return (
-        <Typography variant="body2" color="text.secondary">
-          {t('hardware.slotEmpty')}
-        </Typography>
-      );
+      return null;
     }
     if (slot.unsupported) {
       return slot.volume_tag ? <MonoBadge value={slot.volume_tag} tone="warning" /> : null;
@@ -218,36 +247,71 @@ function SlotCard({
     return <MonoBadge value={slot.volume_tag} copyable />;
   };
 
+  const renderSlotBody = () => {
+    if (!slot.full) {
+      return (
+        <Box sx={{ flex: 1, display: 'flex', alignItems: 'center' }}>
+          <Typography variant="body2" color="text.disabled">
+            {t('hardware.slotEmpty')}
+          </Typography>
+        </Box>
+      );
+    }
+    if (slot.unsupported) {
+      return (
+        <Box sx={{ flex: 1, display: 'flex', alignItems: 'center', mt: 1 }}>
+          <Chip
+            size="small"
+            color="warning"
+            icon={<ReportProblemOutlinedIcon />}
+            label={unsupportedLabel()}
+          />
+        </Box>
+      );
+    }
+    return <TapeCatalogDetails tape={tape} mediaType={slot.media_type} />;
+  };
+
   return (
     <Box
-      sx={{
-        p: 1.5,
+      sx={(theme) => ({
+        height: '100%',
+        minHeight: 136,
+        p: 1.75,
+        display: 'flex',
+        flexDirection: 'column',
+        justifyContent: 'space-between',
         border: 1,
-        borderRadius: 1.5,
+        borderStyle: slot.full ? 'solid' : 'dashed',
+        borderRadius: 2,
         borderColor: slot.unsupported ? 'warning.main' : 'divider',
-        bgcolor: slot.unsupported ? 'action.selected' : 'background.paper',
-      }}
+        bgcolor: slotCardBg(theme, slot),
+      })}
     >
       <Stack
         direction="row"
         justifyContent="space-between"
         alignItems="center"
         spacing={1}
+        sx={{ minHeight: 30 }}
         flexWrap="wrap"
         useFlexGap
       >
         <Stack direction="row" spacing={1} alignItems="center" flexWrap="wrap" useFlexGap>
-          <Typography variant="body2" sx={{ fontWeight: 700, minWidth: 56 }}>
-            {t('hardware.slotNumber', { slot: slot.address })}
-          </Typography>
+          <Chip
+            size="small"
+            variant="outlined"
+            label={t('hardware.slotNumber', { slot: slot.address })}
+            sx={{ fontWeight: 700, fontVariantNumeric: 'tabular-nums' }}
+          />
           {slot.import_export && (
             <Chip size="small" variant="outlined" label={t('hardware.slotIE')} />
           )}
-          {renderSlotIdentity()}
+          {renderSlotHeaderBadge()}
         </Stack>
 
         {slot.full && !slot.unsupported && (
-          <Stack direction="row" spacing={0.75} alignItems="center" flexWrap="wrap" useFlexGap>
+          <Stack direction="row" spacing={0.5} alignItems="center" flexWrap="wrap" useFlexGap>
             <LoadSlotButton slot={slot} drives={drives} onLoad={onLoad} />
             <TapeCatalogActions
               tape={tape}
@@ -260,20 +324,7 @@ function SlotCard({
         )}
       </Stack>
 
-      {slot.full && slot.unsupported && (
-        <Box sx={{ mt: 1 }}>
-          <Chip
-            size="small"
-            color="warning"
-            icon={<ReportProblemOutlinedIcon />}
-            label={unsupportedLabel()}
-          />
-        </Box>
-      )}
-
-      {slot.full && !slot.unsupported && (
-        <TapeCatalogDetails tape={tape} mediaType={slot.media_type} />
-      )}
+      {renderSlotBody()}
     </Box>
   );
 }
@@ -300,6 +351,7 @@ export function HardwarePage() {
       if (
         task.type === 'load_tape' ||
         task.type === 'unload_tape' ||
+        task.type === 'sync_hardware' ||
         task.type === 'scan_tape' ||
         task.type === 'archive' ||
         task.type === 'reorganize_pool'
@@ -328,8 +380,8 @@ export function HardwarePage() {
     setSyncing(true);
     setActionError(null);
     try {
-      await api.syncHardware();
-      reload();
+      const { task } = await api.syncHardware();
+      trackTask(task, hw?.changer_device || t('taskType.sync_hardware'));
     } catch (err: unknown) {
       setActionError(errorMessage(err));
     } finally {
@@ -352,7 +404,7 @@ export function HardwarePage() {
     setActionError(null);
     try {
       const { task } = await api.unloadDrive(drive.id);
-      const label = drive.volume_tag ? `${drive.volume_tag} (${drive.id})` : drive.id;
+      const label = drive.volume_tag ? `${drive.volume_tag} · ${drive.id}` : drive.id;
       trackTask(task, label);
       reload();
     } catch (err: unknown) {
@@ -439,6 +491,7 @@ export function HardwarePage() {
                   display: 'grid',
                   gap: 2,
                   gridTemplateColumns: { xs: '1fr', md: 'repeat(2, 1fr)' },
+                  gridAutoRows: '1fr',
                 }}
               >
                 {hw.drives.map((drv) => {
@@ -446,7 +499,17 @@ export function HardwarePage() {
                   return (
                     <Box
                       key={drv.id}
-                      sx={{ p: 2, border: 1, borderColor: 'divider', borderRadius: 1.5 }}
+                      sx={{
+                        height: '100%',
+                        minHeight: 168,
+                        p: 2,
+                        border: 1,
+                        borderColor: 'divider',
+                        borderRadius: 2,
+                        display: 'flex',
+                        flexDirection: 'column',
+                        justifyContent: 'space-between',
+                      }}
                     >
                       <Stack
                         direction="row"
@@ -493,15 +556,10 @@ export function HardwarePage() {
                             flexWrap="wrap"
                             useFlexGap
                           >
-                            <Stack direction="row" spacing={1} alignItems="center">
-                              <MonoBadge value={drv.volume_tag} copyable />
-                              <Typography variant="caption" color="text.secondary">
-                                {t('hardware.slotNumber', { slot: drv.source_slot })}
-                              </Typography>
-                            </Stack>
+                            <MonoBadge value={drv.volume_tag} copyable />
                             <Stack
                               direction="row"
-                              spacing={0.75}
+                              spacing={0.5}
                               alignItems="center"
                               flexWrap="wrap"
                               useFlexGap
@@ -509,7 +567,8 @@ export function HardwarePage() {
                               <Button
                                 size="small"
                                 variant="outlined"
-                                startIcon={<EjectOutlinedIcon fontSize="small" />}
+                                sx={COMPACT_ACTION_SX}
+                                startIcon={<EjectOutlinedIcon sx={{ fontSize: 15 }} />}
                                 onClick={() => void handleUnload(drv)}
                               >
                                 {t('hardware.unload')}
@@ -542,14 +601,16 @@ export function HardwarePage() {
 
           <Card>
             <CardContent>
-              <Typography variant="subtitle1" sx={{ mb: 1.5 }}>
-                {t('hardware.slotsTitle')} ({hw.slots.length})
-              </Typography>
+              <Stack direction="row" spacing={1} alignItems="center" sx={{ mb: 1.5 }}>
+                <Typography variant="subtitle1">{t('hardware.slotsTitle')}</Typography>
+                <Chip size="small" variant="outlined" label={hw.slots.length} />
+              </Stack>
               <Box
                 sx={{
                   display: 'grid',
                   gap: 1.5,
                   gridTemplateColumns: { xs: '1fr', lg: 'repeat(2, 1fr)' },
+                  gridAutoRows: '1fr',
                 }}
               >
                 {hw.slots.map((slot) => (
@@ -571,20 +632,32 @@ export function HardwarePage() {
           {offlineTapes.length > 0 && (
             <Card>
               <CardContent>
-                <Typography variant="subtitle1" sx={{ mb: 1.5 }}>
-                  {t('hardware.offlineTapesTitle')} ({offlineTapes.length})
-                </Typography>
+                <Stack direction="row" spacing={1} alignItems="center" sx={{ mb: 1.5 }}>
+                  <Typography variant="subtitle1">{t('hardware.offlineTapesTitle')}</Typography>
+                  <Chip size="small" variant="outlined" label={offlineTapes.length} />
+                </Stack>
                 <Box
                   sx={{
                     display: 'grid',
                     gap: 1.5,
                     gridTemplateColumns: { xs: '1fr', lg: 'repeat(2, 1fr)' },
+                    gridAutoRows: '1fr',
                   }}
                 >
                   {offlineTapes.map((tape) => (
                     <Box
                       key={tape.volume_tag}
-                      sx={{ p: 1.5, border: 1, borderColor: 'divider', borderRadius: 1.5 }}
+                      sx={{
+                        height: '100%',
+                        minHeight: 132,
+                        p: 1.75,
+                        border: 1,
+                        borderColor: 'divider',
+                        borderRadius: 2,
+                        display: 'flex',
+                        flexDirection: 'column',
+                        justifyContent: 'space-between',
+                      }}
                     >
                       <Stack
                         direction="row"
@@ -597,7 +670,7 @@ export function HardwarePage() {
                         <MonoBadge value={tape.volume_tag} copyable />
                         <Stack
                           direction="row"
-                          spacing={0.75}
+                          spacing={0.5}
                           alignItems="center"
                           flexWrap="wrap"
                           useFlexGap

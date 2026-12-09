@@ -10,6 +10,7 @@ import Stack from '@mui/material/Stack';
 import Table from '@mui/material/Table';
 import TableBody from '@mui/material/TableBody';
 import TableCell from '@mui/material/TableCell';
+import TableContainer from '@mui/material/TableContainer';
 import TableHead from '@mui/material/TableHead';
 import TableRow from '@mui/material/TableRow';
 import Typography from '@mui/material/Typography';
@@ -59,6 +60,16 @@ export function FragmentDrawer({ poolName, fileId, onClose }: FragmentDrawerProp
       active = false;
     };
   }, [poolName, fileId]);
+
+  const renderAvailabilityChip = (rec: FileRecord) => {
+    if (rec.available) {
+      return <Chip size="small" color="success" label={t('files.available')} />;
+    }
+    if (rec.status === 'staging' || rec.status === 'archiving') {
+      return <Chip size="small" color="info" label={t('files.pendingArchive')} />;
+    }
+    return <Chip size="small" color="error" label={t('files.unavailable')} />;
+  };
 
   return (
     <Drawer
@@ -115,6 +126,22 @@ export function FragmentDrawer({ poolName, fileId, onClose }: FragmentDrawerProp
                 {formatBytes(detail.size_bytes)}
               </Typography>
             </Box>
+            {detail.compression &&
+              detail.status === 'stored' &&
+              detail.stored_size_bytes !== undefined &&
+              detail.stored_size_bytes > 0 && (
+                <Box>
+                  <Typography variant="caption" color="text.secondary" display="block">
+                    {t('fragments.storedSize')}
+                  </Typography>
+                  <Typography variant="body2" sx={{ mt: 0.5 }}>
+                    {formatBytes(detail.stored_size_bytes)}
+                    {detail.size_bytes > 0 && detail.stored_size_bytes < detail.size_bytes
+                      ? ` · ${(detail.size_bytes / detail.stored_size_bytes).toFixed(2)}x`
+                      : ''}
+                  </Typography>
+                </Box>
+              )}
             {detail.content_type && (
               <Box>
                 <Typography variant="caption" color="text.secondary" display="block">
@@ -137,13 +164,7 @@ export function FragmentDrawer({ poolName, fileId, onClose }: FragmentDrawerProp
               <Typography variant="caption" color="text.secondary" display="block">
                 {t('fragments.availability')}
               </Typography>
-              <Box sx={{ mt: 0.5 }}>
-                <Chip
-                  size="small"
-                  color={detail.available ? 'success' : 'error'}
-                  label={detail.available ? t('files.available') : t('files.unavailable')}
-                />
-              </Box>
+              <Box sx={{ mt: 0.5 }}>{renderAvailabilityChip(detail)}</Box>
             </Box>
           </Stack>
 
@@ -163,45 +184,62 @@ export function FragmentDrawer({ poolName, fileId, onClose }: FragmentDrawerProp
           </Box>
 
           <Box>
-            <Typography variant="subtitle2" sx={{ mb: 1 }}>
-              {t('fragments.tableTitle')} ({detail.fragments?.length ?? 0})
-            </Typography>
-            <Table size="small">
-              <TableHead>
-                <TableRow>
-                  <TableCell>{t('fragments.col.index')}</TableCell>
-                  <TableCell>{t('fragments.col.volumeTag')}</TableCell>
-                  <TableCell align="right">{t('fragments.col.tapeFile')}</TableCell>
-                  <TableCell align="right">{t('fragments.col.offset')}</TableCell>
-                  <TableCell align="right">{t('fragments.col.size')}</TableCell>
-                  <TableCell>{t('fragments.col.sha256')}</TableCell>
-                </TableRow>
-              </TableHead>
-              <TableBody>
-                {(detail.fragments ?? []).map((frag) => (
-                  <TableRow key={frag.id}>
-                    <TableCell>{frag.fragment_index}</TableCell>
-                    <TableCell>
-                      <MonoBadge
-                        value={frag.volume_tag}
-                        tone={
-                          detail.missing_volumes.includes(frag.volume_tag) ? 'error' : 'neutral'
-                        }
-                      />
-                    </TableCell>
-                    <TableCell align="right">{frag.tape_file_number}</TableCell>
-                    <TableCell align="right">{formatBytes(frag.fragment_offset)}</TableCell>
-                    <TableCell align="right">{formatBytes(frag.size_bytes)}</TableCell>
-                    <TableCell>
-                      <MonoBadge
-                        value={frag.fragment_sha256}
-                        display={shortHash(frag.fragment_sha256)}
-                      />
-                    </TableCell>
+            <Stack direction="row" spacing={1} alignItems="center" sx={{ mb: 1 }}>
+              <Typography variant="subtitle2">{t('fragments.tableTitle')}</Typography>
+              <Chip size="small" variant="outlined" label={detail.fragments?.length ?? 0} />
+            </Stack>
+            <TableContainer sx={{ overflowX: 'auto' }}>
+              <Table size="small">
+                <TableHead>
+                  <TableRow>
+                    <TableCell>{t('fragments.col.index')}</TableCell>
+                    <TableCell>{t('fragments.col.volumeTag')}</TableCell>
+                    <TableCell align="right">{t('fragments.col.tapeFile')}</TableCell>
+                    <TableCell align="right">{t('fragments.col.offset')}</TableCell>
+                    <TableCell align="right">{t('fragments.col.size')}</TableCell>
+                    {detail.compression && (
+                      <TableCell align="right">{t('fragments.col.compressedSize')}</TableCell>
+                    )}
+                    <TableCell>{t('fragments.col.sha256')}</TableCell>
                   </TableRow>
-                ))}
-              </TableBody>
-            </Table>
+                </TableHead>
+                <TableBody>
+                  {(detail.fragments ?? []).map((frag) => (
+                    <TableRow key={frag.id}>
+                      <TableCell sx={{ whiteSpace: 'nowrap' }}>{frag.fragment_index}</TableCell>
+                      <TableCell sx={{ whiteSpace: 'nowrap' }}>
+                        <MonoBadge
+                          value={frag.volume_tag}
+                          tone={
+                            detail.missing_volumes.includes(frag.volume_tag) ? 'error' : 'neutral'
+                          }
+                        />
+                      </TableCell>
+                      <TableCell align="right" sx={{ whiteSpace: 'nowrap' }}>
+                        {frag.tape_file_number}
+                      </TableCell>
+                      <TableCell align="right" sx={{ whiteSpace: 'nowrap' }}>
+                        {formatBytes(frag.fragment_offset)}
+                      </TableCell>
+                      <TableCell align="right" sx={{ whiteSpace: 'nowrap' }}>
+                        {formatBytes(frag.size_bytes)}
+                      </TableCell>
+                      {detail.compression && (
+                        <TableCell align="right" sx={{ whiteSpace: 'nowrap' }}>
+                          {formatBytes(frag.compressed_size_bytes ?? frag.size_bytes)}
+                        </TableCell>
+                      )}
+                      <TableCell sx={{ whiteSpace: 'nowrap' }}>
+                        <MonoBadge
+                          value={frag.fragment_sha256}
+                          display={shortHash(frag.fragment_sha256)}
+                        />
+                      </TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
+            </TableContainer>
           </Box>
         </Stack>
       )}

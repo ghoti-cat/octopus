@@ -9,6 +9,7 @@ import Stack from '@mui/material/Stack';
 import Table from '@mui/material/Table';
 import TableBody from '@mui/material/TableBody';
 import TableCell from '@mui/material/TableCell';
+import TableContainer from '@mui/material/TableContainer';
 import TableHead from '@mui/material/TableHead';
 import TableRow from '@mui/material/TableRow';
 import Typography from '@mui/material/Typography';
@@ -113,89 +114,97 @@ export function ApiKeysPage() {
         {!loading && keys.length === 0 ? (
           <EmptyState message={t('keys.empty')} />
         ) : (
-          <Table size="small">
-            <TableHead>
-              <TableRow>
-                <TableCell>{t('keys.col.name')}</TableCell>
-                <TableCell>{t('keys.col.prefix')}</TableCell>
-                <TableCell>{t('keys.col.role')}</TableCell>
-                <TableCell>{t('keys.col.permissions')}</TableCell>
-                <TableCell>{t('keys.col.lastUsed')}</TableCell>
-                <TableCell>{t('common.createdAt')}</TableCell>
-                <TableCell align="right">{t('common.actions')}</TableCell>
-              </TableRow>
-            </TableHead>
-            <TableBody>
-              {keys.map((key) => (
-                <TableRow key={key.id} hover>
-                  <TableCell sx={{ fontWeight: 600 }}>
-                    <Stack
-                      direction="row"
-                      spacing={1}
-                      alignItems="center"
-                      flexWrap="wrap"
-                      useFlexGap
-                    >
-                      <span>{key.name}</span>
-                      {key.id === me?.id && (
-                        <Chip
-                          size="small"
-                          color="success"
-                          variant="outlined"
-                          label={t('keys.currentSession')}
-                        />
-                      )}
-                    </Stack>
-                  </TableCell>
-                  <TableCell>
-                    <MonoBadge value={key.key_prefix} />
-                  </TableCell>
-                  <TableCell>
-                    <Chip
-                      size="small"
-                      color={key.role === 'full_access' ? 'primary' : 'default'}
-                      label={key.role === 'full_access' ? t('auth.roleFull') : t('auth.roleScoped')}
-                    />
-                  </TableCell>
-                  <TableCell>
-                    {key.role === 'full_access' ? (
-                      <Typography variant="caption" color="text.secondary">
-                        {t('keys.allPools')}
-                      </Typography>
-                    ) : (
-                      <Stack direction="row" spacing={0.5} flexWrap="wrap" useFlexGap>
-                        {key.permissions.map((perm) => (
-                          <Chip
-                            key={perm.pool_id}
-                            size="small"
-                            variant="outlined"
-                            label={`${perm.pool_name || perm.pool_id} (${[
-                              perm.can_read ? 'R' : '',
-                              perm.can_write ? 'W' : '',
-                            ].join('')})`}
-                          />
-                        ))}
-                      </Stack>
-                    )}
-                  </TableCell>
-                  <TableCell>{formatDateTime(key.last_used_at)}</TableCell>
-                  <TableCell>{formatDateTime(key.created_at)}</TableCell>
-                  <TableCell align="right">
-                    <Button
-                      size="small"
-                      color="error"
-                      variant="outlined"
-                      startIcon={<DeleteOutlineIcon fontSize="small" />}
-                      disabled={key.id === me?.id}
-                      onClick={() => setRevokeTarget(key)}
-                    >
-                      {t('keys.revoke')}
-                    </Button>
-                  </TableCell>
+          <TableContainer sx={{ overflowX: 'auto' }}>
+            <Table size="small">
+              <TableHead>
+                <TableRow>
+                  <TableCell>{t('keys.col.name')}</TableCell>
+                  <TableCell>{t('keys.col.prefix')}</TableCell>
+                  <TableCell>{t('keys.col.role')}</TableCell>
+                  <TableCell>{t('keys.col.permissions')}</TableCell>
+                  <TableCell>{t('keys.col.lastUsed')}</TableCell>
+                  <TableCell>{t('common.createdAt')}</TableCell>
+                  <TableCell align="right">{t('common.actions')}</TableCell>
                 </TableRow>
-              ))}
-            </TableBody>
-          </Table>
+              </TableHead>
+              <TableBody>
+                {keys.map((key) => (
+                  <TableRow key={key.id} hover>
+                    <TableCell sx={{ fontWeight: 600, whiteSpace: 'nowrap' }}>
+                      <Stack
+                        direction="row"
+                        spacing={1}
+                        alignItems="center"
+                        flexWrap="wrap"
+                        useFlexGap
+                      >
+                        <span>{key.name}</span>
+                        {key.id === me?.id && (
+                          <Chip
+                            size="small"
+                            color="success"
+                            variant="outlined"
+                            label={t('keys.currentSession')}
+                          />
+                        )}
+                      </Stack>
+                    </TableCell>
+                    <TableCell sx={{ whiteSpace: 'nowrap' }}>
+                      <MonoBadge value={key.key_prefix} />
+                    </TableCell>
+                    <TableCell sx={{ whiteSpace: 'nowrap' }}>
+                      <Chip
+                        size="small"
+                        color={key.role === 'full_access' ? 'primary' : 'default'}
+                        label={
+                          key.role === 'full_access' ? t('auth.roleFull') : t('auth.roleScoped')
+                        }
+                      />
+                    </TableCell>
+                    <TableCell>
+                      {key.role === 'full_access' ? (
+                        <Typography variant="caption" color="text.secondary" noWrap>
+                          {t('keys.allPools')}
+                        </Typography>
+                      ) : (
+                        <Stack direction="row" spacing={0.5} flexWrap="wrap" useFlexGap>
+                          {key.permissions.map((perm) => (
+                            <Chip
+                              key={perm.pool_id}
+                              size="small"
+                              variant="outlined"
+                              label={`${perm.pool_name || perm.pool_id} · ${[
+                                perm.can_read ? 'R' : '',
+                                perm.can_write ? 'W' : '',
+                              ].join('')}`}
+                            />
+                          ))}
+                        </Stack>
+                      )}
+                    </TableCell>
+                    <TableCell sx={{ whiteSpace: 'nowrap' }}>
+                      {formatDateTime(key.last_used_at)}
+                    </TableCell>
+                    <TableCell sx={{ whiteSpace: 'nowrap' }}>
+                      {formatDateTime(key.created_at)}
+                    </TableCell>
+                    <TableCell align="right" sx={{ whiteSpace: 'nowrap' }}>
+                      <Button
+                        size="small"
+                        color="error"
+                        variant="outlined"
+                        startIcon={<DeleteOutlineIcon fontSize="small" />}
+                        disabled={key.id === me?.id}
+                        onClick={() => setRevokeTarget(key)}
+                      >
+                        {t('keys.revoke')}
+                      </Button>
+                    </TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          </TableContainer>
         )}
       </Card>
 

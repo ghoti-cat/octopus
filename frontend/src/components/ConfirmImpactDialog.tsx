@@ -154,7 +154,9 @@ export function ConfirmImpactDialog({
                             )}
                           </Stack>
                         </TableCell>
-                        <TableCell>{formatBytes(file.size_bytes)}</TableCell>
+                        <TableCell sx={{ whiteSpace: 'nowrap' }}>
+                          {formatBytes(file.size_bytes)}
+                        </TableCell>
                         <TableCell>
                           <Stack direction="row" spacing={0.5} flexWrap="wrap" useFlexGap>
                             {file.volume_tags.map((tag) => (

@@ -86,10 +86,16 @@ const hardwareFixture = {
       media_type: 'L5',
       status: 'blank',
       capacity_bytes: 1_500_000_000_000,
-      used_bytes: 0,
-      live_bytes: 0,
-      dead_bytes: 0,
-      next_file_number: 0,
+      used_bytes: 300_000_000_000,
+      live_bytes: 200_000_000_000,
+      logical_live_bytes: 400_000_000_000,
+      dead_bytes: 100_000_000_000,
+      segments: [
+        { kind: 'live', bytes: 100_000_000_000 },
+        { kind: 'reclaimable', bytes: 100_000_000_000 },
+        { kind: 'live', bytes: 100_000_000_000 },
+      ],
+      next_file_number: 3,
       location_type: 'slot',
       location_address: 1,
       available: true,
@@ -111,6 +117,26 @@ describe('hardware slot actions, task tracker dock, and operation logs', () => {
       const method = init?.method ?? 'GET';
       if (url.endsWith('/api/v1/auth/me')) return Promise.resolve(jsonResponse(superadminMe));
       if (url.endsWith('/api/v1/hardware')) return Promise.resolve(jsonResponse(hardwareFixture));
+      if (method === 'POST' && url.endsWith('/api/v1/hardware/sync')) {
+        return Promise.resolve(
+          jsonResponse(
+            {
+              task: {
+                id: 'task-sync-1',
+                type: 'sync_hardware',
+                status: 'queued',
+                stage: 'queued',
+                progress_bytes: 0,
+                total_bytes: 0,
+                speed_bps: 0,
+                created_at: '2026-12-08T00:00:00Z',
+                updated_at: '2026-12-08T00:00:00Z',
+              },
+            },
+            202,
+          ),
+        );
+      }
       if (method === 'POST' && url.endsWith('/api/v1/hardware/drives/drive-0/load')) {
         loadPayload = JSON.parse(String(init?.body ?? '{}'));
         return Promise.resolve(
@@ -141,10 +167,20 @@ describe('hardware slot actions, task tracker dock, and operation logs', () => {
 
     renderApp('/hardware');
 
-    expect(await screen.findByText('Tape Slots (2)')).toBeInTheDocument();
+    expect(await screen.findByText('Tape Slots')).toBeInTheDocument();
     expect(screen.getByText('LTO-6')).toBeInTheDocument();
     expect(screen.getAllByText('LTO-5').length).toBeGreaterThanOrEqual(2);
     expect(screen.getByRole('button', { name: 'Scan' })).toBeInTheDocument();
+
+    // Verify physical segment distribution (live -> reclaimable -> live) & compression ratio.
+    const track = screen.getByTestId('capacity-bar-track');
+    const kinds = Array.from(track.querySelectorAll('[data-segment-kind]')).map((el) =>
+      el.getAttribute('data-segment-kind'),
+    );
+    expect(kinds).toEqual(['live', 'reclaimable', 'live']);
+    expect(screen.getByText(/Original/i)).toBeInTheDocument();
+    expect(screen.getByText(/Reclaimable/i)).toBeInTheDocument();
+    expect(screen.getByText(/Free/i)).toBeInTheDocument();
 
     await user.click(screen.getByRole('button', { name: 'Load' }));
 
@@ -153,6 +189,10 @@ describe('hardware slot actions, task tracker dock, and operation logs', () => {
     });
     expect(await screen.findByLabelText('tracked-tasks-dock')).toBeInTheDocument();
     expect(screen.getByText('M0009KL5 → drive-0')).toBeInTheDocument();
+
+    // Sync Hardware should also enqueue into the tracked task dock.
+    await user.click(screen.getByRole('button', { name: 'Sync Hardware' }));
+    expect(await screen.findByText('/dev/sg2')).toBeInTheDocument();
   });
 
   it('renders operation logs on /logs', async () => {
@@ -173,7 +213,7 @@ describe('hardware slot actions, task tracker dock, and operation logs', () => {
                 action: 'hardware.load',
                 target_type: 'drive',
                 target_id: 'drive-0',
-                status: 'queued',
+                status: 'succeeded',
                 detail: 'slot=1 tape=M0009KL5',
                 created_at: '2026-12-08T00:00:00Z',
               },

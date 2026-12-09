@@ -292,7 +292,7 @@ export const api = {
     }),
 
   getHardware: (signal?: AbortSignal) => apiRequest<HardwareResponse>('/hardware', { signal }),
-  syncHardware: () => apiRequest<HardwareResponse>('/hardware/sync', { method: 'POST' }),
+  syncHardware: () => apiRequest<{ task: Task }>('/hardware/sync', { method: 'POST' }),
   loadDrive: (driveId: string, slot: number) =>
     apiRequest<{ task: Task }>(`/hardware/drives/${encodePath(driveId)}/load`, {
       method: 'POST',

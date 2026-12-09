@@ -59,6 +59,7 @@ export function MonoBadge({ value, display, copyable = false, tone = 'neutral' }
         display: 'inline-flex',
         alignItems: 'center',
         gap: 0.5,
+        maxWidth: '100%',
         px: 0.9,
         py: 0.25,
         borderRadius: 1,
@@ -70,17 +71,18 @@ export function MonoBadge({ value, display, copyable = false, tone = 'neutral' }
         fontSize: '0.78rem',
         fontWeight: 600,
         lineHeight: 1.4,
+        overflowWrap: 'anywhere',
         wordBreak: 'break-all',
       }}
     >
-      <span>{display ?? value}</span>
+      <span style={{ minWidth: 0 }}>{display ?? value}</span>
       {copyable && (
         <Tooltip title={copied ? t('common.copied') : t('common.copy')}>
           <IconButton
             size="small"
             onClick={handleCopy}
             aria-label={t('common.copy')}
-            sx={{ p: 0.2, ml: 0.25 }}
+            sx={{ p: 0.2, ml: 0.25, flexShrink: 0 }}
           >
             {copied ? (
               <CheckIcon sx={{ fontSize: 13 }} color="success" />

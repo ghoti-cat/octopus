@@ -97,8 +97,8 @@ function TaskToastCard({
               </Typography>
               {hasBytes && (
                 <Typography variant="caption" color="text.secondary">
-                  {formatBytes(task.progress_bytes)} / {formatBytes(task.total_bytes)} (
-                  {formatSpeed(task.speed_bps)})
+                  {formatBytes(task.progress_bytes)} / {formatBytes(task.total_bytes)} ·{' '}
+                  {formatSpeed(task.speed_bps)}
                 </Typography>
               )}
             </Stack>

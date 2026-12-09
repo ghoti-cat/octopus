@@ -48,6 +48,7 @@ type Options struct {
 	StagingDir       string
 	BlockSize        int
 	RestoreRetention time.Duration
+	LogRetention     time.Duration
 	// DefaultCapacityBytes is used for cartridges with unknown media type.
 	DefaultCapacityBytes int64
 	// ProgressInterval throttles task progress writes (default 500ms).
@@ -68,12 +69,13 @@ type Engine struct {
 	snapshotMu  sync.RWMutex
 	lastChanger *tape.ChangerStatus
 
-	mu         sync.Mutex
-	running    map[string]context.CancelFunc
-	reorgForce map[string]bool
-	wake       chan struct{}
-	wg         sync.WaitGroup
-	stop       context.CancelFunc
+	mu           sync.Mutex
+	running      map[string]context.CancelFunc
+	reorgForce   map[string]bool
+	lastLogPrune time.Time
+	wake         chan struct{}
+	wg           sync.WaitGroup
+	stop         context.CancelFunc
 
 	// relocated counts fragments moved by reorganize, per transfer mode.
 	relocated struct{ direct, staged atomic.Int64 }
@@ -86,6 +88,9 @@ func New(st *store.Store, changer tape.Changer, drives []tape.Drive, opts Option
 	}
 	if opts.RestoreRetention <= 0 {
 		opts.RestoreRetention = 24 * time.Hour
+	}
+	if opts.LogRetention <= 0 {
+		opts.LogRetention = 365 * 24 * time.Hour
 	}
 	if opts.ProgressInterval <= 0 {
 		opts.ProgressInterval = 500 * time.Millisecond
@@ -161,6 +166,7 @@ func (e *Engine) loop(ctx context.Context) {
 	for {
 		e.dispatch(ctx)
 		e.cleanupDownloads(ctx)
+		e.cleanupLogs(ctx)
 		select {
 		case <-ctx.Done():
 			return
@@ -237,6 +243,8 @@ func (e *Engine) execute(ctx context.Context, task store.Task) error {
 		return e.runLoadTape(ctx, task)
 	case store.TaskTypeUnloadTape:
 		return e.runUnloadTape(ctx, task)
+	case store.TaskTypeSyncHardware:
+		return e.runSyncHardware(ctx, task)
 	default:
 		return fmt.Errorf("engine: unknown task type %q", task.Type)
 	}
@@ -381,6 +389,24 @@ func (e *Engine) cleanupDownloads(ctx context.Context) {
 			}
 		}
 		e.updateTask(ctx, t.ID, func(t *store.Task) { t.StagingPath = "" })
+	}
+}
+
+func (e *Engine) cleanupLogs(ctx context.Context) {
+	now := time.Now().UTC()
+	if !e.lastLogPrune.IsZero() && now.Sub(e.lastLogPrune) < time.Hour {
+		return
+	}
+	e.lastLogPrune = now
+	n, err := e.store.PruneOldLogs(ctx, now.Add(-e.opts.LogRetention))
+	if err != nil {
+		if ctx.Err() == nil {
+			slog.Warn("prune expired operation logs", "error", err)
+		}
+		return
+	}
+	if n > 0 {
+		slog.Info("pruned expired operation logs", "count", n, "retention", e.opts.LogRetention)
 	}
 }
 

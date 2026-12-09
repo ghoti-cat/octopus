@@ -788,6 +788,63 @@ func TestCreatePoolWithTapesAndOperationLogs(t *testing.T) {
 	if len(filtered) != 1 || filtered[0].Action != "task.load_tape" {
 		t.Fatalf("filtered logs = %+v", filtered)
 	}
+
+	// Verify live fragment header overhead is excluded from DeadBytes on both tape and pool.
+	t0 := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	archive(t, s, p.ID, "a.bin", t0, frag{"OCT001L6", 1000})
+	fMid := archive(t, s, p.ID, "b.bin", t0.Add(time.Minute), frag{"OCT001L6", 2000})
+	archive(t, s, p.ID, "c.bin", t0.Add(2*time.Minute), frag{"OCT001L6", 3000})
+	if tpLive := must(s.GetTape(ctx, "OCT001L6")); tpLive.DeadBytes != 0 {
+		t.Fatalf("live-only tape dead_bytes = %d, want 0", tpLive.DeadBytes)
+	}
+	if poolLive := must(s.GetPool(ctx, p.ID)); poolLive.DeadBytes != 0 {
+		t.Fatalf("live-only pool dead_bytes = %d, want 0", poolLive.DeadBytes)
+	}
+
+	// Verify Tape.Segments reflects physical write order (live -> reclaimable -> live).
+	check(t, s.SoftDeleteFile(ctx, p.ID, fMid.ID))
+
+	tp := must(s.GetTape(ctx, "OCT001L6"))
+	if tp.DeadBytes != 2000+FragmentOverheadBytes {
+		t.Fatalf("after delete tape dead_bytes = %d, want %d", tp.DeadBytes, 2000+FragmentOverheadBytes)
+	}
+	wantSegs := []TapeSegment{
+		{Kind: "live", Bytes: 1000 + FragmentOverheadBytes},
+		{Kind: "reclaimable", Bytes: 2000 + FragmentOverheadBytes},
+		{Kind: "live", Bytes: 3000 + FragmentOverheadBytes},
+	}
+	if !slices.Equal(tp.Segments, wantSegs) {
+		t.Fatalf("segments = %+v, want %+v", tp.Segments, wantSegs)
+	}
+
+	// Verify log pruning removes expired entries while keeping recent ones.
+	old := t0.Add(-400 * 24 * time.Hour)
+	check(t, s.RecordLog(ctx, OperationLog{
+		ActorName: "superadmin", Action: "hardware.sync", Status: "succeeded", CreatedAt: old,
+	}))
+	pruned := must(s.PruneOldLogs(ctx, t0.Add(-365*24*time.Hour)))
+	if pruned != 1 {
+		t.Fatalf("pruned logs = %d, want 1", pruned)
+	}
+
+	// Verify compressed fragment sizes update physical LiveBytes while preserving LogicalLiveBytes.
+	fComp := must(s.CreateFile(ctx, FileRecord{
+		PoolID: p.ID, ObjectKey: "compressed.log", SizeBytes: 10000, Compression: true,
+	}))
+	check(t, s.SetFileStatus(ctx, fComp.ID, FileStatusArchiving))
+	must(s.AddFragment(ctx, FileFragment{
+		FileID: fComp.ID, FragmentIndex: 0, VolumeTag: "OCT002L6",
+		TapeFileNumber: 0, FragmentOffset: 0, SizeBytes: 10000, CompressedSizeBytes: 4000,
+	}))
+	check(t, s.MarkFileStored(ctx, fComp.ID))
+	gotFile := must(s.GetFile(ctx, fComp.ID))
+	if gotFile.SizeBytes != 10000 || gotFile.StoredSizeBytes != 4000 {
+		t.Fatalf("compressed file sizes = (%d, %d), want (10000, 4000)", gotFile.SizeBytes, gotFile.StoredSizeBytes)
+	}
+	tp2 := must(s.GetTape(ctx, "OCT002L6"))
+	if tp2.LiveBytes != 4000 || tp2.LogicalLiveBytes != 10000 || tp2.DeadBytes != 0 {
+		t.Fatalf("compressed tape = %+v", tp2)
+	}
 }
 
 func must2[A, B any](a A, b B, err error) (A, B) {
