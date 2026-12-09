@@ -197,9 +197,15 @@ func payload(n int, seed byte) []byte {
 func (e *env) unloadAll() {
 	e.t.Helper()
 	r := e.call(adminKey, "POST", "/api/v1/hardware/drives/drive-0/unload", map[string]any{})
-	if r.status != http.StatusOK && r.status != http.StatusConflict {
+	if r.status == http.StatusConflict {
+		return
+	}
+	if r.status != http.StatusAccepted {
 		e.t.Fatalf("unload = %d: %s", r.status, r.body)
 	}
+	var s submitted
+	r.decode(e.t, &s)
+	e.waitTask(s.Task.ID, store.TaskStatusSucceeded)
 }
 
 func TestHealthAuthAndStaticFallback(t *testing.T) {
@@ -475,11 +481,33 @@ func TestHardwareTapesAndReorganizeEndpoints(t *testing.T) {
 	if r := e.call(adminKey, "POST", "/api/v1/hardware/drives/drive-0/load", map[string]int{"slot": 4}); r.status != http.StatusBadRequest || r.errorCode(t) != "unsupported_media" {
 		t.Fatalf("load cleaning = %d %s", r.status, r.body)
 	}
-	e.expect(http.StatusOK, adminKey, "POST", "/api/v1/hardware/drives/drive-0/load", map[string]int{"slot": 1}).decode(t, &hw)
+	var loadSub submitted
+	e.expect(http.StatusAccepted, adminKey, "POST", "/api/v1/hardware/drives/drive-0/load", map[string]int{"slot": 1}).decode(t, &loadSub)
+	e.waitTask(loadSub.Task.ID, store.TaskStatusSucceeded)
+	e.expect(http.StatusOK, adminKey, "GET", "/api/v1/hardware", nil).decode(t, &hw)
 	if !hw.Drives[0].Loaded || hw.Drives[0].VolumeTag != "OCT001L6" {
 		t.Fatalf("after load drives = %+v", hw.Drives)
 	}
-	e.expect(http.StatusOK, adminKey, "POST", "/api/v1/hardware/drives/drive-0/unload", map[string]any{})
+	// Loading another slot into a loaded drive automatically swaps cartridges asynchronously.
+	var swapSub submitted
+	e.expect(http.StatusAccepted, adminKey, "POST", "/api/v1/hardware/drives/drive-0/load", map[string]int{"slot": 2}).decode(t, &swapSub)
+	e.waitTask(swapSub.Task.ID, store.TaskStatusSucceeded)
+	e.expect(http.StatusOK, adminKey, "GET", "/api/v1/hardware", nil).decode(t, &hw)
+	if !hw.Drives[0].Loaded || hw.Drives[0].VolumeTag != "OCT002L6" {
+		t.Fatalf("after swap drives = %+v", hw.Drives)
+	}
+	var unloadSub submitted
+	e.expect(http.StatusAccepted, adminKey, "POST", "/api/v1/hardware/drives/drive-0/unload", map[string]any{}).decode(t, &unloadSub)
+	e.waitTask(unloadSub.Task.ID, store.TaskStatusSucceeded)
+
+	// Operation logs should record both user actions and async task completions.
+	var logResp struct {
+		Logs []store.OperationLog `json:"logs"`
+	}
+	e.expect(http.StatusOK, adminKey, "GET", "/api/v1/logs", nil).decode(t, &logResp)
+	if len(logResp.Logs) < 3 {
+		t.Fatalf("expected operation logs, got %+v", logResp.Logs)
+	}
 
 	e.createPool("vm", "OCT001L6", "OCT002L6")
 	f := e.upload(adminKey, "vm", "a.bin", payload(block, 1))

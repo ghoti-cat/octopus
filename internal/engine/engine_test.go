@@ -185,9 +185,14 @@ func (r *rig) softDelete(f store.FileRecord) {
 func (r *rig) unloadAll() {
 	r.t.Helper()
 	for _, d := range r.lib.Drives() {
-		if _, err := r.eng.UnloadDrive(r.ctx, d.ID(), 0); err != nil && !errors.Is(err, tape.ErrDriveEmpty) {
+		task, err := r.eng.SubmitUnloadDrive(r.ctx, d.ID(), 0)
+		if errors.Is(err, tape.ErrDriveEmpty) {
+			continue
+		}
+		if err != nil {
 			r.t.Fatalf("unload %s: %v", d.ID(), err)
 		}
+		r.wait(task.ID, store.TaskStatusSucceeded)
 	}
 }
 
@@ -351,14 +356,16 @@ func TestUnlabeledAndCleaningCartridgesRejected(t *testing.T) {
 		t.Fatalf("unsupported slots = %v", reasons)
 	}
 	for _, slot := range []int{2, 3} {
-		if _, err := r.eng.LoadDrive(r.ctx, "drive-0", slot); !errors.Is(err, tape.ErrUnsupportedMedia) {
+		if _, err := r.eng.SubmitLoadDrive(r.ctx, "drive-0", slot); !errors.Is(err, tape.ErrUnsupportedMedia) {
 			t.Fatalf("load slot %d: err = %v, want ErrUnsupportedMedia", slot, err)
 		}
 	}
-	if _, err := r.eng.LoadDrive(r.ctx, "drive-0", 1); err != nil {
-		t.Fatalf("load data cartridge: %v", err)
+	loadTask, err := r.eng.SubmitLoadDrive(r.ctx, "drive-0", 1)
+	if err != nil {
+		t.Fatalf("submit load data cartridge: %v", err)
 	}
-	if _, err := r.eng.LoadDrive(r.ctx, "missing", 1); !errors.Is(err, ErrDriveNotFound) {
+	r.wait(loadTask.ID, store.TaskStatusSucceeded)
+	if _, err := r.eng.SubmitLoadDrive(r.ctx, "missing", 1); !errors.Is(err, ErrDriveNotFound) {
 		t.Fatalf("unknown drive err = %v", err)
 	}
 }
@@ -711,10 +718,10 @@ func TestSchedulerExcludesDriveAbsentFromChangerAndValidatesUnloadSlot(t *testin
 	rg.restore(f2, d2)
 
 	// Unloading into an occupied or invalid slot must fail cleanly.
-	if _, err := eng.UnloadDrive(ctx, "drive-0", 1); !errors.Is(err, tape.ErrSlotFull) {
+	if _, err := eng.SubmitUnloadDrive(ctx, "drive-0", 1); !errors.Is(err, tape.ErrSlotFull) {
 		t.Fatalf("unload into occupied slot = %v, want ErrSlotFull", err)
 	}
-	if _, err := eng.UnloadDrive(ctx, "drive-0", 99); !errors.Is(err, tape.ErrInvalidAddress) {
+	if _, err := eng.SubmitUnloadDrive(ctx, "drive-0", 99); !errors.Is(err, tape.ErrInvalidAddress) {
 		t.Fatalf("unload into invalid slot = %v, want ErrInvalidAddress", err)
 	}
 }

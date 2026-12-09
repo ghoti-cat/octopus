@@ -24,20 +24,22 @@ import { EmptyState } from '../../components/FeedbackAlert';
 import { MonoBadge } from '../../components/MonoBadge';
 import { TapeStatusChip } from '../../components/StatusChip';
 import { useI18n } from '../../i18n/context';
-import { formatLocationLabel } from '../../utils/labels';
+import { useTaskTracker } from '../../tasks/context';
+import { formatLocationLabel, formatMediaType } from '../../utils/labels';
 import { AddTapesDialog } from './AddTapesDialog';
 import { ReorganizeDialog } from './ReorganizeDialog';
 
-interface PoolTapeQueueProps {
+interface PoolTapeSetProps {
   poolName: string;
   tapes: Tape[];
   onChanged: () => void;
   onNotify: (message: string, showTaskLink?: boolean) => void;
 }
 
-export function PoolTapeQueue({ poolName, tapes, onChanged, onNotify }: PoolTapeQueueProps) {
+export function PoolTapeSet({ poolName, tapes, onChanged, onNotify }: PoolTapeSetProps) {
   const { t } = useI18n();
   const { isFullAccess } = useAuth();
+  const { trackTask } = useTaskTracker();
   const [addOpen, setAddOpen] = useState(false);
   const [reorgOpen, setReorgOpen] = useState(false);
   const [removingTag, setRemovingTag] = useState<string | null>(null);
@@ -59,6 +61,7 @@ export function PoolTapeQueue({ poolName, tapes, onChanged, onNotify }: PoolTape
   );
 
   const handleReorgStarted = (task: Task) => {
+    trackTask(task, poolName);
     onNotify(t('reorg.started', { taskId: task.id }), true);
     onChanged();
   };
@@ -124,7 +127,7 @@ export function PoolTapeQueue({ poolName, tapes, onChanged, onNotify }: PoolTape
                   <TableCell>
                     <TapeStatusChip status={tape.status} />
                   </TableCell>
-                  <TableCell>{tape.media_type || '—'}</TableCell>
+                  <TableCell>{formatMediaType(tape.media_type)}</TableCell>
                   <TableCell>
                     {formatLocationLabel(t, tape.location_type, tape.location_address)}
                   </TableCell>

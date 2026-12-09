@@ -21,10 +21,11 @@ import { CapacityBar } from '../../components/CapacityBar';
 import { FeedbackAlert } from '../../components/FeedbackAlert';
 import { PageHeader } from '../../components/PageHeader';
 import { useI18n } from '../../i18n/context';
+import { useOnTaskFinished, useTaskTracker } from '../../tasks/context';
 import { errorMessage } from '../../utils/format';
 import { PoolFormDialog } from '../PoolFormDialog';
 import { PoolFileBrowser } from './PoolFileBrowser';
-import { PoolTapeQueue } from './PoolTapeQueue';
+import { PoolTapeSet } from './PoolTapeSet';
 import { ReorganizeDialog } from './ReorganizeDialog';
 
 interface NoticeState {
@@ -37,6 +38,7 @@ export function PoolDetailPage() {
   const decodedName = decodeURIComponent(poolName);
   const { t } = useI18n();
   const { isFullAccess } = useAuth();
+  const { trackTask } = useTaskTracker();
 
   const [detail, setDetail] = useState<PoolDetailResponse | null>(null);
   const [tab, setTab] = useState<'files' | 'tapes'>('files');
@@ -64,11 +66,22 @@ export function PoolDetailPage() {
     void load();
   }, [load]);
 
+  const handleTaskFinished = useCallback(
+    (task: Task) => {
+      if (task.pool_name === decodedName || task.type === 'scan_tape') {
+        void load();
+      }
+    },
+    [decodedName, load],
+  );
+  useOnTaskFinished(handleTaskFinished);
+
   const handleNotify = useCallback((message: string, showTaskLink = false) => {
     setNotice({ message, showTaskLink });
   }, []);
 
   const handleReorgStarted = (task: Task) => {
+    trackTask(task, decodedName);
     handleNotify(t('reorg.started', { taskId: task.id }), true);
     void load();
   };
@@ -210,7 +223,7 @@ export function PoolDetailPage() {
           onNotify={handleNotify}
         />
       ) : (
-        <PoolTapeQueue
+        <PoolTapeSet
           poolName={decodedName}
           tapes={detail?.tapes ?? []}
           onChanged={() => void load()}

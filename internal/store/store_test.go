@@ -704,7 +704,7 @@ func TestAPIKeys(t *testing.T) {
 		}
 	}
 	admin := must(s.AuthenticateAPIKey(ctx, "oct_dev_admin_key"))
-	if admin.Role != RoleFullAccess || admin.LastUsedAt == nil || !admin.CanWrite("any") {
+	if admin.Name != "superadmin" || admin.Role != RoleFullAccess || admin.LastUsedAt == nil || !admin.CanWrite("any") {
 		t.Fatalf("admin = %+v", admin)
 	}
 
@@ -752,6 +752,42 @@ func TestAPIKeys(t *testing.T) {
 	check(t, s.DeleteAPIKey(ctx, keys[0].ID))
 	wantErr(t, s.DeleteAPIKey(ctx, admin.ID), ErrConflict)
 	wantErr(t, s.DeleteAPIKey(ctx, "missing"), ErrNotFound)
+}
+
+func TestCreatePoolWithTapesAndOperationLogs(t *testing.T) {
+	s := newStore(t)
+	ctx := context.Background()
+	syncSlots(t, s, "OCT001L6", "OCT002L6")
+
+	// Atomic rollback if any tape in the initial set is unknown.
+	if _, err := s.CreatePool(ctx, PoolInput{Name: "bad", VolumeTags: []string{"OCT001L6", "NOPE01L6"}}); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("create pool with missing tape = %v, want ErrNotFound", err)
+	}
+	if _, err := s.GetPool(ctx, "bad"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("failed create should roll back pool, got %v", err)
+	}
+
+	p := must(s.CreatePool(ctx, PoolInput{Name: "backups", VolumeTags: []string{"OCT001L6", "OCT002L6"}}))
+	if p.TapeCount != 2 {
+		t.Fatalf("pool tape_count = %d, want 2", p.TapeCount)
+	}
+
+	check(t, s.RecordLog(ctx, OperationLog{
+		ActorID: "k1", ActorName: "superadmin", Action: "pool.create",
+		TargetType: "pool", TargetID: "backups", Status: "succeeded", Detail: "tapes=OCT001L6,OCT002L6",
+	}))
+	check(t, s.RecordLog(ctx, OperationLog{
+		ActorName: "system", Action: "task.load_tape",
+		TargetType: "task", TargetID: "OCT001L6", Status: "failed", Detail: "drive error",
+	}))
+	all := must(s.ListLogs(ctx, LogFilter{}))
+	if len(all) != 2 || all[0].Action != "task.load_tape" || all[1].ActorName != "superadmin" {
+		t.Fatalf("logs = %+v", all)
+	}
+	filtered := must(s.ListLogs(ctx, LogFilter{Status: "failed", Query: "OCT001L6"}))
+	if len(filtered) != 1 || filtered[0].Action != "task.load_tape" {
+		t.Fatalf("filtered logs = %+v", filtered)
+	}
 }
 
 func must2[A, B any](a A, b B, err error) (A, B) {

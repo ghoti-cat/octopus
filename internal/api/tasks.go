@@ -106,6 +106,7 @@ func (s *Server) handleCancelTask(w http.ResponseWriter, r *http.Request, key st
 	if err != nil {
 		return err
 	}
+	s.audit(r, key, "task.cancel", "task", t.ID, "succeeded", "type="+t.Type)
 	writeJSON(w, http.StatusOK, t)
 	return nil
 }

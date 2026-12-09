@@ -12,6 +12,7 @@ import TextField from '@mui/material/TextField';
 import Typography from '@mui/material/Typography';
 import CloudUploadOutlinedIcon from '@mui/icons-material/CloudUploadOutlined';
 import { uploadPoolFile, type UploadHandle, type UploadProgress } from '../../api/client';
+import type { Task } from '../../api/types';
 import { useI18n } from '../../i18n/context';
 import { errorMessage, formatBytes, formatPercent, formatSpeed } from '../../utils/format';
 
@@ -20,7 +21,7 @@ interface UploadFileDialogProps {
   poolName: string;
   currentPrefix: string;
   onClose: () => void;
-  onUploaded: (objectKey: string) => void;
+  onUploaded: (objectKey: string, task: Task) => void;
 }
 
 export function UploadFileDialog({
@@ -89,8 +90,8 @@ export function UploadFileDialog({
     });
     handleRef.current = handle;
     try {
-      await handle.promise;
-      onUploaded(trimmedKey);
+      const res = await handle.promise;
+      onUploaded(trimmedKey, res.task);
       onClose();
     } catch (err: unknown) {
       setError(errorMessage(err));

@@ -146,32 +146,39 @@ func (s *Store) AssignTapesToPool(ctx context.Context, poolID string, tags []str
 		if err != nil {
 			return err
 		}
-		for _, raw := range tags {
-			tag := strings.TrimSpace(raw)
-			if !isDataTag(tag) {
-				return fmt.Errorf("%w: volume tag %q is unlabeled or a cleaning cartridge", ErrInvalid, raw)
-			}
-			t, err := getTape(ctx, tx, tag)
-			if err != nil {
-				return err
-			}
-			if t.PoolID == pool.ID {
-				continue
-			}
-			if t.PoolID != "" {
-				return fmt.Errorf("%w: tape %s belongs to pool %q", ErrConflict, tag, t.PoolName)
-			}
-			_, err = tx.ExecContext(ctx, `UPDATE tapes SET pool_id = ?,
-				pool_seq = (SELECT COALESCE(MAX(pool_seq), 0) + 1 FROM tapes WHERE pool_id = ?), updated_at = ?
-				WHERE volume_tag = ?`, pool.ID, pool.ID, s.now().UnixNano(), tag)
-			if err != nil {
-				return fmt.Errorf("assign tape %s: %w", tag, err)
-			}
+		if err := assignTapesInTx(ctx, tx, pool.ID, tags, s.now().UnixNano()); err != nil {
+			return err
 		}
 		out, err = queryTapes(ctx, tx, `WHERE t.pool_id = ? ORDER BY t.pool_seq, t.volume_tag`, pool.ID)
 		return err
 	})
 	return out, err
+}
+
+func assignTapesInTx(ctx context.Context, tx *sql.Tx, poolID string, tags []string, now int64) error {
+	for _, raw := range tags {
+		tag := strings.TrimSpace(raw)
+		if !isDataTag(tag) {
+			return fmt.Errorf("%w: volume tag %q is unlabeled or a cleaning cartridge", ErrInvalid, raw)
+		}
+		t, err := getTape(ctx, tx, tag)
+		if err != nil {
+			return err
+		}
+		if t.PoolID == poolID {
+			continue
+		}
+		if t.PoolID != "" {
+			return fmt.Errorf("%w: tape %s belongs to pool %q", ErrConflict, tag, t.PoolName)
+		}
+		_, err = tx.ExecContext(ctx, `UPDATE tapes SET pool_id = ?,
+			pool_seq = (SELECT COALESCE(MAX(pool_seq), 0) + 1 FROM tapes WHERE pool_id = ?), updated_at = ?
+			WHERE volume_tag = ?`, poolID, poolID, now, tag)
+		if err != nil {
+			return fmt.Errorf("assign tape %s: %w", tag, err)
+		}
+	}
+	return nil
 }
 
 // SetTapeStatus sets the lifecycle status to writable, full, damaged, or

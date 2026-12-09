@@ -166,15 +166,36 @@ func (s *scheduler) release(driveID, volumeTag string) {
 	s.mu.Unlock()
 }
 
-// leaseDrive leases a specific idle drive for manual changer operations.
-func (s *scheduler) leaseDrive(driveID, taskID string) error {
+// claimDrive blocks until the specific driveID is free and leases it for taskID.
+func (s *scheduler) claimDrive(ctx context.Context, taskID, driveID string) (tape.Drive, error) {
+	var drive tape.Drive
+	for _, d := range s.drives {
+		if d.ID() == driveID {
+			drive = d
+			break
+		}
+	}
+	if drive == nil {
+		return nil, ErrDriveNotFound
+	}
+	err := s.wait(ctx, func() bool {
+		if _, held := s.busy[driveID]; held {
+			return false
+		}
+		s.busy[driveID] = taskID
+		return true
+	})
+	if err != nil {
+		return nil, err
+	}
+	return drive, nil
+}
+
+func (s *scheduler) isDriveBusy(driveID string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if _, held := s.busy[driveID]; held {
-		return ErrDriveBusy
-	}
-	s.busy[driveID] = taskID
-	return nil
+	_, held := s.busy[driveID]
+	return held
 }
 
 func (s *scheduler) setLoaded(driveID, volumeTag string) {

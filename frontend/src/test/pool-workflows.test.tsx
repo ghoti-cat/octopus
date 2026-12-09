@@ -6,6 +6,7 @@ import { AuthProvider } from '../auth/AuthProvider';
 import { API_KEY_STORAGE_KEY } from '../auth/context';
 import { I18nProvider } from '../i18n/I18nProvider';
 import { PoolDetailPage } from '../pages/pool/PoolDetailPage';
+import { TaskTrackerProvider } from '../tasks/TaskTrackerProvider';
 import { ThemeModeProvider } from '../theme/ThemeModeProvider';
 
 function jsonResponse(body: unknown, status = 200): Response {
@@ -20,11 +21,13 @@ function renderPoolDetail(poolName = 'vm-backups') {
     <I18nProvider>
       <ThemeModeProvider>
         <AuthProvider>
-          <MemoryRouter initialEntries={[`/pools/${poolName}`]}>
-            <Routes>
-              <Route path="/pools/:poolName" element={<PoolDetailPage />} />
-            </Routes>
-          </MemoryRouter>
+          <TaskTrackerProvider>
+            <MemoryRouter initialEntries={[`/pools/${poolName}`]}>
+              <Routes>
+                <Route path="/pools/:poolName" element={<PoolDetailPage />} />
+              </Routes>
+            </MemoryRouter>
+          </TaskTrackerProvider>
         </AuthProvider>
       </ThemeModeProvider>
     </I18nProvider>,
@@ -209,7 +212,7 @@ describe('pool detail workflows', () => {
 
     renderPoolDetail();
 
-    await user.click(await screen.findByRole('tab', { name: /Ordered Tape Queue/i }));
+    await user.click(await screen.findByRole('tab', { name: /Tape Set/i }));
     await user.click(await screen.findByRole('button', { name: 'Remove OCT001L6' }));
 
     expect(await screen.findByText('pve/spanned-backup.vma.zst')).toBeInTheDocument();
@@ -289,7 +292,7 @@ describe('pool detail workflows', () => {
 
     renderPoolDetail();
 
-    await user.click(await screen.findByRole('tab', { name: /Ordered Tape Queue/i }));
+    await user.click(await screen.findByRole('tab', { name: /Tape Set/i }));
     const reorgButtons = await screen.findAllByRole('button', { name: 'Reorganize Tapes' });
     await user.click(reorgButtons[0]!);
 

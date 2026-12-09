@@ -1,5 +1,6 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import Alert from '@mui/material/Alert';
+import Box from '@mui/material/Box';
 import Button from '@mui/material/Button';
 import Checkbox from '@mui/material/Checkbox';
 import Dialog from '@mui/material/Dialog';
@@ -108,36 +109,52 @@ export function CreateApiKeyDialog({ open, pools, onClose, onCreated }: CreateAp
             />
 
             <div>
-              <Typography variant="subtitle2" sx={{ mb: 0.75 }}>
+              <Typography variant="subtitle2" sx={{ mb: 1.25 }}>
                 {t('keys.form.roleLabel')}
               </Typography>
-              <RadioGroup value={role} onChange={(e) => setRole(e.target.value as KeyRole)}>
+              <RadioGroup
+                value={role}
+                onChange={(e) => setRole(e.target.value as KeyRole)}
+                sx={{ gap: 1.5 }}
+              >
                 <FormControlLabel
                   value="full_access"
-                  control={<Radio size="small" />}
+                  sx={{ alignItems: 'flex-start', m: 0 }}
+                  control={<Radio size="small" sx={{ py: 0.25, pl: 0, pr: 1 }} />}
                   label={
-                    <div>
-                      <Typography variant="body2" sx={{ fontWeight: 600 }}>
+                    <Box>
+                      <Typography variant="body2" sx={{ fontWeight: 600, lineHeight: 1.35 }}>
                         {t('auth.roleFull')}
                       </Typography>
-                      <Typography variant="caption" color="text.secondary">
+                      <Typography
+                        variant="caption"
+                        color="text.secondary"
+                        display="block"
+                        sx={{ mt: 0.25, lineHeight: 1.4 }}
+                      >
                         {t('keys.form.roleFullDesc')}
                       </Typography>
-                    </div>
+                    </Box>
                   }
                 />
                 <FormControlLabel
                   value="pool_scoped"
-                  control={<Radio size="small" />}
+                  sx={{ alignItems: 'flex-start', m: 0 }}
+                  control={<Radio size="small" sx={{ py: 0.25, pl: 0, pr: 1 }} />}
                   label={
-                    <div>
-                      <Typography variant="body2" sx={{ fontWeight: 600 }}>
+                    <Box>
+                      <Typography variant="body2" sx={{ fontWeight: 600, lineHeight: 1.35 }}>
                         {t('auth.roleScoped')}
                       </Typography>
-                      <Typography variant="caption" color="text.secondary">
+                      <Typography
+                        variant="caption"
+                        color="text.secondary"
+                        display="block"
+                        sx={{ mt: 0.25, lineHeight: 1.4 }}
+                      >
                         {t('keys.form.roleScopedDesc')}
                       </Typography>
-                    </div>
+                    </Box>
                   }
                 />
               </RadioGroup>

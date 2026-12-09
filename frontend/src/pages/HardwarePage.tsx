@@ -1,15 +1,13 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useMemo, useState, type MouseEvent } from 'react';
 import Box from '@mui/material/Box';
 import Button from '@mui/material/Button';
 import Card from '@mui/material/Card';
 import CardContent from '@mui/material/CardContent';
 import Chip from '@mui/material/Chip';
+import Menu from '@mui/material/Menu';
+import MenuItem from '@mui/material/MenuItem';
 import Stack from '@mui/material/Stack';
-import Table from '@mui/material/Table';
-import TableBody from '@mui/material/TableBody';
-import TableCell from '@mui/material/TableCell';
-import TableHead from '@mui/material/TableHead';
-import TableRow from '@mui/material/TableRow';
+import Tooltip from '@mui/material/Tooltip';
 import Typography from '@mui/material/Typography';
 import DeleteOutlineIcon from '@mui/icons-material/DeleteOutline';
 import EjectOutlinedIcon from '@mui/icons-material/EjectOutlined';
@@ -18,19 +16,186 @@ import ReportProblemOutlinedIcon from '@mui/icons-material/ReportProblemOutlined
 import ScannerOutlinedIcon from '@mui/icons-material/ScannerOutlined';
 import SyncIcon from '@mui/icons-material/Sync';
 import { api } from '../api/client';
-import type { DriveState, HardwareResponse, SlotState, Tape } from '../api/types';
+import type { DriveState, SlotState, Tape, Task } from '../api/types';
 import { CapacityBar } from '../components/CapacityBar';
 import { ConfirmImpactDialog } from '../components/ConfirmImpactDialog';
-import { EmptyState, FeedbackAlert } from '../components/FeedbackAlert';
+import { FeedbackAlert } from '../components/FeedbackAlert';
 import { MonoBadge } from '../components/MonoBadge';
 import { PageHeader } from '../components/PageHeader';
 import { TapeStatusChip } from '../components/StatusChip';
 import { useI18n } from '../i18n/context';
+import { useOnTaskFinished, useTaskTracker } from '../tasks/context';
 import { errorMessage } from '../utils/format';
-import { formatLocationLabel } from '../utils/labels';
-import { LoadDriveDialog } from './LoadDriveDialog';
+import { formatMediaType } from '../utils/labels';
+import { usePollingQuery } from '../utils/usePollingQuery';
 
-function SlotCard({ slot }: { slot: SlotState }) {
+function compatibleDrivesForSlot(drives: DriveState[], slot: SlotState): DriveState[] {
+  const media = slot.media_type.trim().toUpperCase();
+  return drives.filter((drv) => {
+    if (drv.supported_media.length === 0 || !media) return true;
+    return drv.supported_media.some((m) => m.trim().toUpperCase() === media);
+  });
+}
+
+function TapeCatalogDetails({ tape, mediaType }: { tape?: Tape; mediaType: string }) {
+  const { t } = useI18n();
+  const displayMedia = mediaType || tape?.media_type || '';
+
+  return (
+    <Stack spacing={1} sx={{ mt: 1.25 }}>
+      <Stack direction="row" spacing={0.75} alignItems="center" flexWrap="wrap" useFlexGap>
+        {displayMedia && (
+          <Chip size="small" variant="outlined" label={formatMediaType(displayMedia)} />
+        )}
+        {tape && <TapeStatusChip status={tape.status} />}
+        {tape && (
+          <Typography variant="caption" color="text.secondary">
+            {t('hardware.col.pool')}:{' '}
+            {tape.pool_name ? `${tape.pool_name} (#${tape.pool_seq})` : t('hardware.unassigned')}
+          </Typography>
+        )}
+      </Stack>
+      {tape && (
+        <CapacityBar
+          liveBytes={tape.live_bytes}
+          usedBytes={tape.used_bytes}
+          totalBytes={tape.capacity_bytes}
+          compact
+        />
+      )}
+    </Stack>
+  );
+}
+
+function TapeCatalogActions({
+  tape,
+  allowScan,
+  onScan,
+  onToggleDamaged,
+  onDelete,
+}: {
+  tape?: Tape;
+  allowScan: boolean;
+  onScan: (tag: string) => void;
+  onToggleDamaged: (tape: Tape) => void;
+  onDelete: (tag: string) => void;
+}) {
+  const { t } = useI18n();
+  if (!tape) return null;
+
+  return (
+    <>
+      {allowScan && (
+        <Button
+          size="small"
+          variant="outlined"
+          startIcon={<ScannerOutlinedIcon fontSize="small" />}
+          disabled={tape.location_type === 'offline'}
+          onClick={() => onScan(tape.volume_tag)}
+        >
+          {t('hardware.scan')}
+        </Button>
+      )}
+      <Button
+        size="small"
+        color={tape.status === 'damaged' ? 'success' : 'warning'}
+        variant="outlined"
+        onClick={() => onToggleDamaged(tape)}
+      >
+        {tape.status === 'damaged' ? t('hardware.unmarkDamaged') : t('hardware.markDamaged')}
+      </Button>
+      {!tape.available && (
+        <Button
+          size="small"
+          color="error"
+          variant="outlined"
+          startIcon={<DeleteOutlineIcon fontSize="small" />}
+          onClick={() => onDelete(tape.volume_tag)}
+        >
+          {t('hardware.deleteTape')}
+        </Button>
+      )}
+    </>
+  );
+}
+
+function LoadSlotButton({
+  slot,
+  drives,
+  onLoad,
+}: {
+  slot: SlotState;
+  drives: DriveState[];
+  onLoad: (drive: DriveState, slot: SlotState) => void;
+}) {
+  const { t } = useI18n();
+  const [anchorEl, setAnchorEl] = useState<HTMLElement | null>(null);
+  const compatible = useMemo(() => compatibleDrivesForSlot(drives, slot), [drives, slot]);
+
+  if (compatible.length === 0) {
+    return (
+      <Tooltip title={t('hardware.noCompatibleDrive')}>
+        <span>
+          <Button size="small" variant="contained" startIcon={<InputOutlinedIcon />} disabled>
+            {t('hardware.load')}
+          </Button>
+        </span>
+      </Tooltip>
+    );
+  }
+
+  const handleClick = (event: MouseEvent<HTMLButtonElement>) => {
+    if (compatible.length === 1 && compatible[0]) {
+      onLoad(compatible[0], slot);
+      return;
+    }
+    setAnchorEl(event.currentTarget);
+  };
+
+  return (
+    <>
+      <Button
+        size="small"
+        variant="contained"
+        startIcon={<InputOutlinedIcon fontSize="small" />}
+        onClick={handleClick}
+      >
+        {t('hardware.load')}
+      </Button>
+      <Menu anchorEl={anchorEl} open={Boolean(anchorEl)} onClose={() => setAnchorEl(null)}>
+        {compatible.map((drv) => (
+          <MenuItem
+            key={drv.id}
+            onClick={() => {
+              setAnchorEl(null);
+              onLoad(drv, slot);
+            }}
+          >
+            {t('hardware.loadIntoDrive', { drive: drv.id })}
+          </MenuItem>
+        ))}
+      </Menu>
+    </>
+  );
+}
+
+function SlotCard({
+  slot,
+  tape,
+  drives,
+  onLoad,
+  onScan,
+  onToggleDamaged,
+  onDelete,
+}: {
+  slot: SlotState;
+  tape?: Tape;
+  drives: DriveState[];
+  onLoad: (drive: DriveState, slot: SlotState) => void;
+  onScan: (tag: string) => void;
+  onToggleDamaged: (tape: Tape) => void;
+  onDelete: (tag: string) => void;
+}) {
   const { t } = useI18n();
 
   const unsupportedLabel = () => {
@@ -39,7 +204,7 @@ function SlotCard({ slot }: { slot: SlotState }) {
     return t('hardware.unsupportedGeneric');
   };
 
-  const renderSlotContent = () => {
+  const renderSlotIdentity = () => {
     if (!slot.full) {
       return (
         <Typography variant="body2" color="text.secondary">
@@ -48,24 +213,9 @@ function SlotCard({ slot }: { slot: SlotState }) {
       );
     }
     if (slot.unsupported) {
-      return (
-        <Stack spacing={0.75}>
-          {slot.volume_tag && <MonoBadge value={slot.volume_tag} tone="warning" />}
-          <Chip
-            size="small"
-            color="warning"
-            icon={<ReportProblemOutlinedIcon />}
-            label={unsupportedLabel()}
-          />
-        </Stack>
-      );
+      return slot.volume_tag ? <MonoBadge value={slot.volume_tag} tone="warning" /> : null;
     }
-    return (
-      <Stack direction="row" spacing={0.75} alignItems="center" flexWrap="wrap" useFlexGap>
-        <MonoBadge value={slot.volume_tag} copyable />
-        {slot.media_type && <Chip size="small" variant="outlined" label={slot.media_type} />}
-      </Stack>
-    );
+    return <MonoBadge value={slot.volume_tag} copyable />;
   };
 
   return (
@@ -78,74 +228,145 @@ function SlotCard({ slot }: { slot: SlotState }) {
         bgcolor: slot.unsupported ? 'action.selected' : 'background.paper',
       }}
     >
-      <Stack direction="row" justifyContent="space-between" alignItems="center" sx={{ mb: 0.75 }}>
-        <Typography variant="caption" sx={{ fontWeight: 700 }}>
-          {t('hardware.slotNumber', { slot: slot.address })}
-        </Typography>
-        {slot.import_export && (
-          <Chip size="small" variant="outlined" label={t('hardware.slotIE')} />
+      <Stack
+        direction="row"
+        justifyContent="space-between"
+        alignItems="center"
+        spacing={1}
+        flexWrap="wrap"
+        useFlexGap
+      >
+        <Stack direction="row" spacing={1} alignItems="center" flexWrap="wrap" useFlexGap>
+          <Typography variant="body2" sx={{ fontWeight: 700, minWidth: 56 }}>
+            {t('hardware.slotNumber', { slot: slot.address })}
+          </Typography>
+          {slot.import_export && (
+            <Chip size="small" variant="outlined" label={t('hardware.slotIE')} />
+          )}
+          {renderSlotIdentity()}
+        </Stack>
+
+        {slot.full && !slot.unsupported && (
+          <Stack direction="row" spacing={0.75} alignItems="center" flexWrap="wrap" useFlexGap>
+            <LoadSlotButton slot={slot} drives={drives} onLoad={onLoad} />
+            <TapeCatalogActions
+              tape={tape}
+              allowScan
+              onScan={onScan}
+              onToggleDamaged={onToggleDamaged}
+              onDelete={onDelete}
+            />
+          </Stack>
         )}
       </Stack>
-      {renderSlotContent()}
+
+      {slot.full && slot.unsupported && (
+        <Box sx={{ mt: 1 }}>
+          <Chip
+            size="small"
+            color="warning"
+            icon={<ReportProblemOutlinedIcon />}
+            label={unsupportedLabel()}
+          />
+        </Box>
+      )}
+
+      {slot.full && !slot.unsupported && (
+        <TapeCatalogDetails tape={tape} mediaType={slot.media_type} />
+      )}
     </Box>
   );
 }
 
 export function HardwarePage() {
   const { t } = useI18n();
-  const [hw, setHw] = useState<HardwareResponse | null>(null);
-  const [loading, setLoading] = useState(true);
+  const { trackTask } = useTaskTracker();
   const [syncing, setSyncing] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [success, setSuccess] = useState<string | null>(null);
-  const [loadDriveTarget, setLoadDriveTarget] = useState<DriveState | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
   const [deletingTag, setDeletingTag] = useState<string | null>(null);
 
-  const load = useCallback(async () => {
-    setLoading(true);
-    try {
-      const res = await api.getHardware();
-      setHw(res);
-      setError(null);
-    } catch (err: unknown) {
-      setError(errorMessage(err));
-    } finally {
-      setLoading(false);
-    }
-  }, []);
+  const fetchHardware = useCallback((signal: AbortSignal) => api.getHardware(signal), []);
+  const {
+    data: hw,
+    loading,
+    error: pollError,
+    clearError,
+    reload,
+  } = usePollingQuery(fetchHardware, 4000);
+  const error = actionError ?? pollError;
 
-  useEffect(() => {
-    void load();
-  }, [load]);
+  const handleTaskFinished = useCallback(
+    (task: Task) => {
+      if (
+        task.type === 'load_tape' ||
+        task.type === 'unload_tape' ||
+        task.type === 'scan_tape' ||
+        task.type === 'archive' ||
+        task.type === 'reorganize_pool'
+      ) {
+        reload();
+      }
+    },
+    [reload],
+  );
+  useOnTaskFinished(handleTaskFinished);
+
+  const tapeByTag = useMemo(() => {
+    const map = new Map<string, Tape>();
+    for (const tp of hw?.tapes ?? []) {
+      map.set(tp.volume_tag, tp);
+    }
+    return map;
+  }, [hw?.tapes]);
+
+  const offlineTapes = useMemo(
+    () => (hw?.tapes ?? []).filter((tp) => tp.location_type === 'offline'),
+    [hw?.tapes],
+  );
 
   const handleSync = async () => {
     setSyncing(true);
-    setError(null);
+    setActionError(null);
     try {
-      const res = await api.syncHardware();
-      setHw(res);
+      await api.syncHardware();
+      reload();
     } catch (err: unknown) {
-      setError(errorMessage(err));
+      setActionError(errorMessage(err));
     } finally {
       setSyncing(false);
     }
   };
 
-  const handleUnload = async (drive: DriveState) => {
+  const handleLoad = async (drive: DriveState, slot: SlotState) => {
+    setActionError(null);
     try {
-      const res = await api.unloadDrive(drive.id);
-      setHw(res);
+      const { task } = await api.loadDrive(drive.id, slot.address);
+      trackTask(task, `${slot.volume_tag} → ${drive.id}`);
+      reload();
     } catch (err: unknown) {
-      setError(errorMessage(err));
+      setActionError(errorMessage(err));
+    }
+  };
+
+  const handleUnload = async (drive: DriveState) => {
+    setActionError(null);
+    try {
+      const { task } = await api.unloadDrive(drive.id);
+      const label = drive.volume_tag ? `${drive.volume_tag} (${drive.id})` : drive.id;
+      trackTask(task, label);
+      reload();
+    } catch (err: unknown) {
+      setActionError(errorMessage(err));
     }
   };
 
   const handleScan = async (volumeTag: string) => {
+    setActionError(null);
     try {
-      await api.scanTape(volumeTag);
-      setSuccess(t('hardware.scanQueued', { tag: volumeTag }));
+      const { task } = await api.scanTape(volumeTag);
+      trackTask(task, volumeTag);
     } catch (err: unknown) {
-      setError(errorMessage(err));
+      setActionError(errorMessage(err));
     }
   };
 
@@ -156,9 +377,9 @@ export function HardwarePage() {
     }
     try {
       await api.updateTapeStatus(tape.volume_tag, nextStatus);
-      await load();
+      reload();
     } catch (err: unknown) {
-      setError(errorMessage(err));
+      setActionError(errorMessage(err));
     }
   };
 
@@ -171,9 +392,9 @@ export function HardwarePage() {
     async (confirmFlag: boolean) => {
       if (!deletingTag) return;
       await api.deleteTape(deletingTag, confirmFlag);
-      await load();
+      reload();
     },
-    [deletingTag, load],
+    [deletingTag, reload],
   );
 
   return (
@@ -195,10 +416,10 @@ export function HardwarePage() {
 
       <FeedbackAlert
         error={error}
-        success={success}
-        successAction={success ? { label: t('tasks.viewQueue'), to: '/tasks' } : null}
-        onClearError={() => setError(null)}
-        onClearSuccess={() => setSuccess(null)}
+        onClearError={() => {
+          setActionError(null);
+          clearError();
+        }}
       />
 
       {hw && (
@@ -220,66 +441,101 @@ export function HardwarePage() {
                   gridTemplateColumns: { xs: '1fr', md: 'repeat(2, 1fr)' },
                 }}
               >
-                {hw.drives.map((drv) => (
-                  <Box
-                    key={drv.id}
-                    sx={{ p: 2, border: 1, borderColor: 'divider', borderRadius: 1.5 }}
-                  >
-                    <Stack direction="row" justifyContent="space-between" alignItems="center">
-                      <Stack direction="row" spacing={1} alignItems="center">
-                        <MonoBadge value={drv.id} tone="primary" />
-                        <Typography variant="caption" color="text.secondary">
-                          {drv.device}
-                        </Typography>
-                      </Stack>
-                      <Chip
-                        size="small"
-                        color={drv.busy ? 'info' : 'default'}
-                        label={drv.busy ? t('overview.driveBusy') : t('overview.driveIdle')}
-                      />
-                    </Stack>
-
-                    <Typography variant="body2" sx={{ my: 1.25 }}>
-                      {drv.loaded
-                        ? t('overview.driveLoaded', { tag: drv.volume_tag, slot: drv.source_slot })
-                        : t('overview.driveEmpty')}
-                    </Typography>
-
-                    <Stack
-                      direction="row"
-                      spacing={1}
-                      alignItems="center"
-                      justifyContent="space-between"
+                {hw.drives.map((drv) => {
+                  const loadedTape = drv.loaded ? tapeByTag.get(drv.volume_tag) : undefined;
+                  return (
+                    <Box
+                      key={drv.id}
+                      sx={{ p: 2, border: 1, borderColor: 'divider', borderRadius: 1.5 }}
                     >
-                      <Stack direction="row" spacing={0.5}>
-                        {drv.supported_media.map((m) => (
-                          <Chip key={m} size="small" variant="outlined" label={m} />
-                        ))}
+                      <Stack
+                        direction="row"
+                        justifyContent="space-between"
+                        alignItems="center"
+                        spacing={1}
+                        flexWrap="wrap"
+                        useFlexGap
+                      >
+                        <Stack
+                          direction="row"
+                          spacing={1}
+                          alignItems="center"
+                          flexWrap="wrap"
+                          useFlexGap
+                        >
+                          <MonoBadge value={drv.id} tone="primary" />
+                          <Typography variant="caption" color="text.secondary">
+                            {drv.device}
+                          </Typography>
+                          {drv.supported_media.map((m) => (
+                            <Chip
+                              key={m}
+                              size="small"
+                              variant="outlined"
+                              label={formatMediaType(m)}
+                            />
+                          ))}
+                        </Stack>
+                        <Chip
+                          size="small"
+                          color={drv.busy ? 'info' : 'default'}
+                          label={drv.busy ? t('overview.driveBusy') : t('overview.driveIdle')}
+                        />
                       </Stack>
+
                       {drv.loaded ? (
-                        <Button
-                          size="small"
-                          variant="outlined"
-                          startIcon={<EjectOutlinedIcon />}
-                          disabled={drv.busy}
-                          onClick={() => void handleUnload(drv)}
-                        >
-                          {t('hardware.unload')}
-                        </Button>
+                        <Box sx={{ mt: 1.5, pt: 1.5, borderTop: 1, borderColor: 'divider' }}>
+                          <Stack
+                            direction="row"
+                            justifyContent="space-between"
+                            alignItems="center"
+                            spacing={1}
+                            flexWrap="wrap"
+                            useFlexGap
+                          >
+                            <Stack direction="row" spacing={1} alignItems="center">
+                              <MonoBadge value={drv.volume_tag} copyable />
+                              <Typography variant="caption" color="text.secondary">
+                                {t('hardware.slotNumber', { slot: drv.source_slot })}
+                              </Typography>
+                            </Stack>
+                            <Stack
+                              direction="row"
+                              spacing={0.75}
+                              alignItems="center"
+                              flexWrap="wrap"
+                              useFlexGap
+                            >
+                              <Button
+                                size="small"
+                                variant="outlined"
+                                startIcon={<EjectOutlinedIcon fontSize="small" />}
+                                onClick={() => void handleUnload(drv)}
+                              >
+                                {t('hardware.unload')}
+                              </Button>
+                              <TapeCatalogActions
+                                tape={loadedTape}
+                                allowScan
+                                onScan={(tag) => void handleScan(tag)}
+                                onToggleDamaged={(tp) => void handleToggleDamaged(tp)}
+                                onDelete={setDeletingTag}
+                              />
+                            </Stack>
+                          </Stack>
+                          <TapeCatalogDetails
+                            tape={loadedTape}
+                            mediaType={loadedTape?.media_type ?? ''}
+                          />
+                        </Box>
                       ) : (
-                        <Button
-                          size="small"
-                          variant="contained"
-                          startIcon={<InputOutlinedIcon />}
-                          disabled={drv.busy}
-                          onClick={() => setLoadDriveTarget(drv)}
-                        >
-                          {t('hardware.load')}
-                        </Button>
+                        <Typography variant="body2" color="text.secondary" sx={{ mt: 1.5 }}>
+                          {t('overview.driveEmpty')}
+                        </Typography>
                       )}
-                    </Stack>
-                  </Box>
-                ))}
+                    </Box>
+                  );
+                })}
               </Box>
             </CardContent>
           </Card>
@@ -293,118 +549,77 @@ export function HardwarePage() {
                 sx={{
                   display: 'grid',
                   gap: 1.5,
-                  gridTemplateColumns: {
-                    xs: '1fr',
-                    sm: 'repeat(2, 1fr)',
-                    md: 'repeat(4, 1fr)',
-                  },
+                  gridTemplateColumns: { xs: '1fr', lg: 'repeat(2, 1fr)' },
                 }}
               >
                 {hw.slots.map((slot) => (
-                  <SlotCard key={slot.address} slot={slot} />
+                  <SlotCard
+                    key={slot.address}
+                    slot={slot}
+                    tape={slot.volume_tag ? tapeByTag.get(slot.volume_tag) : undefined}
+                    drives={hw.drives}
+                    onLoad={(drv, sl) => void handleLoad(drv, sl)}
+                    onScan={(tag) => void handleScan(tag)}
+                    onToggleDamaged={(tp) => void handleToggleDamaged(tp)}
+                    onDelete={setDeletingTag}
+                  />
                 ))}
               </Box>
             </CardContent>
           </Card>
 
-          <Card>
-            <CardContent>
-              <Typography variant="subtitle1" sx={{ mb: 1.5 }}>
-                {t('hardware.tapesTitle')} ({hw.tapes.length})
-              </Typography>
-              {hw.tapes.length === 0 ? (
-                <EmptyState message={t('hardware.noTapes')} />
-              ) : (
-                <Table size="small">
-                  <TableHead>
-                    <TableRow>
-                      <TableCell>{t('poolTapes.col.volumeTag')}</TableCell>
-                      <TableCell>{t('common.status')}</TableCell>
-                      <TableCell>{t('poolTapes.col.location')}</TableCell>
-                      <TableCell>{t('hardware.col.pool')}</TableCell>
-                      <TableCell>{t('poolTapes.col.usage')}</TableCell>
-                      <TableCell align="right">{t('common.actions')}</TableCell>
-                    </TableRow>
-                  </TableHead>
-                  <TableBody>
-                    {hw.tapes.map((tape) => (
-                      <TableRow key={tape.volume_tag} hover>
-                        <TableCell>
-                          <MonoBadge value={tape.volume_tag} copyable />
-                        </TableCell>
-                        <TableCell>
-                          <TapeStatusChip status={tape.status} />
-                        </TableCell>
-                        <TableCell>
-                          {formatLocationLabel(t, tape.location_type, tape.location_address)}
-                        </TableCell>
-                        <TableCell>
-                          {tape.pool_name ? `${tape.pool_name} (#${tape.pool_seq})` : '—'}
-                        </TableCell>
-                        <TableCell>
-                          <CapacityBar
-                            liveBytes={tape.live_bytes}
-                            usedBytes={tape.used_bytes}
-                            totalBytes={tape.capacity_bytes}
-                            compact
+          {offlineTapes.length > 0 && (
+            <Card>
+              <CardContent>
+                <Typography variant="subtitle1" sx={{ mb: 1.5 }}>
+                  {t('hardware.offlineTapesTitle')} ({offlineTapes.length})
+                </Typography>
+                <Box
+                  sx={{
+                    display: 'grid',
+                    gap: 1.5,
+                    gridTemplateColumns: { xs: '1fr', lg: 'repeat(2, 1fr)' },
+                  }}
+                >
+                  {offlineTapes.map((tape) => (
+                    <Box
+                      key={tape.volume_tag}
+                      sx={{ p: 1.5, border: 1, borderColor: 'divider', borderRadius: 1.5 }}
+                    >
+                      <Stack
+                        direction="row"
+                        justifyContent="space-between"
+                        alignItems="center"
+                        spacing={1}
+                        flexWrap="wrap"
+                        useFlexGap
+                      >
+                        <MonoBadge value={tape.volume_tag} copyable />
+                        <Stack
+                          direction="row"
+                          spacing={0.75}
+                          alignItems="center"
+                          flexWrap="wrap"
+                          useFlexGap
+                        >
+                          <TapeCatalogActions
+                            tape={tape}
+                            allowScan={false}
+                            onScan={(tag) => void handleScan(tag)}
+                            onToggleDamaged={(tp) => void handleToggleDamaged(tp)}
+                            onDelete={setDeletingTag}
                           />
-                        </TableCell>
-                        <TableCell align="right">
-                          <Stack
-                            direction="row"
-                            spacing={0.75}
-                            justifyContent="flex-end"
-                            flexWrap="wrap"
-                            useFlexGap
-                          >
-                            <Button
-                              size="small"
-                              variant="outlined"
-                              startIcon={<ScannerOutlinedIcon fontSize="small" />}
-                              disabled={tape.location_type === 'offline'}
-                              onClick={() => void handleScan(tape.volume_tag)}
-                            >
-                              {t('hardware.scan')}
-                            </Button>
-                            <Button
-                              size="small"
-                              color={tape.status === 'damaged' ? 'success' : 'warning'}
-                              variant="outlined"
-                              onClick={() => void handleToggleDamaged(tape)}
-                            >
-                              {tape.status === 'damaged'
-                                ? t('hardware.unmarkDamaged')
-                                : t('hardware.markDamaged')}
-                            </Button>
-                            {!tape.available && (
-                              <Button
-                                size="small"
-                                color="error"
-                                variant="outlined"
-                                startIcon={<DeleteOutlineIcon fontSize="small" />}
-                                onClick={() => setDeletingTag(tape.volume_tag)}
-                              >
-                                {t('hardware.deleteTape')}
-                              </Button>
-                            )}
-                          </Stack>
-                        </TableCell>
-                      </TableRow>
-                    ))}
-                  </TableBody>
-                </Table>
-              )}
-            </CardContent>
-          </Card>
+                        </Stack>
+                      </Stack>
+                      <TapeCatalogDetails tape={tape} mediaType={tape.media_type} />
+                    </Box>
+                  ))}
+                </Box>
+              </CardContent>
+            </Card>
+          )}
         </Stack>
       )}
-
-      <LoadDriveDialog
-        drive={loadDriveTarget}
-        slots={hw?.slots ?? []}
-        onClose={() => setLoadDriveTarget(null)}
-        onLoaded={(updated) => setHw(updated)}
-      />
 
       <ConfirmImpactDialog
         open={Boolean(deletingTag)}

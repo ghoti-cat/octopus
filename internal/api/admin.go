@@ -19,7 +19,7 @@ func (s *Server) handleDeleteImpact(w http.ResponseWriter, r *http.Request, _ st
 	return nil
 }
 
-func (s *Server) handleUpdateTape(w http.ResponseWriter, r *http.Request, _ store.APIKey) error {
+func (s *Server) handleUpdateTape(w http.ResponseWriter, r *http.Request, key store.APIKey) error {
 	var req struct {
 		Status string `json:"status"`
 	}
@@ -34,11 +34,12 @@ func (s *Server) handleUpdateTape(w http.ResponseWriter, r *http.Request, _ stor
 	if err != nil {
 		return err
 	}
+	s.audit(r, key, "tape.update_status", "tape", t.VolumeTag, "succeeded", "status="+t.Status)
 	writeJSON(w, http.StatusOK, t)
 	return nil
 }
 
-func (s *Server) handleDeleteTape(w http.ResponseWriter, r *http.Request, _ store.APIKey) error {
+func (s *Server) handleDeleteTape(w http.ResponseWriter, r *http.Request, key store.APIKey) error {
 	t, err := s.store.GetTape(r.Context(), r.PathValue("volumeTag"))
 	if err != nil {
 		return err
@@ -49,15 +50,18 @@ func (s *Server) handleDeleteTape(w http.ResponseWriter, r *http.Request, _ stor
 	if _, err := s.store.DeleteTapeConfirmed(r.Context(), t.VolumeTag); err != nil {
 		return err
 	}
+	s.audit(r, key, "tape.delete", "tape", t.VolumeTag, "succeeded", "")
 	w.WriteHeader(http.StatusNoContent)
 	return nil
 }
 
-func (s *Server) handleScanTape(w http.ResponseWriter, r *http.Request, _ store.APIKey) error {
-	task, err := s.engine.SubmitScan(r.Context(), r.PathValue("volumeTag"))
+func (s *Server) handleScanTape(w http.ResponseWriter, r *http.Request, key store.APIKey) error {
+	tag := r.PathValue("volumeTag")
+	task, err := s.engine.SubmitScan(r.Context(), tag)
 	if err != nil {
 		return err
 	}
+	s.audit(r, key, "tape.scan", "tape", tag, "queued", "task="+task.ID)
 	writeJSON(w, http.StatusAccepted, map[string]any{"task": task})
 	return nil
 }
@@ -74,7 +78,7 @@ func (s *Server) handleListKeys(w http.ResponseWriter, r *http.Request, _ store.
 	return nil
 }
 
-func (s *Server) handleCreateKey(w http.ResponseWriter, r *http.Request, _ store.APIKey) error {
+func (s *Server) handleCreateKey(w http.ResponseWriter, r *http.Request, actor store.APIKey) error {
 	var req struct {
 		Name        string                   `json:"name"`
 		Role        string                   `json:"role"`
@@ -87,6 +91,7 @@ func (s *Server) handleCreateKey(w http.ResponseWriter, r *http.Request, _ store
 	if err != nil {
 		return err
 	}
+	s.audit(r, actor, "key.create", "api_key", key.Name, "succeeded", "role="+key.Role)
 	writeJSON(w, http.StatusCreated, map[string]any{"key": key, "raw_key": raw})
 	return nil
 }
@@ -96,9 +101,14 @@ func (s *Server) handleDeleteKey(w http.ResponseWriter, r *http.Request, key sto
 	if id == key.ID {
 		return conflict("conflict", "cannot revoke the API key used for this request")
 	}
+	targetName := id
+	if existing, err := s.store.GetAPIKey(r.Context(), id); err == nil {
+		targetName = existing.Name
+	}
 	if err := s.store.DeleteAPIKey(r.Context(), id); err != nil {
 		return err
 	}
+	s.audit(r, key, "key.delete", "api_key", targetName, "succeeded", "")
 	w.WriteHeader(http.StatusNoContent)
 	return nil
 }

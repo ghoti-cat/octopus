@@ -5,6 +5,7 @@ import { OctopusRoutes } from '../App';
 import { AuthProvider } from '../auth/AuthProvider';
 import { API_KEY_STORAGE_KEY } from '../auth/context';
 import { I18nProvider } from '../i18n/I18nProvider';
+import { TaskTrackerProvider } from '../tasks/TaskTrackerProvider';
 import { ThemeModeProvider } from '../theme/ThemeModeProvider';
 import { usePollingQuery } from '../utils/usePollingQuery';
 
@@ -20,9 +21,11 @@ function renderWithAuth(initialPath = '/') {
     <I18nProvider>
       <ThemeModeProvider>
         <AuthProvider>
-          <MemoryRouter initialEntries={[initialPath]}>
-            <OctopusRoutes />
-          </MemoryRouter>
+          <TaskTrackerProvider>
+            <MemoryRouter initialEntries={[initialPath]}>
+              <OctopusRoutes />
+            </MemoryRouter>
+          </TaskTrackerProvider>
         </AuthProvider>
       </ThemeModeProvider>
     </I18nProvider>,
@@ -72,8 +75,12 @@ describe('role-based navigation', () => {
     await waitFor(() => {
       expect(screen.getByText('Hardware & Tapes')).toBeInTheDocument();
     });
+    expect(screen.getByRole('link', { name: 'Operation Logs' })).toBeInTheDocument();
     expect(screen.getByRole('link', { name: 'API Keys' })).toBeInTheDocument();
     expect(screen.getByRole('link', { name: 'Storage Pools' })).toBeInTheDocument();
+    expect(screen.getByText('Admin Key')).toBeInTheDocument();
+    expect(screen.queryByText('oct_admi')).not.toBeInTheDocument();
+    expect(screen.queryByText('Tape Library Management Console')).not.toBeInTheDocument();
   });
 
   it('hides admin navigation items for pool_scoped keys', async () => {
@@ -108,7 +115,16 @@ describe('role-based navigation', () => {
       expect(screen.getByRole('link', { name: 'Storage Pools' })).toBeInTheDocument();
     });
     expect(screen.queryByText('Hardware & Tapes')).not.toBeInTheDocument();
+    expect(screen.queryByText('Operation Logs')).not.toBeInTheDocument();
     expect(screen.queryByText('API Keys')).not.toBeInTheDocument();
+  });
+
+  it('omits the Full-access keys hint block on the login page', async () => {
+    vi.spyOn(window.navigator, 'language', 'get').mockReturnValue('en-US');
+    renderWithAuth('/');
+
+    expect(await screen.findByText('Sign in to Octopus')).toBeInTheDocument();
+    expect(screen.queryByText(/Full-access keys can manage hardware/i)).not.toBeInTheDocument();
   });
 
   it('polls sequentially without overlapping slow requests and aborts on unmount', async () => {

@@ -8,10 +8,12 @@ import { I18nProvider } from './i18n/I18nProvider';
 import { ApiKeysPage } from './pages/ApiKeysPage';
 import { HardwarePage } from './pages/HardwarePage';
 import { LoginPage } from './pages/LoginPage';
+import { OperationLogsPage } from './pages/OperationLogsPage';
 import { OverviewPage } from './pages/OverviewPage';
 import { PoolsPage } from './pages/PoolsPage';
 import { PoolDetailPage } from './pages/pool/PoolDetailPage';
 import { TasksPage } from './pages/TasksPage';
+import { TaskTrackerProvider } from './tasks/TaskTrackerProvider';
 import { ThemeModeProvider } from './theme/ThemeModeProvider';
 
 export function OctopusRoutes() {
@@ -48,6 +50,10 @@ export function OctopusRoutes() {
           element={isFullAccess ? <HardwarePage /> : <Navigate to="/" replace />}
         />
         <Route
+          path="/logs"
+          element={isFullAccess ? <OperationLogsPage /> : <Navigate to="/" replace />}
+        />
+        <Route
           path="/keys"
           element={isFullAccess ? <ApiKeysPage /> : <Navigate to="/" replace />}
         />
@@ -62,9 +68,11 @@ export function App() {
     <I18nProvider>
       <ThemeModeProvider>
         <AuthProvider>
-          <BrowserRouter>
-            <OctopusRoutes />
-          </BrowserRouter>
+          <TaskTrackerProvider>
+            <BrowserRouter>
+              <OctopusRoutes />
+            </BrowserRouter>
+          </TaskTrackerProvider>
         </AuthProvider>
       </ThemeModeProvider>
     </I18nProvider>

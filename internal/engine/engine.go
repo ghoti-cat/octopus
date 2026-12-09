@@ -64,7 +64,9 @@ type Engine struct {
 	opts    Options
 	sched   *scheduler
 
-	changerMu sync.Mutex
+	changerMu   sync.Mutex
+	snapshotMu  sync.RWMutex
+	lastChanger *tape.ChangerStatus
 
 	mu         sync.Mutex
 	running    map[string]context.CancelFunc
@@ -231,6 +233,10 @@ func (e *Engine) execute(ctx context.Context, task store.Task) error {
 		return e.runScan(ctx, task)
 	case store.TaskTypeReorganizePool:
 		return e.runReorganize(ctx, task)
+	case store.TaskTypeLoadTape:
+		return e.runLoadTape(ctx, task)
+	case store.TaskTypeUnloadTape:
+		return e.runUnloadTape(ctx, task)
 	default:
 		return fmt.Errorf("engine: unknown task type %q", task.Type)
 	}
@@ -240,7 +246,7 @@ func (e *Engine) finish(ctx context.Context, task store.Task, runErr error) {
 	canceled := runErr != nil && errors.Is(ctx.Err(), context.Canceled)
 	bg := context.WithoutCancel(ctx)
 	now := time.Now().UTC()
-	_, err := e.store.UpdateTask(bg, task.ID, func(t *store.Task) error {
+	updated, err := e.store.UpdateTask(bg, task.ID, func(t *store.Task) error {
 		t.FinishedAt = &now
 		t.SpeedBps = 0
 		switch {
@@ -260,6 +266,8 @@ func (e *Engine) finish(ctx context.Context, task store.Task, runErr error) {
 	})
 	if err != nil {
 		slog.Error("finish task", "task", task.ID, "error", err)
+	} else {
+		e.recordTaskLog(bg, updated)
 	}
 	if runErr != nil {
 		slog.Warn("task ended", "task", task.ID, "type", task.Type, "canceled", canceled, "error", runErr)
@@ -267,6 +275,40 @@ func (e *Engine) finish(ctx context.Context, task store.Task, runErr error) {
 		slog.Info("task succeeded", "task", task.ID, "type", task.Type)
 	}
 	e.Wake()
+}
+
+func (e *Engine) recordTaskLog(ctx context.Context, t store.Task) {
+	target := t.ObjectKey
+	if target == "" {
+		target = t.TargetVolumeTag
+	}
+	if target == "" {
+		target = t.PoolName
+	}
+	if target == "" {
+		target = t.DriveID
+	}
+	detail := t.ErrorMessage
+	if detail == "" {
+		switch {
+		case t.DriveID != "" && t.VolumeTag != "":
+			detail = fmt.Sprintf("drive=%s tape=%s", t.DriveID, t.VolumeTag)
+		case t.DriveID != "":
+			detail = "drive=" + t.DriveID
+		case t.PoolName != "":
+			detail = "pool=" + t.PoolName
+		}
+	}
+	if err := e.store.RecordLog(ctx, store.OperationLog{
+		ActorName:  "system",
+		Action:     "task." + t.Type,
+		TargetType: "task",
+		TargetID:   target,
+		Status:     t.Status,
+		Detail:     detail,
+	}); err != nil {
+		slog.Warn("record task operation log", "task", t.ID, "error", err)
+	}
 }
 
 // Cancel cancels a queued or running task.

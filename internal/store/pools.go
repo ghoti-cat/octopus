@@ -35,14 +35,21 @@ func scanPool(row interface{ Scan(...any) error }) (Pool, error) {
 	return p, nil
 }
 
-// CreatePool inserts a new pool. Names must be unique and match
+// CreatePool inserts a new pool and optionally assigns initial tapes to it
+// within the same transaction. Names must be unique and match
 // [A-Za-z0-9][A-Za-z0-9._-]{0,63}.
 func (s *Store) CreatePool(ctx context.Context, in PoolInput) (Pool, error) {
 	var p Pool
 	err := s.withTx(ctx, func(tx *sql.Tx) error {
-		id, err := insertPool(ctx, tx, in, s.now().UnixNano())
+		now := s.now().UnixNano()
+		id, err := insertPool(ctx, tx, in, now)
 		if err != nil {
 			return err
+		}
+		if len(in.VolumeTags) > 0 {
+			if err := assignTapesInTx(ctx, tx, id, in.VolumeTags, now); err != nil {
+				return err
+			}
 		}
 		p, err = getPool(ctx, tx, id)
 		return err

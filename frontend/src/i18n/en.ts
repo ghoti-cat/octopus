@@ -1,11 +1,11 @@
 export const enMessages = {
   // Brand & Navigation
   'app.name': 'Octopus',
-  'app.subtitle': 'Tape Library Management Console',
   'nav.overview': 'Overview',
   'nav.pools': 'Storage Pools',
   'nav.tasks': 'Tasks Queue',
   'nav.hardware': 'Hardware & Tapes',
+  'nav.logs': 'Operation Logs',
   'nav.keys': 'API Keys',
 
   // Theme & Language
@@ -52,8 +52,6 @@ export const enMessages = {
   'auth.invalidKey': 'Invalid or revoked API key.',
   'auth.roleFull': 'Full Access',
   'auth.roleScoped': 'Pool Scoped',
-  'auth.hint':
-    'Full-access keys can manage hardware, pools, and API keys. Pool-scoped keys only see pools granted Read or Write permission.',
   'auth.firstBootHint':
     'First boot? If no bootstrap key was configured, Octopus prints the auto-generated full-access key to the server or container logs on initial startup.',
   'auth.showKey': 'Show API key',
@@ -80,12 +78,15 @@ export const enMessages = {
   'taskType.restore': 'Restore',
   'taskType.scan_tape': 'Scan Tape',
   'taskType.reorganize_pool': 'Reorganize Pool',
+  'taskType.load_tape': 'Load Tape',
+  'taskType.unload_tape': 'Unload Tape',
 
   // Task Stages
   'taskStage.queued': 'Queued',
   'taskStage.waiting_for_resources': 'Waiting for Resources',
   'taskStage.waiting_for_drive': 'Waiting for Drive',
   'taskStage.loading_tape': 'Loading Cartridge',
+  'taskStage.unloading_tape': 'Unloading Cartridge',
   'taskStage.evicting_oldest': 'Evicting Oldest Files',
   'taskStage.writing': 'Writing to Tape',
   'taskStage.reading': 'Reading from Tape',
@@ -94,7 +95,7 @@ export const enMessages = {
   'taskStage.staging_to_disk': 'Staging to Disk',
   'taskStage.writing_from_staging': 'Writing from Staging',
   'taskStage.streaming_drive_to_drive': 'Drive-to-Drive Streaming',
-  'taskStage.reordering_pool': 'Reordering Pool Queue',
+  'taskStage.reordering_pool': 'Reordering Tape Set',
   'taskStage.nothing_to_do': 'Nothing to Do',
   'taskStage.completed': 'Completed',
   'taskStage.cancelled': 'Cancelled',
@@ -155,24 +156,27 @@ export const enMessages = {
   'pools.form.evictLabel': 'Auto-Evict Oldest Files (FIFO)',
   'pools.form.evictHelp':
     'When all pool tapes are full, automatically evicts oldest files until a full cartridge has zero live data, then resets it to Blank for BOT reuse.',
+  'pools.form.tapesLabel': 'Initial Tape Set (Optional)',
+  'pools.form.tapesHelp':
+    'Optionally assign online, labeled, unassigned cartridges to this pool immediately.',
   'pools.deleteTitle': 'Delete Storage Pool "{{name}}"?',
   'pools.deleteConfirm':
     'Delete storage pool "{{name}}"? All tapes must be removed from the pool first.',
 
   // Pool Detail
   'poolDetail.tab.files': 'Files Browser',
-  'poolDetail.tab.tapes': 'Ordered Tape Queue',
+  'poolDetail.tab.tapes': 'Tape Set',
   'poolDetail.noTapesWarning':
     'This pool has no cartridges assigned yet. Add at least one labeled cartridge before archiving files onto tape.',
-  'poolDetail.addTapesShortcut': 'Go to Tape Queue',
+  'poolDetail.addTapesShortcut': 'Go to Tape Set',
   'poolDetail.reorgShortcut': 'Reorganize Tapes',
   'poolDetail.stat.live': 'Live {{value}}',
   'poolDetail.stat.dead': 'Dead {{value}}',
 
-  // Ordered Tape Queue
-  'poolTapes.title': 'Sequential Write Queue',
+  // Tape Set
+  'poolTapes.title': 'Tape Set',
   'poolTapes.subtitle':
-    'New archives append strictly in pool sequence order (#1, #2, …). Newly added cartridges always append to the end of the queue.',
+    'New archives append strictly in sequence order (#1, #2, …). Newly added cartridges always append to the end of the tape set.',
   'poolTapes.addButton': 'Add Tapes',
   'poolTapes.reorganizeButton': 'Reorganize Tapes',
   'poolTapes.empty': 'No cartridges assigned to this pool yet.',
@@ -184,7 +188,7 @@ export const enMessages = {
   'poolTapes.col.files': 'Next File #',
   'poolTapes.addTitle': 'Add Cartridges to {{pool}}',
   'poolTapes.addNote':
-    'Selected cartridges will append to the end of this pool write queue (highest sequence number). Only online, labeled, unassigned data cartridges are shown.',
+    'Selected cartridges will append to the end of this pool tape set (highest sequence number). Only online, labeled, unassigned data cartridges are shown.',
   'poolTapes.noAvailableTapes':
     'No unassigned labeled cartridges available. Sync hardware or remove a cartridge from another pool first.',
   'poolTapes.addConfirm': 'Append {{count}} Cartridge(s)',
@@ -211,7 +215,7 @@ export const enMessages = {
   // Reorganize Tapes Dialog
   'reorg.title': 'Reorganize Tapes — {{pool}}',
   'reorg.subtitle':
-    'Reclaims dead space from soft-deleted files with minimum data movement and reorders the pool write queue.',
+    'Reclaims dead space from soft-deleted files with minimum data movement and reorders the pool tape set.',
   'reorg.forceLabel': 'Force compaction even when space gain is small',
   'reorg.loading': 'Computing optimal reorganization plan…',
   'reorg.strategy': 'Strategy',
@@ -304,33 +308,72 @@ export const enMessages = {
 
   // Hardware & Tapes Page
   'hardware.title': 'Hardware & Tapes',
-  'hardware.subtitle':
-    'Robotic changer slots, tape drives, media validation, and catalog recovery.',
+  'hardware.subtitle': 'Tape slots, tape drives, media validation, and catalog recovery.',
   'hardware.syncButton': 'Sync Hardware',
   'hardware.driver': 'Driver',
   'hardware.changer': 'Changer Device',
   'hardware.drivesTitle': 'Tape Drives',
-  'hardware.load': 'Load Cartridge',
+  'hardware.load': 'Load',
+  'hardware.loadIntoDrive': 'Load into {{drive}}',
   'hardware.unload': 'Unload',
-  'hardware.loadTitle': 'Load Cartridge into {{drive}}',
-  'hardware.loadSelectSlot': 'Select Source Slot',
-  'hardware.loadNoSlots': 'No labeled compatible cartridges currently in slots.',
-  'hardware.slotsTitle': 'Library Slots',
+  'hardware.noCompatibleDrive': 'No compatible drive',
+  'hardware.slotsTitle': 'Tape Slots',
   'hardware.slotNumber': 'Slot {{slot}}',
   'hardware.slotIE': 'Import/Export',
   'hardware.slotEmpty': 'Empty Slot',
   'hardware.unsupportedUnlabeled': 'Unlabeled Media (Unsupported)',
   'hardware.unsupportedCleaning': 'Cleaning Cartridge (Unsupported)',
   'hardware.unsupportedGeneric': 'Unsupported Media',
-  'hardware.tapesTitle': 'Cataloged Cartridges',
+  'hardware.offlineTapesTitle': 'Offline Cartridges',
+  'hardware.unassigned': 'Unassigned',
   'hardware.col.pool': 'Pool',
-  'hardware.scan': 'Scan Tape',
-  'hardware.scanQueued': 'Catalog scan queued for {{tag}}.',
+  'hardware.scan': 'Scan',
   'hardware.markDamaged': 'Mark Damaged',
   'hardware.unmarkDamaged': 'Clear Damaged',
-  'hardware.deleteTape': 'Delete Tape',
-  'hardware.noTapes':
-    'No labeled cartridges discovered yet. Click Sync Hardware to inventory slots.',
+  'hardware.deleteTape': 'Delete',
+
+  // Task Tracker Dock
+  'tracker.clearCompleted': 'Clear finished',
+  'tracker.dismiss': 'Dismiss',
+  'tracker.viewQueue': 'Queue',
+
+  // Operation Logs Page
+  'logs.title': 'Operation Logs',
+  'logs.subtitle': 'Audit trail of administrative actions and asynchronous tape operations.',
+  'logs.searchPlaceholder': 'Search operator, target, or detail…',
+  'logs.filterStatus': 'Status',
+  'logs.col.time': 'Time',
+  'logs.col.actor': 'Operator',
+  'logs.col.action': 'Action',
+  'logs.col.target': 'Target',
+  'logs.col.status': 'Status',
+  'logs.col.detail': 'Detail',
+  'logs.empty': 'No operation logs match the current filters.',
+  'logAction.pool.create': 'Create Pool',
+  'logAction.pool.update': 'Update Pool',
+  'logAction.pool.delete': 'Delete Pool',
+  'logAction.pool.add_tapes': 'Add Pool Tapes',
+  'logAction.pool.remove_tape': 'Remove Pool Tape',
+  'logAction.pool.reorganize': 'Queue Pool Reorganize',
+  'logAction.file.upload': 'Upload File',
+  'logAction.file.restore': 'Queue File Restore',
+  'logAction.file.delete': 'Delete File',
+  'logAction.folder.delete': 'Delete Folder',
+  'logAction.hardware.sync': 'Sync Hardware',
+  'logAction.hardware.load': 'Queue Load Tape',
+  'logAction.hardware.unload': 'Queue Unload Tape',
+  'logAction.tape.scan': 'Queue Tape Scan',
+  'logAction.tape.update_status': 'Update Tape Status',
+  'logAction.tape.delete': 'Delete Tape',
+  'logAction.task.cancel': 'Cancel Task',
+  'logAction.task.archive': 'Archive Task',
+  'logAction.task.restore': 'Restore Task',
+  'logAction.task.scan_tape': 'Scan Tape Task',
+  'logAction.task.reorganize_pool': 'Reorganize Pool Task',
+  'logAction.task.load_tape': 'Load Tape Task',
+  'logAction.task.unload_tape': 'Unload Tape Task',
+  'logAction.key.create': 'Create API Key',
+  'logAction.key.delete': 'Revoke API Key',
 
   // API Keys Page
   'keys.title': 'API Keys',

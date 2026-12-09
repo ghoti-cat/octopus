@@ -78,6 +78,7 @@ CREATE TABLE IF NOT EXISTS tasks (
 	file_id             TEXT NOT NULL DEFAULT '',
 	object_key          TEXT NOT NULL DEFAULT '',
 	target_volume_tag   TEXT NOT NULL DEFAULT '',
+	target_slot         INTEGER NOT NULL DEFAULT 0,
 	status              TEXT NOT NULL,
 	stage               TEXT NOT NULL DEFAULT '',
 	progress_bytes      INTEGER NOT NULL DEFAULT 0,
@@ -110,6 +111,18 @@ CREATE TABLE IF NOT EXISTS api_key_permissions (
 	can_write  INTEGER NOT NULL DEFAULT 0,
 	PRIMARY KEY (api_key_id, pool_id)
 );
+CREATE TABLE IF NOT EXISTS operation_logs (
+	id          INTEGER PRIMARY KEY AUTOINCREMENT,
+	actor_id    TEXT NOT NULL DEFAULT '',
+	actor_name  TEXT NOT NULL DEFAULT '',
+	action      TEXT NOT NULL,
+	target_type TEXT NOT NULL DEFAULT '',
+	target_id   TEXT NOT NULL DEFAULT '',
+	status      TEXT NOT NULL DEFAULT 'succeeded',
+	detail      TEXT NOT NULL DEFAULT '',
+	created_at  INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS operation_logs_created ON operation_logs(created_at DESC, id DESC);
 `
 
 // Store wraps the SQLite catalog database.
@@ -150,7 +163,38 @@ func Open(ctx context.Context, path string) (*Store, error) {
 			return nil, fmt.Errorf("init sqlite (%s): %w", firstLine(p), err)
 		}
 	}
+	if err := ensureColumn(ctx, db, "tasks", "target_slot", "INTEGER NOT NULL DEFAULT 0"); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
 	return &Store{db: db, now: func() time.Time { return time.Now().UTC() }}, nil
+}
+
+func ensureColumn(ctx context.Context, db *sql.DB, table, column, definition string) error {
+	rows, err := db.QueryContext(ctx, `PRAGMA table_info(`+table+`)`)
+	if err != nil {
+		return fmt.Errorf("inspect %s columns: %w", table, err)
+	}
+	defer closeQuietly(rows)
+	for rows.Next() {
+		var cid int
+		var name, colType string
+		var notNull, pk int
+		var dflt sql.NullString
+		if err := rows.Scan(&cid, &name, &colType, &notNull, &dflt, &pk); err != nil {
+			return fmt.Errorf("scan %s column info: %w", table, err)
+		}
+		if name == column {
+			return nil
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("iterate %s columns: %w", table, err)
+	}
+	if _, err := db.ExecContext(ctx, `ALTER TABLE `+table+` ADD COLUMN `+column+` `+definition); err != nil {
+		return fmt.Errorf("add column %s.%s: %w", table, column, err)
+	}
+	return nil
 }
 
 // Close closes the database.

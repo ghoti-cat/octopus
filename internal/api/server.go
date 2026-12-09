@@ -114,6 +114,8 @@ func (s *Server) routes() {
 	s.handle("POST /api/v1/keys", accessAdmin, s.handleCreateKey)
 	s.handle("DELETE /api/v1/keys/{keyId}", accessAdmin, s.handleDeleteKey)
 
+	s.handle("GET /api/v1/logs", accessAdmin, s.handleListLogs)
+
 	m.HandleFunc("/api/", func(w http.ResponseWriter, _ *http.Request) {
 		writeError(w, http.StatusNotFound, "not_found", "no such API route")
 	})

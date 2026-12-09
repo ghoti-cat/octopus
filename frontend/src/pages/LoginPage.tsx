@@ -136,9 +136,6 @@ export function LoginPage() {
                 </Stack>
               </Box>
 
-              <Typography variant="caption" color="text.secondary">
-                {t('auth.hint')}
-              </Typography>
               <Alert severity="info" variant="outlined">
                 <Typography variant="caption">{t('auth.firstBootHint')}</Typography>
               </Alert>

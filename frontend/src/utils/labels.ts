@@ -16,6 +16,7 @@ const STAGE_KEYS: Record<string, TranslationKey> = {
   waiting_for_resources: 'taskStage.waiting_for_resources',
   waiting_for_drive: 'taskStage.waiting_for_drive',
   loading_tape: 'taskStage.loading_tape',
+  unloading_tape: 'taskStage.unloading_tape',
   evicting_oldest: 'taskStage.evicting_oldest',
   writing: 'taskStage.writing',
   reading: 'taskStage.reading',
@@ -29,6 +30,34 @@ const STAGE_KEYS: Record<string, TranslationKey> = {
   completed: 'taskStage.completed',
   cancelled: 'taskStage.cancelled',
   failed: 'taskStage.failed',
+};
+
+const LOG_ACTION_KEYS: Record<string, TranslationKey> = {
+  'pool.create': 'logAction.pool.create',
+  'pool.update': 'logAction.pool.update',
+  'pool.delete': 'logAction.pool.delete',
+  'pool.add_tapes': 'logAction.pool.add_tapes',
+  'pool.remove_tape': 'logAction.pool.remove_tape',
+  'pool.reorganize': 'logAction.pool.reorganize',
+  'file.upload': 'logAction.file.upload',
+  'file.restore': 'logAction.file.restore',
+  'file.delete': 'logAction.file.delete',
+  'folder.delete': 'logAction.folder.delete',
+  'hardware.sync': 'logAction.hardware.sync',
+  'hardware.load': 'logAction.hardware.load',
+  'hardware.unload': 'logAction.hardware.unload',
+  'tape.scan': 'logAction.tape.scan',
+  'tape.update_status': 'logAction.tape.update_status',
+  'tape.delete': 'logAction.tape.delete',
+  'task.cancel': 'logAction.task.cancel',
+  'task.archive': 'logAction.task.archive',
+  'task.restore': 'logAction.task.restore',
+  'task.scan_tape': 'logAction.task.scan_tape',
+  'task.reorganize_pool': 'logAction.task.reorganize_pool',
+  'task.load_tape': 'logAction.task.load_tape',
+  'task.unload_tape': 'logAction.task.unload_tape',
+  'key.create': 'logAction.key.create',
+  'key.delete': 'logAction.key.delete',
 };
 
 export function formatStrategyLabel(t: TranslateFn, strategy: string): string {
@@ -62,4 +91,28 @@ export function formatLocationLabel(
     return t('location.import_export', { address });
   }
   return t('location.slot', { address });
+}
+
+export function formatMediaType(mediaType: string): string {
+  const trimmed = mediaType.trim();
+  if (!trimmed) {
+    return '—';
+  }
+  const ltoMatch = /^L(\d+)$/i.exec(trimmed);
+  if (ltoMatch?.[1]) {
+    return `LTO-${ltoMatch[1]}`;
+  }
+  const mMatch = /^M(\d+)$/i.exec(trimmed);
+  if (mMatch?.[1]) {
+    return `LTO-M${mMatch[1]}`;
+  }
+  return trimmed.toUpperCase();
+}
+
+export function formatLogAction(t: TranslateFn, action: string): string {
+  const key = LOG_ACTION_KEYS[action];
+  if (key) {
+    return t(key);
+  }
+  return action || '—';
 }

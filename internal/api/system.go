@@ -1,6 +1,7 @@
 package api
 
 import (
+	"fmt"
 	"log/slog"
 	"net/http"
 
@@ -118,11 +119,12 @@ func (s *Server) handleHardware(w http.ResponseWriter, r *http.Request, _ store.
 	return s.writeHardware(w, r, hw)
 }
 
-func (s *Server) handleHardwareSync(w http.ResponseWriter, r *http.Request, _ store.APIKey) error {
+func (s *Server) handleHardwareSync(w http.ResponseWriter, r *http.Request, key store.APIKey) error {
 	hw, err := s.engine.SyncHardware(r.Context())
 	if err != nil {
 		return err
 	}
+	s.audit(r, key, "hardware.sync", "hardware", hw.Changer.Device, "succeeded", "")
 	return s.writeHardware(w, r, hw)
 }
 
@@ -130,7 +132,7 @@ type slotRequest struct {
 	Slot int `json:"slot"`
 }
 
-func (s *Server) handleLoad(w http.ResponseWriter, r *http.Request, _ store.APIKey) error {
+func (s *Server) handleLoad(w http.ResponseWriter, r *http.Request, key store.APIKey) error {
 	var req slotRequest
 	if err := decodeJSON(r, &req); err != nil {
 		return err
@@ -138,21 +140,32 @@ func (s *Server) handleLoad(w http.ResponseWriter, r *http.Request, _ store.APIK
 	if req.Slot <= 0 {
 		return badRequest("slot is required")
 	}
-	hw, err := s.engine.LoadDrive(r.Context(), r.PathValue("driveId"), req.Slot)
+	driveID := r.PathValue("driveId")
+	task, err := s.engine.SubmitLoadDrive(r.Context(), driveID, req.Slot)
 	if err != nil {
 		return err
 	}
-	return s.writeHardware(w, r, hw)
+	s.audit(r, key, "hardware.load", "drive", driveID, "queued",
+		fmt.Sprintf("slot=%d tape=%s task=%s", req.Slot, task.VolumeTag, task.ID))
+	writeJSON(w, http.StatusAccepted, map[string]any{"task": task})
+	return nil
 }
 
-func (s *Server) handleUnload(w http.ResponseWriter, r *http.Request, _ store.APIKey) error {
+func (s *Server) handleUnload(w http.ResponseWriter, r *http.Request, key store.APIKey) error {
 	var req slotRequest
 	if err := decodeJSON(r, &req); err != nil {
 		return err
 	}
-	hw, err := s.engine.UnloadDrive(r.Context(), r.PathValue("driveId"), req.Slot)
+	driveID := r.PathValue("driveId")
+	task, err := s.engine.SubmitUnloadDrive(r.Context(), driveID, req.Slot)
 	if err != nil {
 		return err
 	}
-	return s.writeHardware(w, r, hw)
+	detail := "task=" + task.ID
+	if task.VolumeTag != "" {
+		detail = fmt.Sprintf("tape=%s %s", task.VolumeTag, detail)
+	}
+	s.audit(r, key, "hardware.unload", "drive", driveID, "queued", detail)
+	writeJSON(w, http.StatusAccepted, map[string]any{"task": task})
+	return nil
 }

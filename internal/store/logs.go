@@ -1,0 +1,80 @@
+package store
+
+import (
+	"context"
+	"fmt"
+	"strings"
+)
+
+const (
+	defaultLogLimit = 200
+	maxLogLimit     = 1000
+)
+
+// RecordLog appends an entry to operation_logs.
+func (s *Store) RecordLog(ctx context.Context, entry OperationLog) error {
+	action := strings.TrimSpace(entry.Action)
+	if action == "" {
+		return fmt.Errorf("%w: log action is required", ErrInvalid)
+	}
+	status := strings.TrimSpace(entry.Status)
+	if status == "" {
+		status = "succeeded"
+	}
+	createdAt := entry.CreatedAt
+	if createdAt.IsZero() {
+		createdAt = s.now()
+	}
+	_, err := s.db.ExecContext(ctx,
+		`INSERT INTO operation_logs (actor_id, actor_name, action, target_type, target_id, status, detail, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+		entry.ActorID, entry.ActorName, action, entry.TargetType, entry.TargetID, status, entry.Detail, toNanos(createdAt))
+	if err != nil {
+		return fmt.Errorf("record operation log: %w", err)
+	}
+	return nil
+}
+
+// ListLogs returns operation logs matching f, newest first.
+func (s *Store) ListLogs(ctx context.Context, f LogFilter) ([]OperationLog, error) {
+	var conds []string
+	var args []any
+	if action := strings.TrimSpace(f.Action); action != "" {
+		conds = append(conds, "action = ?")
+		args = append(args, action)
+	}
+	if status := strings.TrimSpace(f.Status); status != "" {
+		conds = append(conds, "status = ?")
+		args = append(args, status)
+	}
+	if q := strings.TrimSpace(f.Query); q != "" {
+		like := "%" + q + "%"
+		conds = append(conds, "(actor_name LIKE ? OR action LIKE ? OR target_id LIKE ? OR detail LIKE ?)")
+		args = append(args, like, like, like, like)
+	}
+	query := `SELECT id, actor_id, actor_name, action, target_type, target_id, status, detail, created_at FROM operation_logs`
+	if len(conds) > 0 {
+		query += ` WHERE ` + strings.Join(conds, " AND ")
+	}
+	limit := f.Limit
+	if limit <= 0 {
+		limit = defaultLogLimit
+	}
+	query += ` ORDER BY created_at DESC, id DESC LIMIT ?`
+	rows, err := s.db.QueryContext(ctx, query, append(args, min(limit, maxLogLimit))...)
+	if err != nil {
+		return nil, err
+	}
+	defer closeQuietly(rows)
+	logs := []OperationLog{}
+	for rows.Next() {
+		var l OperationLog
+		var created int64
+		if err := rows.Scan(&l.ID, &l.ActorID, &l.ActorName, &l.Action, &l.TargetType, &l.TargetID, &l.Status, &l.Detail, &created); err != nil {
+			return nil, err
+		}
+		l.CreatedAt = fromNanos(created)
+		logs = append(logs, l)
+	}
+	return logs, rows.Err()
+}

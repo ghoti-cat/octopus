@@ -7,6 +7,7 @@ import type {
   FileListResponse,
   FileRecord,
   HardwareResponse,
+  OperationLog,
   OverviewResponse,
   Pool,
   PoolDetailResponse,
@@ -195,6 +196,7 @@ export const api = {
     description: string;
     compression: boolean;
     auto_evict_oldest: boolean;
+    volume_tags?: string[];
   }) => apiRequest<Pool>('/pools', { method: 'POST', body: payload }),
   updatePool: (
     poolName: string,
@@ -280,6 +282,8 @@ export const api = {
       `/tasks${buildQuery({ pool: params.pool, type: params.type, status: params.status })}`,
       { signal },
     ).then((res) => res.tasks),
+  getTask: (taskId: string, signal?: AbortSignal) =>
+    apiRequest<Task>(`/tasks/${encodePath(taskId)}`, { signal }),
   cancelTask: (taskId: string) =>
     apiRequest<Task>(`/tasks/${encodePath(taskId)}/cancel`, { method: 'POST' }),
   createDownloadToken: (taskId: string) =>
@@ -287,15 +291,15 @@ export const api = {
       method: 'POST',
     }),
 
-  getHardware: () => apiRequest<HardwareResponse>('/hardware'),
+  getHardware: (signal?: AbortSignal) => apiRequest<HardwareResponse>('/hardware', { signal }),
   syncHardware: () => apiRequest<HardwareResponse>('/hardware/sync', { method: 'POST' }),
   loadDrive: (driveId: string, slot: number) =>
-    apiRequest<HardwareResponse>(`/hardware/drives/${encodePath(driveId)}/load`, {
+    apiRequest<{ task: Task }>(`/hardware/drives/${encodePath(driveId)}/load`, {
       method: 'POST',
       body: { slot },
     }),
   unloadDrive: (driveId: string, slot?: number) =>
-    apiRequest<HardwareResponse>(`/hardware/drives/${encodePath(driveId)}/unload`, {
+    apiRequest<{ task: Task }>(`/hardware/drives/${encodePath(driveId)}/unload`, {
       method: 'POST',
       body: slot !== undefined ? { slot } : {},
     }),
@@ -319,6 +323,15 @@ export const api = {
     apiRequest<CreateAPIKeyResponse>('/keys', { method: 'POST', body: payload }),
   deleteApiKey: (keyId: string) =>
     apiRequest<void>(`/keys/${encodePath(keyId)}`, { method: 'DELETE' }),
+
+  listLogs: (
+    params: { action?: string; status?: string; q?: string; limit?: number } = {},
+    signal?: AbortSignal,
+  ) =>
+    apiRequest<{ logs: OperationLog[] }>(
+      `/logs${buildQuery({ action: params.action, status: params.status, q: params.q, limit: params.limit })}`,
+      { signal },
+    ).then((res) => res.logs),
 };
 
 export async function triggerTaskDownload(taskId: string): Promise<void> {

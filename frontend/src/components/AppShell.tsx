@@ -16,15 +16,17 @@ import Tooltip from '@mui/material/Tooltip';
 import Typography from '@mui/material/Typography';
 import DashboardOutlinedIcon from '@mui/icons-material/DashboardOutlined';
 import FolderCopyOutlinedIcon from '@mui/icons-material/FolderCopyOutlined';
+import HistoryOutlinedIcon from '@mui/icons-material/HistoryOutlined';
 import KeyOutlinedIcon from '@mui/icons-material/KeyOutlined';
 import LogoutIcon from '@mui/icons-material/Logout';
 import MenuIcon from '@mui/icons-material/Menu';
 import MemoryOutlinedIcon from '@mui/icons-material/MemoryOutlined';
+import PersonOutlineIcon from '@mui/icons-material/PersonOutline';
 import SyncAltOutlinedIcon from '@mui/icons-material/SyncAltOutlined';
 import { useAuth } from '../auth/context';
 import { useI18n } from '../i18n/context';
 import type { TranslationKey } from '../i18n/en';
-import { MonoBadge } from './MonoBadge';
+import { TaskToastStack } from './TaskToastStack';
 import { ThemeLangControls } from './ThemeLangControls';
 
 interface NavEntry {
@@ -42,6 +44,12 @@ const NAV_ENTRIES: NavEntry[] = [
     to: '/hardware',
     labelKey: 'nav.hardware',
     icon: <MemoryOutlinedIcon fontSize="small" />,
+    adminOnly: true,
+  },
+  {
+    to: '/logs',
+    labelKey: 'nav.logs',
+    icon: <HistoryOutlinedIcon fontSize="small" />,
     adminOnly: true,
   },
   {
@@ -64,9 +72,6 @@ function SidebarNav({ onNavigate }: { onNavigate?: () => void }) {
       <Box sx={{ px: 2.5, py: 2.25 }}>
         <Typography variant="h6" color="primary" sx={{ fontWeight: 800, letterSpacing: '-0.02em' }}>
           {t('app.name')}
-        </Typography>
-        <Typography variant="caption" color="text.secondary">
-          {t('app.subtitle')}
         </Typography>
       </Box>
       <Divider />
@@ -107,23 +112,18 @@ function SidebarNav({ onNavigate }: { onNavigate?: () => void }) {
       </List>
       {me && (
         <Box sx={{ p: 2, borderTop: 1, borderColor: 'divider' }}>
-          <Typography variant="caption" color="text.secondary" display="block" noWrap>
-            {me.name}
-          </Typography>
-          <Stack
-            direction="row"
-            spacing={0.75}
-            alignItems="center"
-            sx={{ mt: 0.75, flexWrap: 'wrap' }}
-          >
-            <MonoBadge value={me.key_prefix} />
-            <Chip
-              size="small"
-              color={isFullAccess ? 'primary' : 'default'}
-              variant="outlined"
-              label={isFullAccess ? t('auth.roleFull') : t('auth.roleScoped')}
-            />
+          <Stack direction="row" spacing={0.75} alignItems="center" sx={{ mb: 0.75 }}>
+            <PersonOutlineIcon fontSize="small" color="action" />
+            <Typography variant="body2" fontWeight={600} noWrap>
+              {me.name}
+            </Typography>
           </Stack>
+          <Chip
+            size="small"
+            color={isFullAccess ? 'primary' : 'default'}
+            variant="outlined"
+            label={isFullAccess ? t('auth.roleFull') : t('auth.roleScoped')}
+          />
         </Box>
       )}
     </Box>
@@ -215,6 +215,7 @@ export function AppShell({ children }: { children: ReactNode }) {
           {children}
         </Box>
       </Box>
+      <TaskToastStack />
     </Box>
   );
 }

@@ -1,0 +1,179 @@
+import { useCallback, useState } from 'react';
+import Box from '@mui/material/Box';
+import Button from '@mui/material/Button';
+import Card from '@mui/material/Card';
+import Chip, { type ChipProps } from '@mui/material/Chip';
+import CircularProgress from '@mui/material/CircularProgress';
+import FormControl from '@mui/material/FormControl';
+import InputLabel from '@mui/material/InputLabel';
+import MenuItem from '@mui/material/MenuItem';
+import Select from '@mui/material/Select';
+import Stack from '@mui/material/Stack';
+import Table from '@mui/material/Table';
+import TableBody from '@mui/material/TableBody';
+import TableCell from '@mui/material/TableCell';
+import TableHead from '@mui/material/TableHead';
+import TableRow from '@mui/material/TableRow';
+import TextField from '@mui/material/TextField';
+import Tooltip from '@mui/material/Tooltip';
+import Typography from '@mui/material/Typography';
+import RefreshIcon from '@mui/icons-material/Refresh';
+import { api } from '../api/client';
+import type { TaskStatus } from '../api/types';
+import { EmptyState, FeedbackAlert } from '../components/FeedbackAlert';
+import { MonoBadge } from '../components/MonoBadge';
+import { PageHeader } from '../components/PageHeader';
+import { useI18n } from '../i18n/context';
+import { formatDateTime } from '../utils/format';
+import { formatLogAction } from '../utils/labels';
+import { usePollingQuery } from '../utils/usePollingQuery';
+
+const LOG_STATUSES: TaskStatus[] = ['queued', 'succeeded', 'failed', 'cancelled'];
+
+const LOG_STATUS_COLORS: Record<string, ChipProps['color']> = {
+  queued: 'default',
+  running: 'info',
+  succeeded: 'success',
+  failed: 'error',
+  cancelled: 'warning',
+};
+
+export function OperationLogsPage() {
+  const { t } = useI18n();
+  const [statusFilter, setStatusFilter] = useState('');
+  const [query, setQuery] = useState('');
+
+  const fetchLogs = useCallback(
+    (signal: AbortSignal) =>
+      api.listLogs(
+        {
+          status: statusFilter || undefined,
+          q: query.trim() || undefined,
+          limit: 200,
+        },
+        signal,
+      ),
+    [statusFilter, query],
+  );
+
+  const { data: logs, loading, error, clearError, reload } = usePollingQuery(fetchLogs, 5000);
+
+  const renderTableCard = () => {
+    if (logs === null) {
+      return (
+        <Stack alignItems="center" sx={{ py: 5 }}>
+          <CircularProgress size={24} />
+        </Stack>
+      );
+    }
+    if (logs.length === 0) {
+      return <EmptyState message={t('logs.empty')} />;
+    }
+    return (
+      <Table size="small">
+        <TableHead>
+          <TableRow>
+            <TableCell>{t('logs.col.time')}</TableCell>
+            <TableCell>{t('logs.col.actor')}</TableCell>
+            <TableCell>{t('logs.col.action')}</TableCell>
+            <TableCell>{t('logs.col.target')}</TableCell>
+            <TableCell>{t('logs.col.status')}</TableCell>
+            <TableCell>{t('logs.col.detail')}</TableCell>
+          </TableRow>
+        </TableHead>
+        <TableBody>
+          {logs.map((entry) => (
+            <TableRow key={entry.id} hover>
+              <TableCell sx={{ whiteSpace: 'nowrap' }}>
+                {formatDateTime(entry.created_at)}
+              </TableCell>
+              <TableCell>
+                <Typography variant="body2" fontWeight={600}>
+                  {entry.actor_name || '—'}
+                </Typography>
+              </TableCell>
+              <TableCell>
+                <Chip size="small" variant="outlined" label={formatLogAction(t, entry.action)} />
+              </TableCell>
+              <TableCell>{entry.target_id ? <MonoBadge value={entry.target_id} /> : '—'}</TableCell>
+              <TableCell>
+                <Chip
+                  size="small"
+                  color={LOG_STATUS_COLORS[entry.status] ?? 'default'}
+                  label={
+                    entry.status === 'queued' ||
+                    entry.status === 'running' ||
+                    entry.status === 'succeeded' ||
+                    entry.status === 'failed' ||
+                    entry.status === 'cancelled'
+                      ? t(`status.task.${entry.status}`)
+                      : entry.status
+                  }
+                />
+              </TableCell>
+              <TableCell sx={{ maxWidth: 320 }}>
+                {entry.detail ? (
+                  <Tooltip title={entry.detail}>
+                    <Typography variant="caption" color="text.secondary" noWrap display="block">
+                      {entry.detail}
+                    </Typography>
+                  </Tooltip>
+                ) : (
+                  '—'
+                )}
+              </TableCell>
+            </TableRow>
+          ))}
+        </TableBody>
+      </Table>
+    );
+  };
+
+  return (
+    <Box>
+      <PageHeader
+        title={t('logs.title')}
+        subtitle={t('logs.subtitle')}
+        actions={
+          <Button
+            variant="outlined"
+            startIcon={<RefreshIcon />}
+            onClick={reload}
+            disabled={loading}
+          >
+            {t('common.refresh')}
+          </Button>
+        }
+      />
+
+      <FeedbackAlert error={error} onClearError={clearError} />
+
+      <Stack direction="row" spacing={2} sx={{ mb: 2, flexWrap: 'wrap' }} useFlexGap>
+        <TextField
+          size="small"
+          placeholder={t('logs.searchPlaceholder')}
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+          sx={{ minWidth: 260 }}
+        />
+        <FormControl size="small" sx={{ minWidth: 160 }}>
+          <InputLabel>{t('logs.filterStatus')}</InputLabel>
+          <Select
+            label={t('logs.filterStatus')}
+            value={statusFilter}
+            onChange={(e) => setStatusFilter(e.target.value)}
+          >
+            <MenuItem value="">{t('common.all')}</MenuItem>
+            {LOG_STATUSES.map((st) => (
+              <MenuItem key={st} value={st}>
+                {t(`status.task.${st}`)}
+              </MenuItem>
+            ))}
+          </Select>
+        </FormControl>
+      </Stack>
+
+      <Card>{renderTableCard()}</Card>
+    </Box>
+  );
+}

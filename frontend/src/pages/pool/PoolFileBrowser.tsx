@@ -24,12 +24,13 @@ import InsertDriveFileOutlinedIcon from '@mui/icons-material/InsertDriveFileOutl
 import RefreshIcon from '@mui/icons-material/Refresh';
 import WarningAmberIcon from '@mui/icons-material/WarningAmber';
 import { api } from '../../api/client';
-import type { FileListResponse, FileRecord, FolderEntry } from '../../api/types';
+import type { FileListResponse, FileRecord, FolderEntry, Task } from '../../api/types';
 import { useAuth } from '../../auth/context';
 import { ConfirmDialog } from '../../components/ConfirmDialog';
 import { EmptyState, FeedbackAlert } from '../../components/FeedbackAlert';
 import { FileStatusChip } from '../../components/StatusChip';
 import { useI18n } from '../../i18n/context';
+import { useOnTaskFinished, useTaskTracker } from '../../tasks/context';
 import {
   basenameOfKey,
   errorMessage,
@@ -77,6 +78,7 @@ function AvailabilityBadge({ file }: { file: FileRecord }) {
 export function PoolFileBrowser({ poolName, onChanged, onNotify }: PoolFileBrowserProps) {
   const { t } = useI18n();
   const { canWritePool } = useAuth();
+  const { trackTask } = useTaskTracker();
   const canWrite = canWritePool(poolName);
 
   const [prefix, setPrefix] = useState('');
@@ -112,9 +114,20 @@ export function PoolFileBrowser({ poolName, onChanged, onNotify }: PoolFileBrows
     void loadFiles();
   }, [loadFiles]);
 
+  const handleTaskFinished = useCallback(
+    (task: Task) => {
+      if (task.pool_name === poolName && task.type === 'archive') {
+        void loadFiles();
+      }
+    },
+    [poolName, loadFiles],
+  );
+  useOnTaskFinished(handleTaskFinished);
+
   const handleRestore = async (file: FileRecord) => {
     try {
-      await api.restoreFile(poolName, file.id);
+      const { task } = await api.restoreFile(poolName, file.id);
+      trackTask(task, file.object_key);
       onNotify(t('files.restoreQueued', { key: file.object_key }), true);
     } catch (err: unknown) {
       setError(errorMessage(err));
@@ -339,7 +352,8 @@ export function PoolFileBrowser({ poolName, onChanged, onNotify }: PoolFileBrows
         poolName={poolName}
         currentPrefix={prefix}
         onClose={() => setUploadOpen(false)}
-        onUploaded={(uploadedKey) => {
+        onUploaded={(uploadedKey, task) => {
+          trackTask(task, uploadedKey);
           onNotify(t('upload.queued', { key: uploadedKey }), true);
           void loadFiles();
           onChanged();

@@ -18,7 +18,14 @@ import { useI18n } from '../i18n/context';
 import { errorMessage } from '../utils/format';
 import { usePollingQuery } from '../utils/usePollingQuery';
 
-const TASK_TYPES: TaskType[] = ['archive', 'restore', 'scan_tape', 'reorganize_pool'];
+const TASK_TYPES: TaskType[] = [
+  'archive',
+  'restore',
+  'scan_tape',
+  'reorganize_pool',
+  'load_tape',
+  'unload_tape',
+];
 const TASK_STATUSES: TaskStatus[] = ['queued', 'running', 'succeeded', 'failed', 'cancelled'];
 
 export function TasksPage() {

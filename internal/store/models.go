@@ -63,6 +63,8 @@ const (
 	TaskTypeRestore        = "restore"
 	TaskTypeScanTape       = "scan_tape"
 	TaskTypeReorganizePool = "reorganize_pool"
+	TaskTypeLoadTape       = "load_tape"
+	TaskTypeUnloadTape     = "unload_tape"
 )
 
 // Task statuses.
@@ -99,10 +101,11 @@ type Pool struct {
 
 // PoolInput holds the fields for CreatePool.
 type PoolInput struct {
-	Name            string `json:"name"`
-	Description     string `json:"description"`
-	Compression     bool   `json:"compression"`
-	AutoEvictOldest bool   `json:"auto_evict_oldest"`
+	Name            string   `json:"name"`
+	Description     string   `json:"description"`
+	Compression     bool     `json:"compression"`
+	AutoEvictOldest bool     `json:"auto_evict_oldest"`
+	VolumeTags      []string `json:"volume_tags,omitempty"`
 }
 
 // PoolUpdate holds optional fields for UpdatePool; nil fields are unchanged.
@@ -250,6 +253,7 @@ type Task struct {
 	FileID            string     `json:"file_id"`
 	ObjectKey         string     `json:"object_key"`
 	TargetVolumeTag   string     `json:"target_volume_tag"`
+	TargetSlot        int        `json:"target_slot,omitempty"`
 	Status            string     `json:"status"`
 	Stage             string     `json:"stage"`
 	ProgressBytes     int64      `json:"progress_bytes"`
@@ -272,6 +276,27 @@ type TaskFilter struct {
 	PoolID string
 	Type   string
 	Status string
+	Limit  int
+}
+
+// OperationLog records an audited user or system action.
+type OperationLog struct {
+	ID         int64     `json:"id"`
+	ActorID    string    `json:"actor_id"`
+	ActorName  string    `json:"actor_name"`
+	Action     string    `json:"action"`
+	TargetType string    `json:"target_type"`
+	TargetID   string    `json:"target_id"`
+	Status     string    `json:"status"`
+	Detail     string    `json:"detail"`
+	CreatedAt  time.Time `json:"created_at"`
+}
+
+// LogFilter selects operation logs for ListLogs; empty fields match everything.
+type LogFilter struct {
+	Action string
+	Status string
+	Query  string
 	Limit  int
 }
 

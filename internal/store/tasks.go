@@ -16,12 +16,15 @@ const (
 	maxTaskLimit     = 1000
 )
 
-const taskColumns = `id, type, pool_id, pool_name, file_id, object_key, target_volume_tag, status, stage,
+const taskColumns = `id, type, pool_id, pool_name, file_id, object_key, target_volume_tag, target_slot, status, stage,
 	progress_bytes, total_bytes, speed_bps, drive_id, volume_tag, staging_path, download_expires_at,
 	error_message, created_at, started_at, finished_at, updated_at`
 
 var (
-	taskTypes    = []string{TaskTypeArchive, TaskTypeRestore, TaskTypeScanTape, TaskTypeReorganizePool}
+	taskTypes = []string{
+		TaskTypeArchive, TaskTypeRestore, TaskTypeScanTape, TaskTypeReorganizePool,
+		TaskTypeLoadTape, TaskTypeUnloadTape,
+	}
 	taskStatuses = []string{TaskStatusQueued, TaskStatusRunning, TaskStatusSucceeded, TaskStatusFailed, TaskStatusCancelled}
 )
 
@@ -29,7 +32,7 @@ func (s *Store) scanTask(row interface{ Scan(...any) error }) (Task, error) {
 	var t Task
 	var expires, started, finished sql.NullInt64
 	var created, updated int64
-	err := row.Scan(&t.ID, &t.Type, &t.PoolID, &t.PoolName, &t.FileID, &t.ObjectKey, &t.TargetVolumeTag, &t.Status,
+	err := row.Scan(&t.ID, &t.Type, &t.PoolID, &t.PoolName, &t.FileID, &t.ObjectKey, &t.TargetVolumeTag, &t.TargetSlot, &t.Status,
 		&t.Stage, &t.ProgressBytes, &t.TotalBytes, &t.SpeedBps, &t.DriveID, &t.VolumeTag, &t.StagingPath, &expires,
 		&t.ErrorMessage, &created, &started, &finished, &updated)
 	if err != nil {
@@ -52,8 +55,8 @@ func (s *Store) getTask(ctx context.Context, q querier, id string) (Task, error)
 
 func saveTask(ctx context.Context, q querier, t *Task) error {
 	_, err := q.ExecContext(ctx, `INSERT OR REPLACE INTO tasks (`+taskColumns+`)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		t.ID, t.Type, t.PoolID, t.PoolName, t.FileID, t.ObjectKey, t.TargetVolumeTag, t.Status, t.Stage,
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		t.ID, t.Type, t.PoolID, t.PoolName, t.FileID, t.ObjectKey, t.TargetVolumeTag, t.TargetSlot, t.Status, t.Stage,
 		t.ProgressBytes, t.TotalBytes, t.SpeedBps, t.DriveID, t.VolumeTag, t.StagingPath, toNullNanos(t.DownloadExpiresAt),
 		t.ErrorMessage, toNanos(t.CreatedAt), toNullNanos(t.StartedAt), toNullNanos(t.FinishedAt), toNanos(t.UpdatedAt))
 	if err != nil {

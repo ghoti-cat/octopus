@@ -91,7 +91,8 @@ export interface TapeCounts {
   offline: number;
 }
 
-export type TaskType = 'archive' | 'restore' | 'scan_tape' | 'reorganize_pool';
+export type TaskType =
+  'archive' | 'restore' | 'scan_tape' | 'reorganize_pool' | 'load_tape' | 'unload_tape';
 export type TaskStatus = 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled';
 
 export interface Task {
@@ -102,6 +103,7 @@ export interface Task {
   file_id?: string;
   object_key?: string;
   target_volume_tag?: string;
+  target_slot?: number;
   status: TaskStatus;
   stage: string;
   progress_bytes: number;
@@ -241,6 +243,18 @@ export interface CreateAPIKeyRequest {
 export interface CreateAPIKeyResponse {
   key: APIKey;
   raw_key: string;
+}
+
+export interface OperationLog {
+  id: number;
+  actor_id: string;
+  actor_name: string;
+  action: string;
+  target_type: string;
+  target_id: string;
+  status: string;
+  detail: string;
+  created_at: string;
 }
 
 export interface APIErrorBody {

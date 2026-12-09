@@ -16,7 +16,7 @@ import (
 const (
 	rawKeyPrefix     = "oct_"
 	keyPrefixLen     = 12
-	bootstrapKeyName = "bootstrap"
+	bootstrapKeyName = "superadmin"
 )
 
 // hashAPIKey returns the hex SHA-256 of a raw API key.
@@ -94,7 +94,7 @@ func (s *Store) insertAPIKey(ctx context.Context, tx *sql.Tx, name, role, raw st
 }
 
 // EnsureBootstrapKey guarantees an initial full_access key. With a non-empty
-// raw key it is registered (once) as the "bootstrap" key and "" is returned.
+// raw key it is registered (once) as the "superadmin" key and "" is returned.
 // With an empty raw key a key is generated and returned only when no
 // full_access key exists yet; otherwise "" is returned.
 func (s *Store) EnsureBootstrapKey(ctx context.Context, raw string) (string, error) {

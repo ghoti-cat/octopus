@@ -93,18 +93,25 @@ export function TasksTable({
                 <TaskStageChip stage={task.stage} />
               </TableCell>
               <TableCell sx={{ minWidth: 145 }}>
-                <LinearProgress
-                  variant="determinate"
-                  value={pct}
-                  sx={{ height: 6, borderRadius: 99, mb: compact ? 0 : 0.5 }}
-                />
-                {!compact && (
+                {active && task.total_bytes === 0 ? (
+                  <LinearProgress
+                    variant="indeterminate"
+                    sx={{ height: 6, borderRadius: 99, mb: compact ? 0 : 0.5 }}
+                  />
+                ) : (
+                  <LinearProgress
+                    variant="determinate"
+                    value={pct}
+                    sx={{ height: 6, borderRadius: 99, mb: compact ? 0 : 0.5 }}
+                  />
+                )}
+                {!compact && task.total_bytes > 0 && (
                   <Typography variant="caption" color="text.secondary">
                     {formatBytes(task.progress_bytes)} / {formatBytes(task.total_bytes)} ({pct}%)
                   </Typography>
                 )}
               </TableCell>
-              <TableCell>{formatSpeed(task.speed_bps)}</TableCell>
+              <TableCell>{task.total_bytes > 0 ? formatSpeed(task.speed_bps) : '—'}</TableCell>
               {!compact && (
                 <TableCell>
                   <Stack direction="row" spacing={0.5} flexWrap="wrap" useFlexGap>
