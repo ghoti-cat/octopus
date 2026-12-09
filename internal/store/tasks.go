@@ -72,7 +72,7 @@ func (s *Store) CreateTask(ctx context.Context, t Task) (Task, error) {
 		return Task{}, fmt.Errorf("%w: task type %q", ErrInvalid, t.Type)
 	}
 	var out Task
-	err := s.withTx(ctx, func(tx *sql.Tx) error {
+	err := s.withTx(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		if t.PoolID != "" && t.PoolName == "" {
 			pool, err := getPool(ctx, tx, t.PoolID)
 			if err != nil {
@@ -148,7 +148,7 @@ func (s *Store) queryTasks(ctx context.Context, query string, args ...any) ([]Ta
 // the first transition to a terminal status.
 func (s *Store) UpdateTask(ctx context.Context, id string, fn func(*Task) error) (Task, error) {
 	var out Task
-	err := s.withTx(ctx, func(tx *sql.Tx) error {
+	err := s.withTx(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		t, err := s.getTask(ctx, tx, id)
 		if err != nil {
 			return err

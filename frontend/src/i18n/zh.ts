@@ -339,6 +339,7 @@ export const zhMessages: Record<TranslationKey, string> = {
   'hardware.markDamaged': '标记损坏',
   'hardware.unmarkDamaged': '清除损坏',
   'hardware.deleteTape': '删除',
+  'hardware.moreActions': '更多磁带操作',
 
   // Task Tracker Dock
   'tracker.clearCompleted': '清除已完成',

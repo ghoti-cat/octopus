@@ -5,14 +5,19 @@ import Button from '@mui/material/Button';
 import Card from '@mui/material/Card';
 import CardContent from '@mui/material/CardContent';
 import Chip from '@mui/material/Chip';
+import IconButton from '@mui/material/IconButton';
+import ListItemIcon from '@mui/material/ListItemIcon';
+import ListItemText from '@mui/material/ListItemText';
 import Menu from '@mui/material/Menu';
 import MenuItem from '@mui/material/MenuItem';
 import Stack from '@mui/material/Stack';
 import Tooltip from '@mui/material/Tooltip';
 import Typography from '@mui/material/Typography';
+import CheckCircleOutlineIcon from '@mui/icons-material/CheckCircleOutline';
 import DeleteOutlineIcon from '@mui/icons-material/DeleteOutline';
 import EjectOutlinedIcon from '@mui/icons-material/EjectOutlined';
 import InputOutlinedIcon from '@mui/icons-material/InputOutlined';
+import MoreHorizIcon from '@mui/icons-material/MoreHoriz';
 import ReportProblemOutlinedIcon from '@mui/icons-material/ReportProblemOutlined';
 import ScannerOutlinedIcon from '@mui/icons-material/ScannerOutlined';
 import SyncIcon from '@mui/icons-material/Sync';
@@ -47,35 +52,46 @@ function compatibleDrivesForSlot(drives: DriveState[], slot: SlotState): DriveSt
   });
 }
 
-function TapeCatalogDetails({ tape, mediaType }: { tape?: Tape; mediaType: string }) {
-  const { t } = useI18n();
+function TapeHeaderBadges({
+  volumeTag,
+  mediaType,
+  tape,
+}: {
+  volumeTag: string;
+  mediaType?: string;
+  tape?: Tape;
+}) {
   const displayMedia = mediaType || tape?.media_type || '';
+  return (
+    <>
+      <MonoBadge prefix="SN:" value={volumeTag} />
+      {displayMedia && (
+        <Chip size="small" variant="outlined" label={formatMediaType(displayMedia)} />
+      )}
+      {tape && <TapeStatusChip status={tape.status} />}
+    </>
+  );
+}
+
+function TapeCatalogDetails({ tape }: { tape?: Tape }) {
+  const { t } = useI18n();
+  if (!tape) return null;
 
   return (
-    <Stack spacing={1} sx={{ mt: 1.25 }}>
-      <Stack direction="row" spacing={0.75} alignItems="center" flexWrap="wrap" useFlexGap>
-        {displayMedia && (
-          <Chip size="small" variant="outlined" label={formatMediaType(displayMedia)} />
-        )}
-        {tape && <TapeStatusChip status={tape.status} />}
-        {tape && (
-          <Typography variant="caption" color="text.secondary" noWrap>
-            {t('hardware.col.pool')}:{' '}
-            {tape.pool_name ? `${tape.pool_name} #${tape.pool_seq}` : t('hardware.unassigned')}
-          </Typography>
-        )}
-      </Stack>
-      {tape && (
-        <CapacityBar
-          liveBytes={tape.live_bytes}
-          usedBytes={tape.used_bytes}
-          logicalLiveBytes={tape.logical_live_bytes}
-          deadBytes={tape.dead_bytes}
-          totalBytes={tape.capacity_bytes}
-          segments={tape.segments}
-          compact
-        />
-      )}
+    <Stack spacing={0.75} sx={{ mt: 1.25 }}>
+      <Typography variant="caption" color="text.secondary" noWrap>
+        {t('hardware.col.pool')}:{' '}
+        {tape.pool_name ? `${tape.pool_name} #${tape.pool_seq}` : t('hardware.unassigned')}
+      </Typography>
+      <CapacityBar
+        liveBytes={tape.live_bytes}
+        usedBytes={tape.used_bytes}
+        logicalLiveBytes={tape.logical_live_bytes}
+        deadBytes={tape.dead_bytes}
+        totalBytes={tape.capacity_bytes}
+        segments={tape.segments}
+        compact
+      />
     </Stack>
   );
 }
@@ -94,43 +110,79 @@ function TapeCatalogActions({
   onDelete: (tag: string) => void;
 }) {
   const { t } = useI18n();
+  const [anchorEl, setAnchorEl] = useState<HTMLElement | null>(null);
   if (!tape) return null;
+
+  const open = Boolean(anchorEl);
+  const closeMenu = () => setAnchorEl(null);
+  const isDamaged = tape.status === 'damaged';
 
   return (
     <>
-      {allowScan && (
-        <Button
-          size="small"
-          variant="outlined"
-          sx={COMPACT_ACTION_SX}
-          startIcon={<ScannerOutlinedIcon sx={{ fontSize: 15 }} />}
-          disabled={tape.location_type === 'offline'}
-          onClick={() => onScan(tape.volume_tag)}
-        >
-          {t('hardware.scan')}
-        </Button>
-      )}
-      <Button
+      <IconButton
         size="small"
-        color={tape.status === 'damaged' ? 'success' : 'warning'}
-        variant="outlined"
-        sx={COMPACT_ACTION_SX}
-        onClick={() => onToggleDamaged(tape)}
+        aria-label={t('hardware.moreActions')}
+        aria-haspopup="menu"
+        aria-expanded={open ? 'true' : undefined}
+        onClick={(e) => setAnchorEl(e.currentTarget)}
+        sx={{ p: 0.5 }}
       >
-        {tape.status === 'damaged' ? t('hardware.unmarkDamaged') : t('hardware.markDamaged')}
-      </Button>
-      {!tape.available && (
-        <Button
-          size="small"
-          color="error"
-          variant="outlined"
-          sx={COMPACT_ACTION_SX}
-          startIcon={<DeleteOutlineIcon sx={{ fontSize: 15 }} />}
-          onClick={() => onDelete(tape.volume_tag)}
+        <MoreHorizIcon fontSize="small" />
+      </IconButton>
+      <Menu
+        anchorEl={anchorEl}
+        open={open}
+        onClose={closeMenu}
+        anchorOrigin={{ vertical: 'bottom', horizontal: 'right' }}
+        transformOrigin={{ vertical: 'top', horizontal: 'right' }}
+      >
+        {allowScan && (
+          <MenuItem
+            disabled={tape.location_type === 'offline'}
+            onClick={() => {
+              closeMenu();
+              onScan(tape.volume_tag);
+            }}
+          >
+            <ListItemIcon>
+              <ScannerOutlinedIcon fontSize="small" />
+            </ListItemIcon>
+            <ListItemText>{t('hardware.scan')}</ListItemText>
+          </MenuItem>
+        )}
+        <MenuItem
+          onClick={() => {
+            closeMenu();
+            onToggleDamaged(tape);
+          }}
+          sx={{ color: isDamaged ? 'success.main' : 'warning.main' }}
         >
-          {t('hardware.deleteTape')}
-        </Button>
-      )}
+          <ListItemIcon sx={{ color: 'inherit' }}>
+            {isDamaged ? (
+              <CheckCircleOutlineIcon fontSize="small" />
+            ) : (
+              <ReportProblemOutlinedIcon fontSize="small" />
+            )}
+          </ListItemIcon>
+          <ListItemText>
+            {isDamaged ? t('hardware.unmarkDamaged') : t('hardware.markDamaged')}
+          </ListItemText>
+        </MenuItem>
+        {!tape.available && (
+          <MenuItem
+            onClick={() => {
+              closeMenu();
+              onDelete(tape.volume_tag);
+            }}
+            sx={{ color: 'error.main' }}
+          >
+            <ListItemIcon sx={{ color: 'inherit' }}>
+              <DeleteOutlineIcon fontSize="small" />
+            </ListItemIcon>
+            <ListItemText>{t('hardware.deleteTape')}</ListItemText>
+          </MenuItem>
+        )}
+      </Menu>
     </>
   );
 }
@@ -204,7 +256,7 @@ function LoadSlotButton({
 
 function slotCardBg(theme: Theme, slot: SlotState): string {
   if (!slot.full) {
-    return alpha(theme.palette.action.hover, 0.35);
+    return theme.palette.mode === 'light' ? '#F8FAFC' : alpha(theme.palette.common.white, 0.03);
   }
   if (slot.unsupported) {
     return alpha(theme.palette.warning.main, 0.08);
@@ -242,9 +294,11 @@ function SlotCard({
       return null;
     }
     if (slot.unsupported) {
-      return slot.volume_tag ? <MonoBadge value={slot.volume_tag} tone="warning" /> : null;
+      return slot.volume_tag ? (
+        <MonoBadge prefix="SN:" value={slot.volume_tag} tone="warning" />
+      ) : null;
     }
-    return <MonoBadge value={slot.volume_tag} copyable />;
+    return <TapeHeaderBadges volumeTag={slot.volume_tag} mediaType={slot.media_type} tape={tape} />;
   };
 
   const renderSlotBody = () => {
@@ -269,7 +323,7 @@ function SlotCard({
         </Box>
       );
     }
-    return <TapeCatalogDetails tape={tape} mediaType={slot.media_type} />;
+    return <TapeCatalogDetails tape={tape} />;
   };
 
   return (
@@ -297,13 +351,13 @@ function SlotCard({
         flexWrap="wrap"
         useFlexGap
       >
-        <Stack direction="row" spacing={1} alignItems="center" flexWrap="wrap" useFlexGap>
-          <Chip
-            size="small"
-            variant="outlined"
-            label={t('hardware.slotNumber', { slot: slot.address })}
-            sx={{ fontWeight: 700, fontVariantNumeric: 'tabular-nums' }}
-          />
+        <Stack direction="row" spacing={0.75} alignItems="center" flexWrap="wrap" useFlexGap>
+          <Typography
+            variant="body2"
+            sx={{ fontWeight: 700, fontVariantNumeric: 'tabular-nums', whiteSpace: 'nowrap' }}
+          >
+            {t('hardware.slotNumber', { slot: slot.address })}
+          </Typography>
           {slot.import_export && (
             <Chip size="small" variant="outlined" label={t('hardware.slotIE')} />
           )}
@@ -556,7 +610,19 @@ export function HardwarePage() {
                             flexWrap="wrap"
                             useFlexGap
                           >
-                            <MonoBadge value={drv.volume_tag} copyable />
+                            <Stack
+                              direction="row"
+                              spacing={0.75}
+                              alignItems="center"
+                              flexWrap="wrap"
+                              useFlexGap
+                            >
+                              <TapeHeaderBadges
+                                volumeTag={drv.volume_tag}
+                                mediaType={loadedTape?.media_type}
+                                tape={loadedTape}
+                              />
+                            </Stack>
                             <Stack
                               direction="row"
                               spacing={0.5}
@@ -582,10 +648,7 @@ export function HardwarePage() {
                               />
                             </Stack>
                           </Stack>
-                          <TapeCatalogDetails
-                            tape={loadedTape}
-                            mediaType={loadedTape?.media_type ?? ''}
-                          />
+                          <TapeCatalogDetails tape={loadedTape} />
                         </Box>
                       ) : (
                         <Typography variant="body2" color="text.secondary" sx={{ mt: 1.5 }}>
@@ -667,7 +730,19 @@ export function HardwarePage() {
                         flexWrap="wrap"
                         useFlexGap
                       >
-                        <MonoBadge value={tape.volume_tag} copyable />
+                        <Stack
+                          direction="row"
+                          spacing={0.75}
+                          alignItems="center"
+                          flexWrap="wrap"
+                          useFlexGap
+                        >
+                          <TapeHeaderBadges
+                            volumeTag={tape.volume_tag}
+                            mediaType={tape.media_type}
+                            tape={tape}
+                          />
+                        </Stack>
                         <Stack
                           direction="row"
                           spacing={0.5}
@@ -684,7 +759,7 @@ export function HardwarePage() {
                           />
                         </Stack>
                       </Stack>
-                      <TapeCatalogDetails tape={tape} mediaType={tape.media_type} />
+                      <TapeCatalogDetails tape={tape} />
                     </Box>
                   ))}
                 </Box>

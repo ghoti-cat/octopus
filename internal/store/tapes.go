@@ -182,7 +182,7 @@ func (s *Store) ListPoolTapes(ctx context.Context, poolID string) ([]Tape, error
 // known cartridges absent from the snapshot become location_type "offline"
 // while keeping their pool membership, sequence, and byte counters.
 func (s *Store) SyncDiscoveredTapes(ctx context.Context, discovered []DiscoveredTape) error {
-	return s.withTx(ctx, func(tx *sql.Tx) error {
+	return s.withTx(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		now := s.now().UnixNano()
 		seen := []string{}
 		for _, d := range discovered {
@@ -227,7 +227,7 @@ func (s *Store) SyncDiscoveredTapes(ctx context.Context, discovered []Discovered
 // foreign-pool cartridges are rejected; tapes already in the pool are kept.
 func (s *Store) AssignTapesToPool(ctx context.Context, poolID string, tags []string) ([]Tape, error) {
 	var out []Tape
-	err := s.withTx(ctx, func(tx *sql.Tx) error {
+	err := s.withTx(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		pool, err := getPool(ctx, tx, poolID)
 		if err != nil {
 			return err
@@ -315,7 +315,7 @@ func impactedFiles(ctx context.Context, q querier, tag string) ([]FileRecord, er
 // (reset to blank in the catalog). It returns the affected live files.
 func (s *Store) RemoveTapeFromPoolConfirmed(ctx context.Context, poolID, tag string) ([]FileRecord, error) {
 	var affected []FileRecord
-	err := s.withTx(ctx, func(tx *sql.Tx) error {
+	err := s.withTx(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		pool, err := getPool(ctx, tx, poolID)
 		if err != nil {
 			return err
@@ -341,7 +341,7 @@ func (s *Store) RemoveTapeFromPoolConfirmed(ctx context.Context, poolID, tag str
 // tape, recomputes live bytes on sibling tapes, and deletes the tape row.
 func (s *Store) DeleteTapeConfirmed(ctx context.Context, tag string) ([]FileRecord, error) {
 	var affected []FileRecord
-	err := s.withTx(ctx, func(tx *sql.Tx) error {
+	err := s.withTx(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		if _, err := getTape(ctx, tx, tag); err != nil {
 			return err
 		}
@@ -404,7 +404,7 @@ func fileTapes(ctx context.Context, q querier, fileIDs string, args ...any) ([]s
 // When moveToEnd is set the tape moves to the end of its pool's sequence.
 // It fails with ErrConflict while live fragments remain on the tape.
 func (s *Store) ResetTapeBlankInCatalog(ctx context.Context, tag string, moveToEnd bool) error {
-	return s.withTx(ctx, func(tx *sql.Tx) error {
+	return s.withTx(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		return resetTapeBlank(ctx, tx, tag, moveToEnd, s.now().UnixNano())
 	})
 }
@@ -445,7 +445,7 @@ func resetTapeBlank(ctx context.Context, tx *sql.Tx, tag string, moveToEnd bool,
 // tape becomes blank (used_bytes and next_file_number zeroed) while its live
 // fragment rows and live_bytes are kept until RelocateFragment moves them.
 func (s *Store) StageTapeForRewrite(ctx context.Context, tag string) error {
-	return s.withTx(ctx, func(tx *sql.Tx) error {
+	return s.withTx(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		if _, err := getTape(ctx, tx, tag); err != nil {
 			return err
 		}
@@ -466,7 +466,7 @@ func (s *Store) StageTapeForRewrite(ctx context.Context, tag string) error {
 // returns the number of purged fragments; tape byte counters are untouched.
 func (s *Store) PurgeDeadRecordsOnTape(ctx context.Context, tag string) (int, error) {
 	var n int
-	err := s.withTx(ctx, func(tx *sql.Tx) error {
+	err := s.withTx(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		if _, err := getTape(ctx, tx, tag); err != nil {
 			return err
 		}
@@ -499,7 +499,7 @@ func purgeDead(ctx context.Context, tx *sql.Tx, tag string) (int, error) {
 // ReorderPoolTapes sets pool_seq = 1..N following orderedVolumeTags, which
 // must list every tape of the pool exactly once.
 func (s *Store) ReorderPoolTapes(ctx context.Context, poolID string, orderedVolumeTags []string) error {
-	return s.withTx(ctx, func(tx *sql.Tx) error {
+	return s.withTx(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		pool, err := getPool(ctx, tx, poolID)
 		if err != nil {
 			return err
@@ -527,7 +527,7 @@ func (s *Store) ReorderPoolTapes(ctx context.Context, poolID string, orderedVolu
 // recomputes live bytes. Status becomes blank for an empty tape, stays full
 // or damaged, and otherwise becomes writable.
 func (s *Store) FinishTapeScan(ctx context.Context, tag string, nextFileNumber int, usedBytes int64) error {
-	return s.withTx(ctx, func(tx *sql.Tx) error {
+	return s.withTx(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		res, err := tx.ExecContext(ctx, `UPDATE tapes SET next_file_number = ?, used_bytes = ?,
 			status = CASE WHEN status = 'damaged' THEN 'damaged' WHEN ? = 0 THEN 'blank' WHEN status = 'full' THEN 'full' ELSE 'writable' END,
 			updated_at = ? WHERE volume_tag = ?`, nextFileNumber, usedBytes, nextFileNumber, s.now().UnixNano(), tag)

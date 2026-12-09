@@ -348,6 +348,7 @@ export const enMessages = {
   'hardware.markDamaged': 'Mark Damaged',
   'hardware.unmarkDamaged': 'Clear Damaged',
   'hardware.deleteTape': 'Delete',
+  'hardware.moreActions': 'More tape actions',
 
   // Task Tracker Dock
   'tracker.clearCompleted': 'Clear finished',

@@ -49,7 +49,7 @@ func scanPool(row interface{ Scan(...any) error }) (Pool, error) {
 // [A-Za-z0-9][A-Za-z0-9._-]{0,63}.
 func (s *Store) CreatePool(ctx context.Context, in PoolInput) (Pool, error) {
 	var p Pool
-	err := s.withTx(ctx, func(tx *sql.Tx) error {
+	err := s.withTx(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		now := s.now().UnixNano()
 		id, err := insertPool(ctx, tx, in, now)
 		if err != nil {
@@ -120,7 +120,7 @@ func (s *Store) ListPools(ctx context.Context) ([]Pool, error) {
 // UpdatePool applies the non-nil fields of upd.
 func (s *Store) UpdatePool(ctx context.Context, id string, upd PoolUpdate) (Pool, error) {
 	var p Pool
-	err := s.withTx(ctx, func(tx *sql.Tx) error {
+	err := s.withTx(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		cur, err := getPool(ctx, tx, id)
 		if err != nil {
 			return err
@@ -149,7 +149,7 @@ func (s *Store) UpdatePool(ctx context.Context, id string, upd PoolUpdate) (Pool
 // Its tapes are unassigned and reset to blank in the catalog; dead file
 // records are purged.
 func (s *Store) DeletePool(ctx context.Context, id string) error {
-	return s.withTx(ctx, func(tx *sql.Tx) error {
+	return s.withTx(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		p, err := getPool(ctx, tx, id)
 		if err != nil {
 			return err

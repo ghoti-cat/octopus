@@ -218,7 +218,7 @@ func (s *Store) CreateFile(ctx context.Context, in FileRecord) (FileRecord, erro
 		return FileRecord{}, err
 	}
 	var out FileRecord
-	err = s.withTx(ctx, func(tx *sql.Tx) error {
+	err = s.withTx(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		pool, err := getPool(ctx, tx, in.PoolID)
 		if err != nil {
 			return err
@@ -258,7 +258,7 @@ func (s *Store) SetFileStatus(ctx context.Context, id, status string) error {
 	default:
 		return fmt.Errorf("%w: file status %q", ErrInvalid, status)
 	}
-	return s.withTx(ctx, func(tx *sql.Tx) error {
+	return s.withTx(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		res, err := tx.ExecContext(ctx, `UPDATE files SET status = ? WHERE id = ?`, status, id)
 		if err != nil {
 			return fmt.Errorf("set file status: %w", err)
@@ -277,7 +277,7 @@ func (s *Store) SetFileStatus(ctx context.Context, id, status string) error {
 // MarkFileStored marks a file stored. Older stored files with the same pool
 // and object key are superseded (soft-deleted).
 func (s *Store) MarkFileStored(ctx context.Context, id string) error {
-	return s.withTx(ctx, func(tx *sql.Tx) error {
+	return s.withTx(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		f, err := getFile(ctx, tx, id)
 		if err != nil {
 			return err
@@ -320,7 +320,7 @@ func markDead(ctx context.Context, tx *sql.Tx, status string, now int64, cond st
 // by SizeBytes + FragmentOverheadBytes, next_file_number advances past
 // TapeFileNumber, and a blank tape becomes writable.
 func (s *Store) AddFragment(ctx context.Context, frag FileFragment) (FileFragment, error) {
-	err := s.withTx(ctx, func(tx *sql.Tx) error {
+	err := s.withTx(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		f, err := getFile(ctx, tx, frag.FileID)
 		if err != nil {
 			return err
@@ -450,7 +450,7 @@ func listFolders(ctx context.Context, q querier, prefix, where string, args []an
 // Deleting an already deleted or evicted file is a no-op; staging and
 // archiving files cannot be deleted (ErrConflict).
 func (s *Store) SoftDeleteFile(ctx context.Context, poolID, fileID string) error {
-	return s.withTx(ctx, func(tx *sql.Tx) error {
+	return s.withTx(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		pool, err := getPool(ctx, tx, poolID)
 		if err != nil {
 			return err
@@ -484,7 +484,7 @@ func (s *Store) SoftDeletePrefix(ctx context.Context, poolID, prefix string) (in
 		return 0, fmt.Errorf("%w: prefix is required", ErrInvalid)
 	}
 	var n int
-	err = s.withTx(ctx, func(tx *sql.Tx) error {
+	err = s.withTx(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		pool, err := getPool(ctx, tx, poolID)
 		if err != nil {
 			return err
@@ -503,7 +503,7 @@ func (s *Store) SoftDeletePrefix(ctx context.Context, poolID, prefix string) (in
 func (s *Store) EvictOldestFilesUntilTapeEmpty(ctx context.Context, poolID string) (Tape, []FileRecord, error) {
 	var tape Tape
 	evicted := []FileRecord{}
-	err := s.withTx(ctx, func(tx *sql.Tx) error {
+	err := s.withTx(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		pool, err := getPool(ctx, tx, poolID)
 		if err != nil {
 			return err
@@ -586,7 +586,7 @@ func (s *Store) ListLiveFragmentsOnTape(ctx context.Context, tag string) ([]Live
 // destination tape counters advance as in AddFragment. The source tape's
 // used_bytes and next_file_number are untouched.
 func (s *Store) RelocateFragment(ctx context.Context, fragmentID int64, placements []FragmentPlacement) error {
-	return s.withTx(ctx, func(tx *sql.Tx) error {
+	return s.withTx(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		var src FileFragment
 		err := tx.QueryRowContext(ctx, `SELECT file_id, fragment_index, volume_tag, fragment_offset, size_bytes FROM file_fragments WHERE id = ?`,
 			fragmentID).Scan(&src.FileID, &src.FragmentIndex, &src.VolumeTag, &src.FragmentOffset, &src.SizeBytes)
@@ -651,7 +651,7 @@ func (s *Store) UpsertScannedFragment(ctx context.Context, sf ScannedFragment) e
 	if err != nil {
 		return err
 	}
-	return s.withTx(ctx, func(tx *sql.Tx) error {
+	return s.withTx(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		now := s.now()
 		poolID, err := ensureScannedPool(ctx, tx, sf, now.UnixNano())
 		if err != nil {

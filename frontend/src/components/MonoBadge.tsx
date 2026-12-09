@@ -10,11 +10,18 @@ import { useI18n } from '../i18n/context';
 interface MonoBadgeProps {
   value: string;
   display?: string;
+  prefix?: string;
   copyable?: boolean;
   tone?: 'neutral' | 'primary' | 'warning' | 'error';
 }
 
-export function MonoBadge({ value, display, copyable = false, tone = 'neutral' }: MonoBadgeProps) {
+export function MonoBadge({
+  value,
+  display,
+  prefix,
+  copyable = false,
+  tone = 'neutral',
+}: MonoBadgeProps) {
   const { t } = useI18n();
   const [copied, setCopied] = useState(false);
   const timerRef = useRef<number | null>(null);
@@ -75,6 +82,11 @@ export function MonoBadge({ value, display, copyable = false, tone = 'neutral' }
         wordBreak: 'break-all',
       }}
     >
+      {prefix && (
+        <Box component="span" sx={{ fontWeight: 700, flexShrink: 0 }}>
+          {prefix}
+        </Box>
+      )}
       <span style={{ minWidth: 0 }}>{display ?? value}</span>
       {copyable && (
         <Tooltip title={copied ? t('common.copied') : t('common.copy')}>

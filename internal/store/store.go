@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	_ "modernc.org/sqlite" // SQLite driver.
@@ -126,10 +127,19 @@ CREATE TABLE IF NOT EXISTS operation_logs (
 CREATE INDEX IF NOT EXISTS operation_logs_created ON operation_logs(created_at DESC, id DESC);
 `
 
+const (
+	txTimeout        = 30 * time.Second
+	authQueryTimeout = 5 * time.Second
+	lastUsedThrottle = time.Minute
+)
+
 // Store wraps the SQLite catalog database.
 type Store struct {
 	db  *sql.DB
 	now func() time.Time
+
+	lastUsedMu sync.Mutex
+	lastUsed   map[string]time.Time
 }
 
 // querier is implemented by *sql.DB and *sql.Tx.
@@ -172,7 +182,11 @@ func Open(ctx context.Context, path string) (*Store, error) {
 		_ = db.Close()
 		return nil, err
 	}
-	return &Store{db: db, now: func() time.Time { return time.Now().UTC() }}, nil
+	return &Store{
+		db:       db,
+		now:      func() time.Time { return time.Now().UTC() },
+		lastUsed: map[string]time.Time{},
+	}, nil
 }
 
 func ensureColumn(ctx context.Context, db *sql.DB, table, column, definition string) error {
@@ -215,20 +229,38 @@ func firstLine(s string) string {
 	return s
 }
 
-// withTx runs fn inside a transaction, committing on success.
-func (s *Store) withTx(ctx context.Context, fn func(tx *sql.Tx) error) error {
-	tx, err := s.db.BeginTx(ctx, nil)
+// withTx runs fn inside a transaction, committing on success. The transaction
+// runs under a detached bounded context so an HTTP client disconnect cannot
+// cancel SQLite mid-statement or mid-commit and leave a dangling transaction
+// on the single connection.
+func (s *Store) withTx(ctx context.Context, fn func(ctx context.Context, tx *sql.Tx) error) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	txCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), txTimeout)
+	defer cancel()
+
+	tx, err := s.db.BeginTx(txCtx, nil)
 	if err != nil {
 		return fmt.Errorf("begin tx: %w", err)
 	}
-	if err := fn(tx); err != nil {
-		_ = tx.Rollback()
+	if err := fn(txCtx, tx); err != nil {
+		if rbErr := tx.Rollback(); rbErr != nil {
+			s.resetDanglingTx()
+		}
 		return err
 	}
 	if err := tx.Commit(); err != nil {
+		s.resetDanglingTx()
 		return fmt.Errorf("commit tx: %w", err)
 	}
 	return nil
+}
+
+// resetDanglingTx defensively rolls back any uncommitted transaction left on
+// the single SQLite connection after a failed Commit or Rollback.
+func (s *Store) resetDanglingTx() {
+	_, _ = s.db.ExecContext(context.Background(), "ROLLBACK")
 }
 
 func toNanos(t time.Time) int64 {

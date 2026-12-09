@@ -44,7 +44,7 @@ func keyPrefix(raw string) string {
 func (s *Store) CreateAPIKey(ctx context.Context, name, role string, perms []APIKeyPermission) (APIKey, string, error) {
 	raw := generateRawKey()
 	var key APIKey
-	err := s.withTx(ctx, func(tx *sql.Tx) error {
+	err := s.withTx(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		id, err := s.insertAPIKey(ctx, tx, name, role, raw, perms)
 		if err != nil {
 			return err
@@ -100,7 +100,7 @@ func (s *Store) insertAPIKey(ctx context.Context, tx *sql.Tx, name, role, raw st
 func (s *Store) EnsureBootstrapKey(ctx context.Context, raw string) (string, error) {
 	raw = strings.TrimSpace(raw)
 	var generated string
-	err := s.withTx(ctx, func(tx *sql.Tx) error {
+	err := s.withTx(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		var n int
 		query, arg := `SELECT COUNT(*) FROM api_keys WHERE key_hash = ?`, any(hashAPIKey(raw))
 		if raw == "" {
@@ -123,25 +123,57 @@ func (s *Store) EnsureBootstrapKey(ctx context.Context, raw string) (string, err
 	return generated, err
 }
 
-// AuthenticateAPIKey resolves a raw key, records its use, and returns it.
-// Unknown keys yield ErrNotFound.
+// AuthenticateAPIKey resolves a raw key, throttles last_used_at updates, and
+// returns the key with its permissions. Unknown keys yield ErrNotFound.
 func (s *Store) AuthenticateAPIKey(ctx context.Context, raw string) (APIKey, error) {
+	if err := ctx.Err(); err != nil {
+		return APIKey{}, err
+	}
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
 		return APIKey{}, fmt.Errorf("api key: %w", ErrNotFound)
 	}
-	var key APIKey
-	err := s.withTx(ctx, func(tx *sql.Tx) error {
-		var id string
-		err := tx.QueryRowContext(ctx, `UPDATE api_keys SET last_used_at = ? WHERE key_hash = ? RETURNING id`,
-			s.now().UnixNano(), hashAPIKey(raw)).Scan(&id)
-		if err != nil {
-			return notFound(err, "api key")
+	qCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), authQueryTimeout)
+	defer cancel()
+
+	key, err := getAPIKeyByHash(qCtx, s.db, hashAPIKey(raw))
+	if err != nil {
+		return APIKey{}, err
+	}
+	if err := s.touchLastUsed(qCtx, &key); err != nil {
+		return APIKey{}, err
+	}
+	return key, nil
+}
+
+func (s *Store) touchLastUsed(ctx context.Context, key *APIKey) error {
+	now := s.now()
+	s.lastUsedMu.Lock()
+	last, ok := s.lastUsed[key.ID]
+	if !ok && key.LastUsedAt != nil {
+		last = *key.LastUsedAt
+		ok = true
+	}
+	if ok && now.Sub(last) < lastUsedThrottle {
+		s.lastUsed[key.ID] = last
+		s.lastUsedMu.Unlock()
+		if key.LastUsedAt == nil {
+			key.LastUsedAt = new(last)
 		}
-		key, err = getAPIKey(ctx, tx, id)
-		return err
-	})
-	return key, err
+		return nil
+	}
+	s.lastUsedMu.Unlock()
+
+	if _, err := s.db.ExecContext(ctx, `UPDATE api_keys SET last_used_at = ? WHERE id = ?`, toNanos(now), key.ID); err != nil {
+		return fmt.Errorf("update api key last_used_at: %w", err)
+	}
+	s.lastUsedMu.Lock()
+	if prev, exists := s.lastUsed[key.ID]; !exists || now.After(prev) {
+		s.lastUsed[key.ID] = now
+	}
+	s.lastUsedMu.Unlock()
+	key.LastUsedAt = new(now)
+	return nil
 }
 
 func scanAPIKey(row interface{ Scan(...any) error }) (APIKey, error) {
@@ -162,8 +194,20 @@ func getAPIKey(ctx context.Context, q querier, id string) (APIKey, error) {
 	if err != nil {
 		return APIKey{}, notFound(err, "api key "+id)
 	}
+	return loadAPIKeyPermissions(ctx, q, k)
+}
+
+func getAPIKeyByHash(ctx context.Context, q querier, keyHash string) (APIKey, error) {
+	k, err := scanAPIKey(q.QueryRowContext(ctx, `SELECT id, name, key_prefix, role, last_used_at, created_at FROM api_keys WHERE key_hash = ?`, keyHash))
+	if err != nil {
+		return APIKey{}, notFound(err, "api key")
+	}
+	return loadAPIKeyPermissions(ctx, q, k)
+}
+
+func loadAPIKeyPermissions(ctx context.Context, q querier, k APIKey) (APIKey, error) {
 	rows, err := q.QueryContext(ctx, `SELECT p.id, p.name, kp.can_read, kp.can_write FROM api_key_permissions kp
-		JOIN pools p ON p.id = kp.pool_id WHERE kp.api_key_id = ? ORDER BY p.name`, id)
+		JOIN pools p ON p.id = kp.pool_id WHERE kp.api_key_id = ? ORDER BY p.name`, k.ID)
 	if err != nil {
 		return APIKey{}, err
 	}
@@ -228,7 +272,7 @@ func (s *Store) ListAPIKeys(ctx context.Context) ([]APIKey, error) {
 // DeleteAPIKey revokes a key. The last full_access key cannot be deleted
 // (ErrConflict) to avoid locking administrators out.
 func (s *Store) DeleteAPIKey(ctx context.Context, id string) error {
-	return s.withTx(ctx, func(tx *sql.Tx) error {
+	err := s.withTx(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		k, err := getAPIKey(ctx, tx, id)
 		if err != nil {
 			return err
@@ -245,4 +289,10 @@ func (s *Store) DeleteAPIKey(ctx context.Context, id string) error {
 		_, err = tx.ExecContext(ctx, `DELETE FROM api_keys WHERE id = ?`, id)
 		return err
 	})
+	if err == nil {
+		s.lastUsedMu.Lock()
+		delete(s.lastUsed, id)
+		s.lastUsedMu.Unlock()
+	}
+	return err
 }

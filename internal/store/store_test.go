@@ -2,9 +2,11 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"path/filepath"
 	"slices"
+	"sync"
 	"testing"
 	"time"
 )
@@ -844,6 +846,111 @@ func TestCreatePoolWithTapesAndOperationLogs(t *testing.T) {
 	tp2 := must(s.GetTape(ctx, "OCT002L6"))
 	if tp2.LiveBytes != 4000 || tp2.LogicalLiveBytes != 10000 || tp2.DeadBytes != 0 {
 		t.Fatalf("compressed tape = %+v", tp2)
+	}
+}
+
+func TestAuthenticateAPIKeyLastUsedThrottle(t *testing.T) {
+	s := newStore(t)
+	ctx := context.Background()
+	now := t0
+	s.now = func() time.Time { return now }
+
+	must(s.EnsureBootstrapKey(ctx, "oct_throttle_key"))
+
+	// First authentication must populate LastUsedAt immediately and persist it.
+	first := must(s.AuthenticateAPIKey(ctx, "oct_throttle_key"))
+	if first.LastUsedAt == nil || !first.LastUsedAt.Equal(t0) {
+		t.Fatalf("first LastUsedAt = %v, want %v", first.LastUsedAt, t0)
+	}
+	stored := must(s.GetAPIKey(ctx, first.ID))
+	if stored.LastUsedAt == nil || !stored.LastUsedAt.Equal(t0) {
+		t.Fatalf("stored first LastUsedAt = %v, want %v", stored.LastUsedAt, t0)
+	}
+
+	// Repeat within 1 minute must be throttled (no DB update).
+	now = t0.Add(30 * time.Second)
+	second := must(s.AuthenticateAPIKey(ctx, "oct_throttle_key"))
+	if second.LastUsedAt == nil || !second.LastUsedAt.Equal(t0) {
+		t.Fatalf("throttled LastUsedAt = %v, want %v", second.LastUsedAt, t0)
+	}
+	stored = must(s.GetAPIKey(ctx, first.ID))
+	if stored.LastUsedAt == nil || !stored.LastUsedAt.Equal(t0) {
+		t.Fatalf("stored throttled LastUsedAt = %v, want %v", stored.LastUsedAt, t0)
+	}
+
+	// Once >= 1 minute passes, last_used_at updates again.
+	now = t0.Add(time.Minute)
+	third := must(s.AuthenticateAPIKey(ctx, "oct_throttle_key"))
+	if third.LastUsedAt == nil || !third.LastUsedAt.Equal(now) {
+		t.Fatalf("refreshed LastUsedAt = %v, want %v", third.LastUsedAt, now)
+	}
+	stored = must(s.GetAPIKey(ctx, first.ID))
+	if stored.LastUsedAt == nil || !stored.LastUsedAt.Equal(now) {
+		t.Fatalf("stored refreshed LastUsedAt = %v, want %v", stored.LastUsedAt, now)
+	}
+}
+
+func TestConcurrentCanceledContextsDoNotPoisonDB(t *testing.T) {
+	s := newStore(t)
+	ctx := context.Background()
+	must(s.EnsureBootstrapKey(ctx, "oct_stress_key"))
+	p := setupPool(t, s, "stress")
+
+	// Pre-canceled contexts must fail fast with context.Canceled.
+	canceled, cancelNow := context.WithCancel(ctx)
+	cancelNow()
+	if _, err := s.AuthenticateAPIKey(canceled, "oct_stress_key"); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled AuthenticateAPIKey err = %v, want context.Canceled", err)
+	}
+	if err := s.withTx(canceled, func(context.Context, *sql.Tx) error { return nil }); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled withTx err = %v, want context.Canceled", err)
+	}
+
+	const workers = 8
+	const iters = 40
+	errCh := make(chan error, workers*iters)
+	var wg sync.WaitGroup
+	for w := range workers {
+		wg.Add(1)
+		go func(workerID int) {
+			defer wg.Done()
+			for i := range iters {
+				reqCtx, cancel := context.WithCancel(ctx)
+				go func(delay time.Duration) {
+					if delay > 0 {
+						time.Sleep(delay)
+					}
+					cancel()
+				}(time.Duration((workerID+i)%5) * 50 * time.Microsecond)
+
+				var err error
+				if (workerID+i)%2 == 0 {
+					_, err = s.AuthenticateAPIKey(reqCtx, "oct_stress_key")
+				} else {
+					err = s.withTx(reqCtx, func(txCtx context.Context, tx *sql.Tx) error {
+						_, execErr := tx.ExecContext(txCtx, `UPDATE pools SET updated_at = ? WHERE id = ?`, s.now().UnixNano(), p.ID)
+						return execErr
+					})
+				}
+				cancel()
+				if err != nil && !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
+					errCh <- err
+				}
+			}
+		}(w)
+	}
+	wg.Wait()
+	close(errCh)
+	for err := range errCh {
+		t.Fatalf("unexpected DB error under concurrent cancellation: %v", err)
+	}
+
+	// Verify the single SQLite connection remains healthy after the storm.
+	if _, err := s.AuthenticateAPIKey(ctx, "oct_stress_key"); err != nil {
+		t.Fatalf("post-storm AuthenticateAPIKey: %v", err)
+	}
+	if _, err := s.CreatePool(ctx, PoolInput{Name: "after-storm"}); err != nil {
+		t.Fatalf("post-storm CreatePool: %v", err)
 	}
 }
 
