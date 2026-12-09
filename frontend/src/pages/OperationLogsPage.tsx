@@ -3,7 +3,6 @@ import Box from '@mui/material/Box';
 import Button from '@mui/material/Button';
 import Card from '@mui/material/Card';
 import Chip, { type ChipProps } from '@mui/material/Chip';
-import CircularProgress from '@mui/material/CircularProgress';
 import FormControl from '@mui/material/FormControl';
 import InputLabel from '@mui/material/InputLabel';
 import MenuItem from '@mui/material/MenuItem';
@@ -20,8 +19,7 @@ import Tooltip from '@mui/material/Tooltip';
 import Typography from '@mui/material/Typography';
 import RefreshIcon from '@mui/icons-material/Refresh';
 import { api } from '../api/client';
-import type { TaskStatus } from '../api/types';
-import { EmptyState, FeedbackAlert } from '../components/FeedbackAlert';
+import { EmptyState, FeedbackAlert, LoadingSpinner } from '../components/FeedbackAlert';
 import { MonoBadge } from '../components/MonoBadge';
 import { PageHeader } from '../components/PageHeader';
 import { useI18n } from '../i18n/context';
@@ -29,10 +27,13 @@ import { formatDateTime } from '../utils/format';
 import { formatLogAction } from '../utils/labels';
 import { usePollingQuery } from '../utils/usePollingQuery';
 
-const LOG_STATUSES: TaskStatus[] = ['succeeded', 'failed', 'cancelled'];
+type LogStatus = 'enqueued' | 'succeeded' | 'failed' | 'cancelled';
+
+const LOG_STATUSES: LogStatus[] = ['enqueued', 'succeeded', 'failed', 'cancelled'];
 
 const LOG_STATUS_COLORS: Record<string, ChipProps['color']> = {
-  queued: 'default',
+  enqueued: 'info',
+  queued: 'info',
   running: 'info',
   succeeded: 'success',
   failed: 'error',
@@ -40,7 +41,7 @@ const LOG_STATUS_COLORS: Record<string, ChipProps['color']> = {
 };
 
 export function OperationLogsPage() {
-  const { t } = useI18n();
+  const { locale, t } = useI18n();
   const [statusFilter, setStatusFilter] = useState('');
   const [query, setQuery] = useState('');
 
@@ -59,13 +60,17 @@ export function OperationLogsPage() {
 
   const { data: logs, loading, error, clearError, reload } = usePollingQuery(fetchLogs, 5000);
 
+  const formatLogStatus = (status: string): string => {
+    if (status === 'enqueued' || status === 'queued') return t('logs.status.enqueued');
+    if (status === 'succeeded') return t('logs.status.succeeded');
+    if (status === 'failed') return t('logs.status.failed');
+    if (status === 'cancelled') return t('logs.status.cancelled');
+    return status;
+  };
+
   const renderTableCard = () => {
     if (logs === null) {
-      return (
-        <Stack alignItems="center" sx={{ py: 5 }}>
-          <CircularProgress size={24} />
-        </Stack>
-      );
+      return <LoadingSpinner />;
     }
     if (logs.length === 0) {
       return <EmptyState message={t('logs.empty')} />;
@@ -84,50 +89,52 @@ export function OperationLogsPage() {
             </TableRow>
           </TableHead>
           <TableBody>
-            {logs.map((entry) => (
-              <TableRow key={entry.id} hover>
-                <TableCell sx={{ whiteSpace: 'nowrap' }}>
-                  {formatDateTime(entry.created_at)}
-                </TableCell>
-                <TableCell sx={{ whiteSpace: 'nowrap' }}>
-                  <Typography variant="body2" fontWeight={600}>
-                    {entry.actor_name || '—'}
-                  </Typography>
-                </TableCell>
-                <TableCell sx={{ whiteSpace: 'nowrap' }}>
-                  <Chip size="small" variant="outlined" label={formatLogAction(t, entry.action)} />
-                </TableCell>
-                <TableCell sx={{ whiteSpace: 'nowrap' }}>
-                  {entry.target_id ? <MonoBadge value={entry.target_id} /> : '—'}
-                </TableCell>
-                <TableCell sx={{ whiteSpace: 'nowrap' }}>
-                  <Chip
-                    size="small"
-                    color={LOG_STATUS_COLORS[entry.status] ?? 'default'}
-                    label={
-                      entry.status === 'queued' ||
-                      entry.status === 'running' ||
-                      entry.status === 'succeeded' ||
-                      entry.status === 'failed' ||
-                      entry.status === 'cancelled'
-                        ? t(`status.task.${entry.status}`)
-                        : entry.status
-                    }
-                  />
-                </TableCell>
-                <TableCell sx={{ maxWidth: 320 }}>
-                  {entry.detail ? (
-                    <Tooltip title={entry.detail}>
-                      <Typography variant="caption" color="text.secondary" noWrap display="block">
-                        {entry.detail}
-                      </Typography>
-                    </Tooltip>
-                  ) : (
-                    '—'
-                  )}
-                </TableCell>
-              </TableRow>
-            ))}
+            {logs.map((entry) => {
+              let actorLabel = entry.actor_name || '—';
+              if (entry.actor_name === 'system') {
+                actorLabel = t('logs.actorSystem');
+              }
+              return (
+                <TableRow key={entry.id} hover>
+                  <TableCell sx={{ whiteSpace: 'nowrap' }}>
+                    {formatDateTime(entry.created_at, locale)}
+                  </TableCell>
+                  <TableCell sx={{ whiteSpace: 'nowrap' }}>
+                    <Typography variant="body2" fontWeight={600}>
+                      {actorLabel}
+                    </Typography>
+                  </TableCell>
+                  <TableCell sx={{ whiteSpace: 'nowrap' }}>
+                    <Chip
+                      size="small"
+                      variant="outlined"
+                      label={formatLogAction(t, entry.action)}
+                    />
+                  </TableCell>
+                  <TableCell sx={{ maxWidth: 280 }}>
+                    {entry.target_id ? <MonoBadge value={entry.target_id} /> : '—'}
+                  </TableCell>
+                  <TableCell sx={{ whiteSpace: 'nowrap' }}>
+                    <Chip
+                      size="small"
+                      color={LOG_STATUS_COLORS[entry.status] ?? 'default'}
+                      label={formatLogStatus(entry.status)}
+                    />
+                  </TableCell>
+                  <TableCell sx={{ maxWidth: 320 }}>
+                    {entry.detail ? (
+                      <Tooltip title={entry.detail}>
+                        <Typography variant="caption" color="text.secondary" noWrap display="block">
+                          {entry.detail}
+                        </Typography>
+                      </Tooltip>
+                    ) : (
+                      '—'
+                    )}
+                  </TableCell>
+                </TableRow>
+              );
+            })}
           </TableBody>
         </Table>
       </TableContainer>
@@ -153,10 +160,17 @@ export function OperationLogsPage() {
 
       <FeedbackAlert error={error} onClearError={clearError} />
 
-      <Stack direction="row" spacing={2} sx={{ mb: 2, flexWrap: 'wrap' }} useFlexGap>
+      <Stack
+        direction="row"
+        spacing={2}
+        alignItems="center"
+        sx={{ mb: 2, flexWrap: 'wrap' }}
+        useFlexGap
+      >
         <TextField
           size="small"
           placeholder={t('logs.searchPlaceholder')}
+          slotProps={{ htmlInput: { 'aria-label': t('logs.searchAria') } }}
           value={query}
           onChange={(e) => setQuery(e.target.value)}
           sx={{ minWidth: 260 }}
@@ -171,7 +185,7 @@ export function OperationLogsPage() {
             <MenuItem value="">{t('common.all')}</MenuItem>
             {LOG_STATUSES.map((st) => (
               <MenuItem key={st} value={st}>
-                {t(`status.task.${st}`)}
+                {t(`logs.status.${st}`)}
               </MenuItem>
             ))}
           </Select>

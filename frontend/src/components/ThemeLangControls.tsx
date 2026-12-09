@@ -1,5 +1,5 @@
 import Stack from '@mui/material/Stack';
-import ToggleButton from '@mui/material/ToggleButton';
+import ToggleButton, { type ToggleButtonProps } from '@mui/material/ToggleButton';
 import ToggleButtonGroup from '@mui/material/ToggleButtonGroup';
 import Tooltip from '@mui/material/Tooltip';
 import DarkModeOutlinedIcon from '@mui/icons-material/DarkModeOutlined';
@@ -7,6 +7,16 @@ import LightModeOutlinedIcon from '@mui/icons-material/LightModeOutlined';
 import SettingsBrightnessOutlinedIcon from '@mui/icons-material/SettingsBrightnessOutlined';
 import { useI18n, type Locale } from '../i18n/context';
 import { useThemeMode, type ThemeMode } from '../theme/context';
+
+function TooltipToggleButton({ tooltip, ...props }: ToggleButtonProps & { tooltip: string }) {
+  return (
+    <Tooltip title={tooltip}>
+      <ToggleButton {...props} />
+    </Tooltip>
+  );
+}
+
+const CONTROL_BTN_SX = { height: 32, py: 0 } as const;
 
 export function ThemeLangControls() {
   const { locale, setLocale, t } = useI18n();
@@ -33,21 +43,30 @@ export function ThemeLangControls() {
         onChange={onThemeChange}
         aria-label={t('theme.label')}
       >
-        <ToggleButton value="light" aria-label={t('theme.light')}>
-          <Tooltip title={t('theme.light')}>
-            <LightModeOutlinedIcon fontSize="small" />
-          </Tooltip>
-        </ToggleButton>
-        <ToggleButton value="system" aria-label={t('theme.system')}>
-          <Tooltip title={t('theme.system')}>
-            <SettingsBrightnessOutlinedIcon fontSize="small" />
-          </Tooltip>
-        </ToggleButton>
-        <ToggleButton value="dark" aria-label={t('theme.dark')}>
-          <Tooltip title={t('theme.dark')}>
-            <DarkModeOutlinedIcon fontSize="small" />
-          </Tooltip>
-        </ToggleButton>
+        <TooltipToggleButton
+          value="light"
+          aria-label={t('theme.light')}
+          tooltip={t('theme.light')}
+          sx={CONTROL_BTN_SX}
+        >
+          <LightModeOutlinedIcon fontSize="small" />
+        </TooltipToggleButton>
+        <TooltipToggleButton
+          value="system"
+          aria-label={t('theme.system')}
+          tooltip={t('theme.system')}
+          sx={CONTROL_BTN_SX}
+        >
+          <SettingsBrightnessOutlinedIcon fontSize="small" />
+        </TooltipToggleButton>
+        <TooltipToggleButton
+          value="dark"
+          aria-label={t('theme.dark')}
+          tooltip={t('theme.dark')}
+          sx={CONTROL_BTN_SX}
+        >
+          <DarkModeOutlinedIcon fontSize="small" />
+        </TooltipToggleButton>
       </ToggleButtonGroup>
 
       <ToggleButtonGroup
@@ -57,10 +76,10 @@ export function ThemeLangControls() {
         onChange={onLocaleChange}
         aria-label={t('lang.label')}
       >
-        <ToggleButton value="en" aria-label={t('lang.en')} sx={{ px: 1.1, py: 0.5 }}>
+        <ToggleButton value="en" aria-label={t('lang.en')} sx={{ ...CONTROL_BTN_SX, px: 1.1 }}>
           {t('lang.shortEn')}
         </ToggleButton>
-        <ToggleButton value="zh" aria-label={t('lang.zh')} sx={{ px: 1.1, py: 0.5 }}>
+        <ToggleButton value="zh" aria-label={t('lang.zh')} sx={{ ...CONTROL_BTN_SX, px: 1.1 }}>
           {t('lang.shortZh')}
         </ToggleButton>
       </ToggleButtonGroup>

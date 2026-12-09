@@ -198,7 +198,7 @@ describe('hardware slot actions, task tracker dock, and operation logs', () => {
     await waitFor(() => {
       expect(loadPayload).toEqual({ slot: 1 });
     });
-    expect(await screen.findByLabelText('tracked-tasks-dock')).toBeInTheDocument();
+    expect(await screen.findByLabelText('Tracked tasks')).toBeInTheDocument();
     expect(screen.getByText('M0009KL5 → drive-0')).toBeInTheDocument();
 
     // Sync Hardware should also enqueue into the tracked task dock.
@@ -206,7 +206,7 @@ describe('hardware slot actions, task tracker dock, and operation logs', () => {
     expect(await screen.findByText('/dev/sg2')).toBeInTheDocument();
   });
 
-  it('renders operation logs on /logs', async () => {
+  it('renders operation logs on /logs with enqueued status and localized system actor', async () => {
     vi.spyOn(window.navigator, 'language', 'get').mockReturnValue('en-US');
     window.localStorage.setItem(API_KEY_STORAGE_KEY, 'oct_superadmin');
 
@@ -224,9 +224,20 @@ describe('hardware slot actions, task tracker dock, and operation logs', () => {
                 action: 'hardware.load',
                 target_type: 'drive',
                 target_id: 'drive-0',
-                status: 'succeeded',
+                status: 'enqueued',
                 detail: 'slot=1 tape=M0009KL5',
                 created_at: '2026-12-08T00:00:00Z',
+              },
+              {
+                id: 2,
+                actor_id: '',
+                actor_name: 'system',
+                action: 'task.archive',
+                target_type: 'task',
+                target_id: 'task-1',
+                status: 'failed',
+                detail: 'tape full',
+                created_at: '2026-12-08T00:01:00Z',
               },
             ],
           }),
@@ -238,6 +249,137 @@ describe('hardware slot actions, task tracker dock, and operation logs', () => {
     renderApp('/logs');
 
     expect(await screen.findByText('Queue Load Tape')).toBeInTheDocument();
+    expect(screen.getByText('Enqueued')).toBeInTheDocument();
+    expect(screen.getByText('System')).toBeInTheDocument();
     expect(screen.getByText('slot=1 tape=M0009KL5')).toBeInTheDocument();
+  });
+
+  it('hides Delete for online damaged tapes, confirms Mark Damaged, and restores full on Clear Damaged', async () => {
+    vi.spyOn(window.navigator, 'language', 'get').mockReturnValue('en-US');
+    window.localStorage.setItem(API_KEY_STORAGE_KEY, 'oct_superadmin');
+    const user = userEvent.setup();
+    const patchedStatuses: Array<{ tag: string; status: string }> = [];
+
+    const hwWithDamaged = {
+      ...hardwareFixture,
+      slots: [
+        {
+          address: 1,
+          full: true,
+          import_export: false,
+          volume_tag: 'ONLINE01L6',
+          media_type: 'L6',
+          unsupported: false,
+          capacity_bytes: 1_000_000,
+        },
+        {
+          address: 2,
+          full: true,
+          import_export: false,
+          volume_tag: 'ONLINE02L6',
+          media_type: 'L6',
+          unsupported: false,
+          capacity_bytes: 1_000_000,
+        },
+      ],
+      tapes: [
+        {
+          volume_tag: 'ONLINE01L6',
+          pool_id: 'p1',
+          pool_name: 'vm-backups',
+          pool_seq: 1,
+          media_type: 'L6',
+          status: 'damaged',
+          capacity_bytes: 1_000_000,
+          used_bytes: 1_000_000,
+          live_bytes: 1_000_000,
+          dead_bytes: 0,
+          next_file_number: 4,
+          location_type: 'slot',
+          location_address: 1,
+          available: false,
+          last_seen_at: '2026-12-08T00:00:00Z',
+          updated_at: '2026-12-08T00:00:00Z',
+        },
+        {
+          volume_tag: 'ONLINE02L6',
+          pool_id: 'p1',
+          pool_name: 'vm-backups',
+          pool_seq: 2,
+          media_type: 'L6',
+          status: 'writable',
+          capacity_bytes: 1_000_000,
+          used_bytes: 200_000,
+          live_bytes: 200_000,
+          dead_bytes: 0,
+          next_file_number: 2,
+          location_type: 'slot',
+          location_address: 2,
+          available: true,
+          last_seen_at: '2026-12-08T00:00:00Z',
+          updated_at: '2026-12-08T00:00:00Z',
+        },
+        {
+          volume_tag: 'OFFLINE9L6',
+          pool_id: 'p1',
+          pool_name: 'vm-backups',
+          pool_seq: 3,
+          media_type: 'L6',
+          status: 'offline',
+          capacity_bytes: 1_000_000,
+          used_bytes: 500_000,
+          live_bytes: 500_000,
+          dead_bytes: 0,
+          next_file_number: 3,
+          location_type: 'offline',
+          location_address: 0,
+          available: false,
+          last_seen_at: '2026-12-08T00:00:00Z',
+          updated_at: '2026-12-08T00:00:00Z',
+        },
+      ],
+    };
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
+      const url = String(input);
+      const method = init?.method ?? 'GET';
+      if (url.endsWith('/api/v1/auth/me')) return Promise.resolve(jsonResponse(superadminMe));
+      if (url.endsWith('/api/v1/hardware')) return Promise.resolve(jsonResponse(hwWithDamaged));
+      if (method === 'PATCH' && url.includes('/api/v1/tapes/')) {
+        const tag = url.split('/').pop() ?? '';
+        const body = JSON.parse(String(init?.body ?? '{}')) as { status: string };
+        patchedStatuses.push({ tag, status: body.status });
+        return Promise.resolve(jsonResponse({ volume_tag: tag, status: body.status }));
+      }
+      return Promise.resolve(jsonResponse({}, 404));
+    });
+
+    renderApp('/hardware');
+
+    expect(await screen.findByText('ONLINE01L6')).toBeInTheDocument();
+    const actionButtons = screen.getAllByRole('button', { name: 'More tape actions' });
+    expect(actionButtons).toHaveLength(3);
+
+    // 1. Online damaged tape: Delete must NOT be shown; Clear Damaged restores 'full'.
+    await user.click(actionButtons[0]!);
+    expect(screen.queryByRole('menuitem', { name: 'Delete' })).not.toBeInTheDocument();
+    await user.click(await screen.findByRole('menuitem', { name: 'Clear Damaged' }));
+    await waitFor(() => {
+      expect(patchedStatuses).toContainEqual({ tag: 'ONLINE01L6', status: 'full' });
+    });
+
+    // 2. Assigned writable tape: Mark Damaged must ask for confirmation first.
+    await user.click(actionButtons[1]!);
+    await user.click(await screen.findByRole('menuitem', { name: 'Mark Damaged' }));
+    expect(await screen.findByText('Mark Cartridge ONLINE02L6 as Damaged?')).toBeInTheDocument();
+    expect(patchedStatuses).not.toContainEqual({ tag: 'ONLINE02L6', status: 'damaged' });
+    await user.click(screen.getByRole('button', { name: 'Mark Damaged' }));
+    await waitFor(() => {
+      expect(patchedStatuses).toContainEqual({ tag: 'ONLINE02L6', status: 'damaged' });
+    });
+
+    // 3. Offline tape: Delete IS available in the overflow menu.
+    await user.click(actionButtons[2]!);
+    expect(await screen.findByRole('menuitem', { name: 'Delete' })).toBeInTheDocument();
   });
 });

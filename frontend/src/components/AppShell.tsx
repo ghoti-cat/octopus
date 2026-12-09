@@ -69,14 +69,18 @@ function SidebarNav({ onNavigate }: { onNavigate?: () => void }) {
 
   return (
     <Box sx={{ display: 'flex', flexDirection: 'column', height: '100%', width: 248 }}>
-      <Stack direction="row" spacing={1.125} alignItems="center" sx={{ px: 2.5, py: 2.25 }}>
+      <Stack direction="row" spacing={0.75} alignItems="center" sx={{ px: 2.5, py: 2 }}>
         <Box
           component="img"
           src="/favicon.svg"
           alt=""
           sx={{ width: 28, height: 28, flexShrink: 0, display: 'block' }}
         />
-        <Typography variant="h6" color="primary" sx={{ fontWeight: 800, letterSpacing: '-0.02em' }}>
+        <Typography
+          variant="h6"
+          color="primary"
+          sx={{ fontWeight: 800, letterSpacing: '-0.02em', lineHeight: 1 }}
+        >
           {t('app.name')}
         </Typography>
       </Stack>
@@ -117,19 +121,22 @@ function SidebarNav({ onNavigate }: { onNavigate?: () => void }) {
         })}
       </List>
       {me && (
-        <Box sx={{ p: 2, borderTop: 1, borderColor: 'divider' }}>
-          <Stack direction="row" spacing={0.75} alignItems="center" sx={{ mb: 0.75 }}>
-            <PersonOutlineIcon fontSize="small" color="action" />
-            <Typography variant="body2" fontWeight={600} noWrap>
-              {me.name}
-            </Typography>
+        <Box sx={{ px: 2, py: 1.5, borderTop: 1, borderColor: 'divider' }}>
+          <Stack direction="row" spacing={1} alignItems="center" justifyContent="space-between">
+            <Stack direction="row" spacing={0.75} alignItems="center" sx={{ minWidth: 0, flex: 1 }}>
+              <PersonOutlineIcon fontSize="small" color="action" sx={{ flexShrink: 0 }} />
+              <Typography variant="body2" fontWeight={600} noWrap title={me.name}>
+                {me.name}
+              </Typography>
+            </Stack>
+            <Chip
+              size="small"
+              color={isFullAccess ? 'primary' : 'default'}
+              variant="outlined"
+              label={isFullAccess ? t('auth.roleFull') : t('auth.roleScoped')}
+              sx={{ flexShrink: 0 }}
+            />
           </Stack>
-          <Chip
-            size="small"
-            color={isFullAccess ? 'primary' : 'default'}
-            variant="outlined"
-            label={isFullAccess ? t('auth.roleFull') : t('auth.roleScoped')}
-          />
         </Box>
       )}
     </Box>
@@ -184,7 +191,7 @@ export function AppShell({ children }: { children: ReactNode }) {
         >
           <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
             <IconButton
-              aria-label="menu"
+              aria-label={t('nav.openMenu')}
               onClick={() => setDrawerOpen(true)}
               sx={{ display: { xs: 'inline-flex', md: 'none' } }}
             >
@@ -192,7 +199,7 @@ export function AppShell({ children }: { children: ReactNode }) {
             </IconButton>
             <Stack
               direction="row"
-              spacing={0.875}
+              spacing={0.75}
               alignItems="center"
               sx={{ display: { xs: 'flex', md: 'none' } }}
             >
@@ -202,7 +209,11 @@ export function AppShell({ children }: { children: ReactNode }) {
                 alt=""
                 sx={{ width: 24, height: 24, flexShrink: 0, display: 'block' }}
               />
-              <Typography variant="subtitle1" color="primary" sx={{ fontWeight: 700 }}>
+              <Typography
+                variant="subtitle1"
+                color="primary"
+                sx={{ fontWeight: 700, lineHeight: 1 }}
+              >
                 {t('app.name')}
               </Typography>
             </Stack>
@@ -216,6 +227,7 @@ export function AppShell({ children }: { children: ReactNode }) {
                 onClick={signOut}
                 aria-label={t('auth.signOut')}
                 color="inherit"
+                sx={{ width: 32, height: 32 }}
               >
                 <LogoutIcon fontSize="small" />
               </IconButton>

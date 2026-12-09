@@ -1,25 +1,29 @@
 import { useCallback, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import Box from '@mui/material/Box';
 import Button from '@mui/material/Button';
 import Card from '@mui/material/Card';
 import CardContent from '@mui/material/CardContent';
 import Chip from '@mui/material/Chip';
-import CircularProgress from '@mui/material/CircularProgress';
 import FormControl from '@mui/material/FormControl';
 import InputLabel from '@mui/material/InputLabel';
 import MenuItem from '@mui/material/MenuItem';
 import Select from '@mui/material/Select';
 import Stack from '@mui/material/Stack';
+import ToggleButton from '@mui/material/ToggleButton';
+import ToggleButtonGroup from '@mui/material/ToggleButtonGroup';
 import Typography from '@mui/material/Typography';
 import RefreshIcon from '@mui/icons-material/Refresh';
 import { api, triggerTaskDownload } from '../api/client';
 import type { TaskStatus, TaskType } from '../api/types';
-import { FeedbackAlert } from '../components/FeedbackAlert';
+import { FeedbackAlert, LoadingSpinner } from '../components/FeedbackAlert';
 import { PageHeader } from '../components/PageHeader';
 import { TasksTable } from '../components/TasksTable';
 import { useI18n } from '../i18n/context';
 import { errorMessage } from '../utils/format';
 import { usePollingQuery } from '../utils/usePollingQuery';
+
+type TasksView = 'active' | 'history';
 
 const TASK_TYPES: TaskType[] = [
   'archive',
@@ -31,23 +35,41 @@ const TASK_TYPES: TaskType[] = [
   'sync_hardware',
 ];
 const ACTIVE_STATUSES: TaskStatus[] = ['queued', 'running'];
+const HISTORY_STATUSES: TaskStatus[] = ['succeeded', 'failed', 'cancelled'];
 
 export function TasksPage() {
   const { t } = useI18n();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const view: TasksView = searchParams.get('view') === 'history' ? 'history' : 'active';
   const [typeFilter, setTypeFilter] = useState<string>('');
   const [statusFilter, setStatusFilter] = useState<string>('');
   const [actionError, setActionError] = useState<string | null>(null);
+
+  const availableStatuses = view === 'history' ? HISTORY_STATUSES : ACTIVE_STATUSES;
+  const effectiveStatusFilter = availableStatuses.includes(statusFilter as TaskStatus)
+    ? statusFilter
+    : '';
+
+  const handleViewChange = (_: unknown, next: TasksView | null) => {
+    if (!next || next === view) return;
+    setStatusFilter('');
+    if (next === 'history') {
+      setSearchParams({ view: 'history' }, { replace: true });
+    } else {
+      setSearchParams({}, { replace: true });
+    }
+  };
 
   const fetchTasks = useCallback(
     (signal: AbortSignal) =>
       api.listTasks(
         {
           type: typeFilter || undefined,
-          status: statusFilter || undefined,
+          status: effectiveStatusFilter || undefined,
         },
         signal,
       ),
-    [typeFilter, statusFilter],
+    [typeFilter, effectiveStatusFilter],
   );
   const {
     data: tasks,
@@ -58,8 +80,10 @@ export function TasksPage() {
   } = usePollingQuery(fetchTasks, 3000);
   const error = actionError ?? pollError;
 
-  const activeTasks = (tasks ?? []).filter(
-    (tk) => tk.status === 'queued' || tk.status === 'running',
+  const visibleTasks = (tasks ?? []).filter((tk) =>
+    view === 'history'
+      ? tk.status === 'succeeded' || tk.status === 'failed' || tk.status === 'cancelled'
+      : tk.status === 'queued' || tk.status === 'running',
   );
   const readyDownloads = (tasks ?? []).filter((tk) => tk.download_ready);
 
@@ -105,7 +129,25 @@ export function TasksPage() {
         }}
       />
 
-      <Stack direction="row" spacing={2} sx={{ mb: 2, flexWrap: 'wrap' }} useFlexGap>
+      <Stack
+        direction="row"
+        spacing={2}
+        alignItems="center"
+        sx={{ mb: 2, flexWrap: 'wrap' }}
+        useFlexGap
+      >
+        <ToggleButtonGroup
+          size="small"
+          exclusive
+          value={view}
+          onChange={handleViewChange}
+          aria-label={t('tasks.title')}
+          sx={{ '& .MuiToggleButton-root': { height: 40, py: 0 } }}
+        >
+          <ToggleButton value="active">{t('tasks.viewActive')}</ToggleButton>
+          <ToggleButton value="history">{t('tasks.viewHistory')}</ToggleButton>
+        </ToggleButtonGroup>
+
         <FormControl size="small" sx={{ minWidth: 170 }}>
           <InputLabel>{t('tasks.filterType')}</InputLabel>
           <Select
@@ -126,11 +168,11 @@ export function TasksPage() {
           <InputLabel>{t('tasks.filterStatus')}</InputLabel>
           <Select
             label={t('tasks.filterStatus')}
-            value={statusFilter}
+            value={effectiveStatusFilter}
             onChange={(e) => setStatusFilter(e.target.value)}
           >
             <MenuItem value="">{t('common.all')}</MenuItem>
-            {ACTIVE_STATUSES.map((st) => (
+            {availableStatuses.map((st) => (
               <MenuItem key={st} value={st}>
                 {t(`status.task.${st}`)}
               </MenuItem>
@@ -142,20 +184,18 @@ export function TasksPage() {
       <Stack spacing={3}>
         <Card>
           {tasks === null ? (
-            <Stack alignItems="center" sx={{ py: 5 }}>
-              <CircularProgress size={24} />
-            </Stack>
+            <LoadingSpinner />
           ) : (
             <TasksTable
-              tasks={activeTasks}
-              emptyMessage={t('tasks.empty')}
+              tasks={visibleTasks}
+              emptyMessage={view === 'history' ? t('tasks.emptyHistory') : t('tasks.empty')}
               onDownload={(taskId) => void handleDownload(taskId)}
-              onCancel={(taskId) => void handleCancel(taskId)}
+              onCancel={view === 'active' ? (taskId) => void handleCancel(taskId) : undefined}
             />
           )}
         </Card>
 
-        {!statusFilter && readyDownloads.length > 0 && (
+        {view === 'active' && !effectiveStatusFilter && readyDownloads.length > 0 && (
           <Card>
             <CardContent>
               <Stack direction="row" spacing={1} alignItems="center" sx={{ mb: 1.5 }}>

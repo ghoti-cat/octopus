@@ -33,7 +33,7 @@ export function TasksTable({
   onDownload,
   onCancel,
 }: TasksTableProps) {
-  const { t } = useI18n();
+  const { locale, t } = useI18n();
 
   if (tasks.length === 0) {
     return <EmptyState message={emptyMessage} />;
@@ -68,7 +68,7 @@ export function TasksTable({
                   <TaskTypeChip type={task.type} />
                 </TableCell>
                 <TableCell>
-                  <Stack spacing={0.5}>
+                  <Stack spacing={0.5} alignItems="flex-start">
                     <MonoBadge
                       value={task.object_key || task.target_volume_tag || task.pool_name || task.id}
                     />
@@ -80,7 +80,7 @@ export function TasksTable({
                   </Stack>
                 </TableCell>
                 <TableCell sx={{ whiteSpace: 'nowrap' }}>
-                  <Stack spacing={0.5}>
+                  <Stack spacing={0.5} alignItems="flex-start">
                     <TaskStatusChip status={task.status} />
                     {!compact && task.error_message && (
                       <Tooltip title={task.error_message}>
@@ -131,7 +131,7 @@ export function TasksTable({
                 )}
                 {!compact && (
                   <TableCell sx={{ whiteSpace: 'nowrap' }}>
-                    {formatDateTime(task.created_at)}
+                    {formatDateTime(task.created_at, locale)}
                   </TableCell>
                 )}
                 <TableCell align="right" sx={{ whiteSpace: 'nowrap' }}>

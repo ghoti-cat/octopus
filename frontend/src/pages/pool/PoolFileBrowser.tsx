@@ -23,17 +23,15 @@ import CloudDownloadOutlinedIcon from '@mui/icons-material/CloudDownloadOutlined
 import CloudUploadOutlinedIcon from '@mui/icons-material/CloudUploadOutlined';
 import DeleteOutlineIcon from '@mui/icons-material/DeleteOutline';
 import FolderOutlinedIcon from '@mui/icons-material/FolderOutlined';
-import HourglassTopOutlinedIcon from '@mui/icons-material/HourglassTopOutlined';
 import InfoOutlinedIcon from '@mui/icons-material/InfoOutlined';
 import InsertDriveFileOutlinedIcon from '@mui/icons-material/InsertDriveFileOutlined';
 import RefreshIcon from '@mui/icons-material/Refresh';
-import WarningAmberIcon from '@mui/icons-material/WarningAmber';
 import { api, uploadPoolFile, type UploadHandle, type UploadProgress } from '../../api/client';
 import type { FileListResponse, FileRecord, FolderEntry, Task } from '../../api/types';
 import { useAuth } from '../../auth/context';
 import { ConfirmDialog } from '../../components/ConfirmDialog';
-import { EmptyState, FeedbackAlert } from '../../components/FeedbackAlert';
-import { FileStatusChip } from '../../components/StatusChip';
+import { EmptyState, FeedbackAlert, LoadingSpinner } from '../../components/FeedbackAlert';
+import { AvailabilityBadge, FileStatusChip } from '../../components/StatusChip';
 import { useI18n } from '../../i18n/context';
 import { useOnTaskFinished, useTaskTracker } from '../../tasks/context';
 import {
@@ -45,6 +43,7 @@ import {
   formatSpeed,
   splitBreadcrumbs,
 } from '../../utils/format';
+import { isAbortedError, localizedErrorMessage } from '../../utils/labels';
 import { FragmentDrawer } from './FragmentDrawer';
 import { UploadFileDialog } from './UploadFileDialog';
 
@@ -63,63 +62,8 @@ interface PoolFileBrowserProps {
   onNotify: (message: string, showTaskLink?: boolean) => void;
 }
 
-function AvailabilityBadge({ file }: { file: FileRecord }) {
-  const { t } = useI18n();
-  if (file.available) {
-    return <Chip size="small" color="success" variant="outlined" label={t('files.available')} />;
-  }
-  if (file.status === 'staging' || file.status === 'archiving') {
-    return (
-      <Tooltip title={t('files.pendingArchiveTooltip')}>
-        <Chip
-          size="small"
-          color="info"
-          variant="outlined"
-          icon={<HourglassTopOutlinedIcon />}
-          label={t('files.pendingArchive')}
-        />
-      </Tooltip>
-    );
-  }
-  if (file.status === 'failed') {
-    return (
-      <Tooltip title={t('files.archiveFailedTooltip')}>
-        <Chip
-          size="small"
-          color="error"
-          variant="outlined"
-          icon={<WarningAmberIcon />}
-          label={t('files.archiveFailed')}
-        />
-      </Tooltip>
-    );
-  }
-  const missingList = file.missing_volumes.join(', ');
-  const tooltip =
-    file.unavailable_reason === 'missing_fragments'
-      ? t('files.incompleteTooltip')
-      : t('files.unavailableTooltip', { volumes: missingList || '—' });
-  return (
-    <Tooltip title={tooltip}>
-      <Stack direction="row" spacing={0.5} alignItems="center" flexWrap="wrap">
-        <Chip
-          size="small"
-          color="error"
-          icon={<WarningAmberIcon />}
-          label={t('files.unavailable')}
-        />
-        {missingList && (
-          <Typography variant="caption" color="error.main">
-            {missingList}
-          </Typography>
-        )}
-      </Stack>
-    </Tooltip>
-  );
-}
-
 export function PoolFileBrowser({ poolName, onChanged, onNotify }: PoolFileBrowserProps) {
-  const { t } = useI18n();
+  const { locale, t } = useI18n();
   const { canWritePool } = useAuth();
   const { trackTask } = useTaskTracker();
   const canWrite = canWritePool(poolName);
@@ -200,7 +144,9 @@ export function PoolFileBrowser({ poolName, onChanged, onNotify }: PoolFileBrows
         uploadedCount += 1;
         lastKey = objectKey;
       } catch (err: unknown) {
-        setError(errorMessage(err));
+        if (!isAbortedError(err)) {
+          setError(localizedErrorMessage(err, t));
+        }
         break;
       } finally {
         dropHandleRef.current = null;
@@ -209,7 +155,11 @@ export function PoolFileBrowser({ poolName, onChanged, onNotify }: PoolFileBrows
 
     setDropUpload(null);
     if (uploadedCount > 0) {
-      onNotify(t('upload.queued', { key: lastKey }), true);
+      const msg =
+        uploadedCount === 1
+          ? t('upload.queued', { key: lastKey })
+          : t('upload.queuedMultiple', { count: uploadedCount });
+      onNotify(msg, true);
       await loadFiles();
       onChanged();
     }
@@ -296,6 +246,180 @@ export function PoolFileBrowser({ poolName, onChanged, onNotify }: PoolFileBrows
   const files = listing?.files ?? [];
   const currentFolderLabel = prefix ? `/${prefix}` : t('files.root');
 
+  const renderBrowserCard = () => {
+    if (listing === null && loading) {
+      return <LoadingSpinner />;
+    }
+    if (folders.length === 0 && files.length === 0) {
+      return <EmptyState message={t('files.empty')} />;
+    }
+    return (
+      <TableContainer sx={{ overflowX: 'auto' }}>
+        <Table size="small">
+          <TableHead>
+            <TableRow>
+              <TableCell>{t('files.col.name')}</TableCell>
+              <TableCell align="right">{t('files.col.size')}</TableCell>
+              <TableCell align="right">{t('files.col.fragments')}</TableCell>
+              <TableCell>{t('files.col.availability')}</TableCell>
+              <TableCell>{t('files.col.storedAt')}</TableCell>
+              <TableCell align="right">{t('common.actions')}</TableCell>
+            </TableRow>
+          </TableHead>
+          <TableBody>
+            {folders.map((folder) => (
+              <TableRow key={folder.prefix} hover>
+                <TableCell>
+                  <Stack direction="row" spacing={1} alignItems="center">
+                    <Link
+                      component="button"
+                      type="button"
+                      underline="hover"
+                      onClick={() => setPrefix(folder.prefix)}
+                      sx={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: 1,
+                        fontWeight: 600,
+                        textAlign: 'left',
+                        overflowWrap: 'anywhere',
+                      }}
+                    >
+                      <FolderOutlinedIcon fontSize="small" color="primary" />
+                      <span>{folder.name}/</span>
+                    </Link>
+                    <Chip
+                      size="small"
+                      variant="outlined"
+                      label={t('files.folderSummary', { count: folder.file_count })}
+                    />
+                  </Stack>
+                </TableCell>
+                <TableCell align="right" sx={{ whiteSpace: 'nowrap' }}>
+                  {formatBytes(folder.total_bytes)}
+                </TableCell>
+                <TableCell align="right">—</TableCell>
+                <TableCell>—</TableCell>
+                <TableCell>—</TableCell>
+                <TableCell align="right" sx={{ whiteSpace: 'nowrap' }}>
+                  {canWrite && (
+                    <Tooltip title={t('common.delete')}>
+                      <IconButton
+                        size="small"
+                        color="error"
+                        aria-label={`${t('common.delete')} ${folder.prefix}`}
+                        onClick={() => setDeleteTarget({ kind: 'folder', folder })}
+                      >
+                        <DeleteOutlineIcon fontSize="small" />
+                      </IconButton>
+                    </Tooltip>
+                  )}
+                </TableCell>
+              </TableRow>
+            ))}
+
+            {files.map((file) => (
+              <TableRow key={file.id} hover>
+                <TableCell sx={{ minWidth: 220, maxWidth: 420 }}>
+                  <Stack direction="row" spacing={1} alignItems="center">
+                    <InsertDriveFileOutlinedIcon
+                      fontSize="small"
+                      color="action"
+                      sx={{ flexShrink: 0 }}
+                    />
+                    <Typography
+                      variant="body2"
+                      sx={{
+                        fontWeight: 500,
+                        overflowWrap: 'anywhere',
+                        wordBreak: 'break-word',
+                      }}
+                    >
+                      {search.trim() ? file.object_key : basenameOfKey(file.object_key, prefix)}
+                    </Typography>
+                    <FileStatusChip status={file.status} />
+                  </Stack>
+                </TableCell>
+                <TableCell align="right" sx={{ whiteSpace: 'nowrap' }}>
+                  <Typography variant="body2" sx={{ fontVariantNumeric: 'tabular-nums' }}>
+                    {formatBytes(file.size_bytes)}
+                  </Typography>
+                  {file.compression &&
+                    file.status === 'stored' &&
+                    file.stored_size_bytes !== undefined &&
+                    file.stored_size_bytes > 0 &&
+                    file.stored_size_bytes !== file.size_bytes && (
+                      <Typography
+                        variant="caption"
+                        color="text.secondary"
+                        display="block"
+                        sx={{ fontVariantNumeric: 'tabular-nums' }}
+                      >
+                        {t('files.compressedSize', {
+                          value: formatBytes(file.stored_size_bytes),
+                        })}
+                        {file.size_bytes > 0 && file.stored_size_bytes < file.size_bytes
+                          ? ` · ${(file.size_bytes / file.stored_size_bytes).toFixed(2)}x`
+                          : ''}
+                      </Typography>
+                    )}
+                </TableCell>
+                <TableCell align="right" sx={{ whiteSpace: 'nowrap' }}>
+                  {file.fragment_count}
+                </TableCell>
+                <TableCell sx={{ whiteSpace: 'nowrap' }}>
+                  <AvailabilityBadge file={file} />
+                </TableCell>
+                <TableCell sx={{ whiteSpace: 'nowrap' }}>
+                  {formatDateTime(file.stored_at ?? file.created_at, locale)}
+                </TableCell>
+                <TableCell align="right" sx={{ whiteSpace: 'nowrap' }}>
+                  <Stack direction="row" spacing={0.5} justifyContent="flex-end">
+                    <Tooltip title={t('files.inspect')}>
+                      <IconButton
+                        size="small"
+                        aria-label={`${t('files.inspect')} ${file.object_key}`}
+                        onClick={() => setInspectFileId(file.id)}
+                      >
+                        <InfoOutlinedIcon fontSize="small" />
+                      </IconButton>
+                    </Tooltip>
+                    <Tooltip title={t('files.restoreTooltip')}>
+                      <span tabIndex={!file.available || file.status !== 'stored' ? 0 : undefined}>
+                        <Button
+                          size="small"
+                          variant="outlined"
+                          startIcon={<CloudDownloadOutlinedIcon fontSize="small" />}
+                          aria-label={`${t('files.restore')} ${file.object_key}`}
+                          disabled={!file.available || file.status !== 'stored'}
+                          onClick={() => void handleRestore(file)}
+                        >
+                          {t('files.restore')}
+                        </Button>
+                      </span>
+                    </Tooltip>
+                    {canWrite && (
+                      <Tooltip title={t('common.delete')}>
+                        <IconButton
+                          size="small"
+                          color="error"
+                          aria-label={`${t('common.delete')} ${file.object_key}`}
+                          onClick={() => setDeleteTarget({ kind: 'file', file })}
+                        >
+                          <DeleteOutlineIcon fontSize="small" />
+                        </IconButton>
+                      </Tooltip>
+                    )}
+                  </Stack>
+                </TableCell>
+              </TableRow>
+            ))}
+          </TableBody>
+        </Table>
+      </TableContainer>
+    );
+  };
+
   return (
     <Box
       data-testid="file-browser-dropzone"
@@ -310,9 +434,9 @@ export function PoolFileBrowser({ poolName, onChanged, onNotify }: PoolFileBrows
         justifyContent="space-between"
         alignItems={{ xs: 'stretch', md: 'center' }}
         spacing={1.5}
-        sx={{ mb: 2 }}
+        sx={{ minHeight: 40, mb: 2 }}
       >
-        <Breadcrumbs aria-label="folder-breadcrumbs">
+        <Breadcrumbs aria-label={t('files.breadcrumbsAria')} sx={{ lineHeight: 1.4 }}>
           <Link
             component="button"
             type="button"
@@ -341,19 +465,24 @@ export function PoolFileBrowser({ poolName, onChanged, onNotify }: PoolFileBrows
           })}
         </Breadcrumbs>
 
-        <Stack direction="row" spacing={1} alignItems="center">
+        <Stack direction="row" spacing={1} alignItems="center" flexWrap="wrap" useFlexGap>
           <TextField
             size="small"
             placeholder={t('files.searchPlaceholder')}
+            slotProps={{ htmlInput: { 'aria-label': t('files.searchAria') } }}
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            sx={{ minWidth: 220 }}
+            sx={{
+              width: { xs: '100%', sm: 220 },
+              '& .MuiInputBase-root': { height: 36 },
+            }}
           />
           <Button
             variant="outlined"
             startIcon={<RefreshIcon />}
             onClick={() => void loadFiles()}
             disabled={loading}
+            sx={{ height: 36 }}
           >
             {t('common.refresh')}
           </Button>
@@ -363,6 +492,7 @@ export function PoolFileBrowser({ poolName, onChanged, onNotify }: PoolFileBrows
               startIcon={<CloudUploadOutlinedIcon />}
               disabled={Boolean(dropUpload)}
               onClick={() => setUploadOpen(true)}
+              sx={{ height: 36 }}
             >
               {t('files.uploadButton')}
             </Button>
@@ -379,17 +509,33 @@ export function PoolFileBrowser({ poolName, onChanged, onNotify }: PoolFileBrows
         >
           <Stack spacing={1}>
             <Stack direction="row" justifyContent="space-between" alignItems="center" spacing={1}>
-              <Typography variant="body2" fontWeight={600} noWrap>
-                {t('files.dropUploading', {
+              <Typography
+                variant="body2"
+                fontWeight={600}
+                noWrap
+                title={dropUpload.name}
+                sx={{ minWidth: 0, flex: 1 }}
+              >
+                {t('files.dropUploadingFile', {
                   name: dropUpload.name,
                   index: dropUpload.index,
                   total: dropUpload.total,
-                  loaded: formatBytes(dropUpload.progress.loaded),
-                  totalBytes: formatBytes(dropUpload.progress.total),
-                  speed: formatSpeed(dropUpload.progress.speedBps),
                 })}
               </Typography>
-              <Button size="small" color="warning" onClick={handleCancelDropUpload}>
+              <Typography
+                variant="caption"
+                color="text.secondary"
+                sx={{ flexShrink: 0, fontVariantNumeric: 'tabular-nums' }}
+              >
+                {formatBytes(dropUpload.progress.loaded)} / {formatBytes(dropUpload.progress.total)}{' '}
+                · {formatSpeed(dropUpload.progress.speedBps)}
+              </Typography>
+              <Button
+                size="small"
+                color="warning"
+                onClick={handleCancelDropUpload}
+                sx={{ flexShrink: 0 }}
+              >
                 {t('upload.cancelUpload')}
               </Button>
             </Stack>
@@ -429,176 +575,7 @@ export function PoolFileBrowser({ poolName, onChanged, onNotify }: PoolFileBrows
           </Box>
         )}
 
-        <Card>
-          {!loading && folders.length === 0 && files.length === 0 ? (
-            <EmptyState message={t('files.empty')} />
-          ) : (
-            <TableContainer sx={{ overflowX: 'auto' }}>
-              <Table size="small">
-                <TableHead>
-                  <TableRow>
-                    <TableCell>{t('files.col.name')}</TableCell>
-                    <TableCell align="right">{t('files.col.size')}</TableCell>
-                    <TableCell align="right">{t('files.col.fragments')}</TableCell>
-                    <TableCell>{t('files.col.availability')}</TableCell>
-                    <TableCell>{t('files.col.storedAt')}</TableCell>
-                    <TableCell align="right">{t('common.actions')}</TableCell>
-                  </TableRow>
-                </TableHead>
-                <TableBody>
-                  {folders.map((folder) => (
-                    <TableRow key={folder.prefix} hover>
-                      <TableCell>
-                        <Stack direction="row" spacing={1} alignItems="center">
-                          <Link
-                            component="button"
-                            type="button"
-                            underline="hover"
-                            onClick={() => setPrefix(folder.prefix)}
-                            sx={{
-                              display: 'inline-flex',
-                              alignItems: 'center',
-                              gap: 1,
-                              fontWeight: 600,
-                              textAlign: 'left',
-                              overflowWrap: 'anywhere',
-                            }}
-                          >
-                            <FolderOutlinedIcon fontSize="small" color="primary" />
-                            <span>{folder.name}/</span>
-                          </Link>
-                          <Chip
-                            size="small"
-                            variant="outlined"
-                            label={t('files.folderSummary', { count: folder.file_count })}
-                          />
-                        </Stack>
-                      </TableCell>
-                      <TableCell align="right" sx={{ whiteSpace: 'nowrap' }}>
-                        {formatBytes(folder.total_bytes)}
-                      </TableCell>
-                      <TableCell align="right">—</TableCell>
-                      <TableCell>—</TableCell>
-                      <TableCell>—</TableCell>
-                      <TableCell align="right" sx={{ whiteSpace: 'nowrap' }}>
-                        {canWrite && (
-                          <Tooltip title={t('common.delete')}>
-                            <IconButton
-                              size="small"
-                              color="error"
-                              aria-label={`${t('common.delete')} ${folder.prefix}`}
-                              onClick={() => setDeleteTarget({ kind: 'folder', folder })}
-                            >
-                              <DeleteOutlineIcon fontSize="small" />
-                            </IconButton>
-                          </Tooltip>
-                        )}
-                      </TableCell>
-                    </TableRow>
-                  ))}
-
-                  {files.map((file) => (
-                    <TableRow key={file.id} hover>
-                      <TableCell sx={{ maxWidth: 420 }}>
-                        <Stack direction="row" spacing={1} alignItems="center">
-                          <InsertDriveFileOutlinedIcon
-                            fontSize="small"
-                            color="action"
-                            sx={{ flexShrink: 0 }}
-                          />
-                          <Typography
-                            variant="body2"
-                            sx={{
-                              fontWeight: 500,
-                              overflowWrap: 'anywhere',
-                              wordBreak: 'break-word',
-                            }}
-                          >
-                            {search.trim()
-                              ? file.object_key
-                              : basenameOfKey(file.object_key, prefix)}
-                          </Typography>
-                          <FileStatusChip status={file.status} />
-                        </Stack>
-                      </TableCell>
-                      <TableCell align="right" sx={{ whiteSpace: 'nowrap' }}>
-                        <Typography variant="body2" sx={{ fontVariantNumeric: 'tabular-nums' }}>
-                          {formatBytes(file.size_bytes)}
-                        </Typography>
-                        {file.compression &&
-                          file.status === 'stored' &&
-                          file.stored_size_bytes !== undefined &&
-                          file.stored_size_bytes > 0 && (
-                            <Typography
-                              variant="caption"
-                              color="text.secondary"
-                              display="block"
-                              sx={{ fontVariantNumeric: 'tabular-nums' }}
-                            >
-                              {t('files.compressedSize', {
-                                value: formatBytes(file.stored_size_bytes),
-                              })}
-                              {file.size_bytes > 0 && file.stored_size_bytes < file.size_bytes
-                                ? ` · ${(file.size_bytes / file.stored_size_bytes).toFixed(2)}x`
-                                : ''}
-                            </Typography>
-                          )}
-                      </TableCell>
-                      <TableCell align="right" sx={{ whiteSpace: 'nowrap' }}>
-                        {file.fragment_count}
-                      </TableCell>
-                      <TableCell sx={{ whiteSpace: 'nowrap' }}>
-                        <AvailabilityBadge file={file} />
-                      </TableCell>
-                      <TableCell sx={{ whiteSpace: 'nowrap' }}>
-                        {formatDateTime(file.stored_at ?? file.created_at)}
-                      </TableCell>
-                      <TableCell align="right" sx={{ whiteSpace: 'nowrap' }}>
-                        <Stack direction="row" spacing={0.5} justifyContent="flex-end">
-                          <Tooltip title={t('files.inspect')}>
-                            <IconButton
-                              size="small"
-                              aria-label={`${t('files.inspect')} ${file.object_key}`}
-                              onClick={() => setInspectFileId(file.id)}
-                            >
-                              <InfoOutlinedIcon fontSize="small" />
-                            </IconButton>
-                          </Tooltip>
-                          <Tooltip title={t('files.restoreTooltip')}>
-                            <span>
-                              <Button
-                                size="small"
-                                variant="outlined"
-                                startIcon={<CloudDownloadOutlinedIcon fontSize="small" />}
-                                aria-label={`${t('files.restore')} ${file.object_key}`}
-                                disabled={!file.available || file.status !== 'stored'}
-                                onClick={() => void handleRestore(file)}
-                              >
-                                {t('files.restore')}
-                              </Button>
-                            </span>
-                          </Tooltip>
-                          {canWrite && (
-                            <Tooltip title={t('common.delete')}>
-                              <IconButton
-                                size="small"
-                                color="error"
-                                aria-label={`${t('common.delete')} ${file.object_key}`}
-                                onClick={() => setDeleteTarget({ kind: 'file', file })}
-                              >
-                                <DeleteOutlineIcon fontSize="small" />
-                              </IconButton>
-                            </Tooltip>
-                          )}
-                        </Stack>
-                      </TableCell>
-                    </TableRow>
-                  ))}
-                </TableBody>
-              </Table>
-            </TableContainer>
-          )}
-        </Card>
+        <Card>{renderBrowserCard()}</Card>
       </Box>
 
       <UploadFileDialog

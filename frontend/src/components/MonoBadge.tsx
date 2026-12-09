@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { alpha } from '@mui/material/styles';
 import Box from '@mui/material/Box';
 import IconButton from '@mui/material/IconButton';
 import Tooltip from '@mui/material/Tooltip';
@@ -50,36 +51,35 @@ export function MonoBadge({
     }, 1500);
   };
 
-  const colorMap = {
-    neutral: { bg: 'action.hover', fg: 'text.primary', border: 'divider' },
-    primary: { bg: 'primary.main', fg: 'primary.contrastText', border: 'primary.main' },
-    warning: { bg: 'warning.light', fg: 'warning.contrastText', border: 'warning.main' },
-    error: { bg: 'error.light', fg: 'error.contrastText', border: 'error.main' },
-  } as const;
-
-  const colors = colorMap[tone];
-
   return (
     <Box
       component="span"
-      sx={{
-        display: 'inline-flex',
-        alignItems: 'center',
-        gap: 0.5,
-        maxWidth: '100%',
-        px: 0.9,
-        py: 0.25,
-        borderRadius: 1,
-        border: 1,
-        borderColor: colors.border,
-        bgcolor: tone === 'neutral' ? colors.bg : undefined,
-        color: tone === 'neutral' ? colors.fg : `${tone}.main`,
-        fontFamily: MONO_FONT_FAMILY,
-        fontSize: '0.78rem',
-        fontWeight: 600,
-        lineHeight: 1.4,
-        overflowWrap: 'anywhere',
-        wordBreak: 'break-all',
+      sx={(theme) => {
+        const isNeutral = tone === 'neutral';
+        const paletteTone = isNeutral ? null : theme.palette[tone];
+        let fg = theme.palette.text.primary;
+        if (paletteTone) {
+          fg = theme.palette.mode === 'light' ? paletteTone.dark : paletteTone.main;
+        }
+        return {
+          display: 'inline-flex',
+          alignItems: 'center',
+          gap: 0.5,
+          maxWidth: '100%',
+          px: 0.9,
+          py: 0.25,
+          borderRadius: 1,
+          border: 1,
+          borderColor: paletteTone ? alpha(paletteTone.main, 0.35) : theme.palette.divider,
+          bgcolor: paletteTone ? alpha(paletteTone.main, 0.12) : theme.palette.action.hover,
+          color: fg,
+          fontFamily: MONO_FONT_FAMILY,
+          fontSize: '0.78rem',
+          fontWeight: 600,
+          lineHeight: 1.4,
+          overflowWrap: 'anywhere',
+          wordBreak: 'break-all',
+        };
       }}
     >
       {prefix && (

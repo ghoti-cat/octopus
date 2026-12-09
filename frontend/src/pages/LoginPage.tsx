@@ -61,7 +61,7 @@ export function LoginPage() {
           alignItems: 'center',
         }}
       >
-        <Stack direction="row" spacing={1.125} alignItems="center">
+        <Stack direction="row" spacing={0.75} alignItems="center">
           <Box
             component="img"
             src="/favicon.svg"
@@ -71,7 +71,7 @@ export function LoginPage() {
           <Typography
             variant="h6"
             color="primary"
-            sx={{ fontWeight: 800, letterSpacing: '-0.02em' }}
+            sx={{ fontWeight: 800, letterSpacing: '-0.02em', lineHeight: 1 }}
           >
             {t('app.name')}
           </Typography>
@@ -89,7 +89,7 @@ export function LoginPage() {
         }}
       >
         <Card sx={{ width: '100%', maxWidth: 440 }}>
-          <CardContent sx={{ p: 3.5 }}>
+          <CardContent sx={{ p: 3.5, '&:last-child': { pb: 3.5 } }}>
             <Stack spacing={2.5}>
               <Stack direction="row" spacing={1.25} alignItems="center">
                 <LockOutlinedIcon color="primary" />

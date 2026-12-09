@@ -1,7 +1,7 @@
 import { createTheme, type PaletteMode, type Theme } from '@mui/material/styles';
 
 export const MONO_FONT_FAMILY =
-  "'JetBrains Mono', 'Fira Code', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace";
+  "'Noto Sans Mono', 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace";
 
 export function createOctopusTheme(mode: PaletteMode): Theme {
   const isDark = mode === 'dark';
@@ -19,12 +19,15 @@ export function createOctopusTheme(mode: PaletteMode): Theme {
       },
       warning: {
         main: isDark ? '#fbbf24' : '#d97706',
+        dark: isDark ? '#f59e0b' : '#b45309',
       },
       error: {
         main: isDark ? '#f87171' : '#dc2626',
+        dark: isDark ? '#ef4444' : '#b91c1c',
       },
       success: {
         main: isDark ? '#34d399' : '#059669',
+        dark: isDark ? '#10b981' : '#047857',
       },
       background: {
         default: isDark ? '#0e0b16' : '#f7f5fa',
@@ -36,7 +39,8 @@ export function createOctopusTheme(mode: PaletteMode): Theme {
       borderRadius: 10,
     },
     typography: {
-      fontFamily: "'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif",
+      fontFamily:
+        "'Noto Sans', 'Noto Sans SC', -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', sans-serif",
       h4: { fontWeight: 700, letterSpacing: '-0.02em' },
       h5: { fontWeight: 700, letterSpacing: '-0.015em' },
       h6: { fontWeight: 600, letterSpacing: '-0.01em' },
@@ -57,6 +61,16 @@ export function createOctopusTheme(mode: PaletteMode): Theme {
       },
       MuiCard: {
         defaultProps: { variant: 'outlined' },
+      },
+      MuiCardContent: {
+        styleOverrides: {
+          root: {
+            padding: 16,
+            '&:last-child': {
+              paddingBottom: 16,
+            },
+          },
+        },
       },
       MuiTableCell: {
         styleOverrides: {

@@ -1,5 +1,6 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import Alert from '@mui/material/Alert';
+import Box from '@mui/material/Box';
 import Button from '@mui/material/Button';
 import Dialog from '@mui/material/Dialog';
 import DialogActions from '@mui/material/DialogActions';
@@ -102,36 +103,58 @@ export function PoolFormDialog({ open, editing, onClose, onSaved }: PoolFormDial
               minRows={2}
               fullWidth
             />
-            <div>
-              <FormControlLabel
-                control={
-                  <Switch
-                    checked={compression}
-                    onChange={(e) => setCompression(e.target.checked)}
-                    disabled={saving}
-                  />
-                }
-                label={t('pools.form.compressionLabel')}
-              />
-              <Typography variant="caption" color="text.secondary" display="block" sx={{ pl: 1 }}>
-                {t('pools.form.compressionHelp')}
-              </Typography>
-            </div>
-            <div>
-              <FormControlLabel
-                control={
-                  <Switch
-                    checked={autoEvict}
-                    onChange={(e) => setAutoEvict(e.target.checked)}
-                    disabled={saving}
-                  />
-                }
-                label={t('pools.form.evictLabel')}
-              />
-              <Typography variant="caption" color="text.secondary" display="block" sx={{ pl: 1 }}>
-                {t('pools.form.evictHelp')}
-              </Typography>
-            </div>
+            <FormControlLabel
+              sx={{ alignItems: 'flex-start', m: 0 }}
+              control={
+                <Switch
+                  checked={compression}
+                  onChange={(e) => setCompression(e.target.checked)}
+                  disabled={saving}
+                  sx={{ mt: -0.5 }}
+                />
+              }
+              label={
+                <Box>
+                  <Typography variant="body2" sx={{ fontWeight: 600, lineHeight: 1.35 }}>
+                    {t('pools.form.compressionLabel')}
+                  </Typography>
+                  <Typography
+                    variant="caption"
+                    color="text.secondary"
+                    display="block"
+                    sx={{ mt: 0.25, lineHeight: 1.4 }}
+                  >
+                    {t('pools.form.compressionHelp')}
+                  </Typography>
+                </Box>
+              }
+            />
+            <FormControlLabel
+              sx={{ alignItems: 'flex-start', m: 0 }}
+              control={
+                <Switch
+                  checked={autoEvict}
+                  onChange={(e) => setAutoEvict(e.target.checked)}
+                  disabled={saving}
+                  sx={{ mt: -0.5 }}
+                />
+              }
+              label={
+                <Box>
+                  <Typography variant="body2" sx={{ fontWeight: 600, lineHeight: 1.35 }}>
+                    {t('pools.form.evictLabel')}
+                  </Typography>
+                  <Typography
+                    variant="caption"
+                    color="text.secondary"
+                    display="block"
+                    sx={{ mt: 0.25, lineHeight: 1.4 }}
+                  >
+                    {t('pools.form.evictHelp')}
+                  </Typography>
+                </Box>
+              }
+            />
             {!editing && (
               <div>
                 <Typography variant="subtitle2" sx={{ mb: 0.5 }}>

@@ -88,7 +88,7 @@ export function CapacityBar({
     if (!showOriginal || logicalLiveBytes === undefined) {
       return t('poolDetail.stat.live', { value: formatBytes(liveBytes) });
     }
-    if (ratio > 0) {
+    if (ratio > 1) {
       return t('poolDetail.stat.liveCompressed', {
         used: formatBytes(liveBytes),
         original: formatBytes(logicalLiveBytes),
@@ -158,8 +158,17 @@ export function CapacityBar({
           <LegendDot color="warning.main" />
           <Typography
             variant="caption"
-            color={deadBytes > 0 ? 'warning.main' : 'text.secondary'}
-            sx={{ fontWeight: deadBytes > 0 ? 600 : 400, fontVariantNumeric: 'tabular-nums' }}
+            sx={(theme) => {
+              const warningColor =
+                theme.palette.mode === 'light'
+                  ? theme.palette.warning.dark
+                  : theme.palette.warning.main;
+              return {
+                color: deadBytes > 0 ? warningColor : theme.palette.text.secondary,
+                fontWeight: deadBytes > 0 ? 600 : 400,
+                fontVariantNumeric: 'tabular-nums',
+              };
+            }}
           >
             {t('poolDetail.stat.dead', { value: formatBytes(deadBytes) })}
           </Typography>

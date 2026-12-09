@@ -2,6 +2,7 @@ import { Link as RouterLink } from 'react-router-dom';
 import Alert from '@mui/material/Alert';
 import Box from '@mui/material/Box';
 import Button from '@mui/material/Button';
+import CircularProgress from '@mui/material/CircularProgress';
 import IconButton from '@mui/material/IconButton';
 import Stack from '@mui/material/Stack';
 import Typography from '@mui/material/Typography';
@@ -70,5 +71,13 @@ export function EmptyState({ message }: { message: string }) {
         {message}
       </Typography>
     </Box>
+  );
+}
+
+export function LoadingSpinner() {
+  return (
+    <Stack alignItems="center" sx={{ py: 5 }}>
+      <CircularProgress size={24} />
+    </Stack>
   );
 }

@@ -11,9 +11,28 @@ import {
 
 const MAX_TRACKED_TASKS = 8;
 const POLL_INTERVAL_MS = 1500;
+const AUTO_DISMISS_MS = 30_000;
 
 function isActiveStatus(status: TaskStatus): boolean {
   return status === 'queued' || status === 'running';
+}
+
+function shouldAutoDismiss(task: Task): boolean {
+  if (task.status === 'cancelled') return true;
+  return task.status === 'succeeded' && !task.download_ready;
+}
+
+function isExpiredAutoDismiss(item: TrackedTaskItem, now: number): boolean {
+  return (
+    shouldAutoDismiss(item.task) &&
+    item.finishedAtMs !== undefined &&
+    now - item.finishedAtMs >= AUTO_DISMISS_MS
+  );
+}
+
+function pruneExpired(prev: TrackedTaskItem[]): TrackedTaskItem[] {
+  const now = Date.now();
+  return prev.filter((item) => !isExpiredAutoDismiss(item, now));
 }
 
 function defaultTaskLabel(task: Task): string {
@@ -33,6 +52,7 @@ function loadStoredItems(): TrackedTaskItem[] {
     if (!raw) return [];
     const parsed = JSON.parse(raw) as unknown;
     if (!Array.isArray(parsed)) return [];
+    const now = Date.now();
     return parsed
       .filter(
         (entry): entry is TrackedTaskItem =>
@@ -43,6 +63,18 @@ function loadStoredItems(): TrackedTaskItem[] {
           typeof (entry as TrackedTaskItem).task === 'object' &&
           (entry as TrackedTaskItem).task !== null,
       )
+      .map((entry) => {
+        const storedFinished =
+          typeof entry.finishedAtMs === 'number' ? entry.finishedAtMs : undefined;
+        const finishedAtMs = shouldAutoDismiss(entry.task) ? (storedFinished ?? now) : undefined;
+        return {
+          id: entry.id,
+          label: entry.label,
+          task: entry.task,
+          ...(finishedAtMs !== undefined ? { finishedAtMs } : {}),
+        };
+      })
+      .filter((item) => !isExpiredAutoDismiss(item, now))
       .slice(0, MAX_TRACKED_TASKS);
   } catch {
     return [];
@@ -78,13 +110,19 @@ function mergePolledTasks(
     if (isActiveStatus(item.task.status) && !isActiveStatus(fresh.status)) {
       newlyFinished.push(fresh);
     }
-    next.push({ ...item, task: fresh });
+    const finishedAtMs = shouldAutoDismiss(fresh) ? (item.finishedAtMs ?? Date.now()) : undefined;
+    next.push({
+      id: item.id,
+      label: item.label,
+      task: fresh,
+      ...(finishedAtMs !== undefined ? { finishedAtMs } : {}),
+    });
   }
   return { next, newlyFinished };
 }
 
 export function TaskTrackerProvider({ children }: { children: ReactNode }) {
-  const { me } = useAuth();
+  const { me, loading } = useAuth();
   const [items, setItems] = useState<TrackedTaskItem[]>(() => loadStoredItems());
   const listenersRef = useRef<Set<TaskFinishedListener>>(new Set());
   const itemsRef = useRef(items);
@@ -96,11 +134,11 @@ export function TaskTrackerProvider({ children }: { children: ReactNode }) {
 
   // Clear client-side tracked tasks when signing out.
   useEffect(() => {
-    if (!me) {
+    if (!loading && !me) {
       setItems([]);
       saveStoredItems([]);
     }
-  }, [me]);
+  }, [me, loading]);
 
   const notifyFinished = useCallback((task: Task) => {
     for (const listener of listenersRef.current) {
@@ -111,8 +149,18 @@ export function TaskTrackerProvider({ children }: { children: ReactNode }) {
   const trackTask = useCallback((task: Task, label?: string) => {
     const resolvedLabel = label?.trim() || defaultTaskLabel(task);
     setItems((prev) => {
+      const existing = prev.find((item) => item.id === task.id);
+      const finishedAtMs = shouldAutoDismiss(task)
+        ? (existing?.finishedAtMs ?? Date.now())
+        : undefined;
       const filtered = prev.filter((item) => item.id !== task.id);
-      return [{ id: task.id, label: resolvedLabel, task }, ...filtered].slice(0, MAX_TRACKED_TASKS);
+      const entry: TrackedTaskItem = {
+        id: task.id,
+        label: resolvedLabel,
+        task,
+        ...(finishedAtMs !== undefined ? { finishedAtMs } : {}),
+      };
+      return [entry, ...filtered].slice(0, MAX_TRACKED_TASKS);
     });
   }, []);
 
@@ -130,6 +178,27 @@ export function TaskTrackerProvider({ children }: { children: ReactNode }) {
       listenersRef.current.delete(listener);
     };
   }, []);
+
+  useEffect(() => {
+    let nextDeadline: number | null = null;
+    for (const item of items) {
+      if (!shouldAutoDismiss(item.task) || item.finishedAtMs === undefined) continue;
+      const deadline = item.finishedAtMs + AUTO_DISMISS_MS;
+      if (nextDeadline === null || deadline < nextDeadline) {
+        nextDeadline = deadline;
+      }
+    }
+    if (nextDeadline === null) return undefined;
+
+    const delay = Math.max(0, nextDeadline - Date.now());
+    const timer = window.setTimeout(() => {
+      setItems(pruneExpired);
+    }, delay);
+
+    return () => {
+      window.clearTimeout(timer);
+    };
+  }, [items]);
 
   const hasActive = items.some((item) => isActiveStatus(item.task.status));
 

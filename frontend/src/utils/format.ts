@@ -24,7 +24,7 @@ export function formatSpeed(bytesPerSec: number | undefined | null): string {
   return `${formatBytes(bytesPerSec)}/s`;
 }
 
-export function formatDateTime(iso: string | undefined | null): string {
+export function formatDateTime(iso: string | undefined | null, locale?: 'en' | 'zh'): string {
   if (!iso) {
     return '—';
   }
@@ -32,7 +32,13 @@ export function formatDateTime(iso: string | undefined | null): string {
   if (Number.isNaN(parsed.getTime())) {
     return iso;
   }
-  return parsed.toLocaleString(undefined, {
+  let bcp47: string | undefined;
+  if (locale === 'zh') {
+    bcp47 = 'zh-CN';
+  } else if (locale === 'en') {
+    bcp47 = 'en-US';
+  }
+  return parsed.toLocaleString(bcp47, {
     year: 'numeric',
     month: '2-digit',
     day: '2-digit',

@@ -18,7 +18,7 @@ import CloseIcon from '@mui/icons-material/Close';
 import { api } from '../../api/client';
 import type { FileRecord } from '../../api/types';
 import { MonoBadge } from '../../components/MonoBadge';
-import { FileStatusChip } from '../../components/StatusChip';
+import { AvailabilityBadge, FileStatusChip } from '../../components/StatusChip';
 import { useI18n } from '../../i18n/context';
 import { errorMessage, formatBytes, shortHash } from '../../utils/format';
 
@@ -61,15 +61,16 @@ export function FragmentDrawer({ poolName, fileId, onClose }: FragmentDrawerProp
     };
   }, [poolName, fileId]);
 
-  const renderAvailabilityChip = (rec: FileRecord) => {
-    if (rec.available) {
-      return <Chip size="small" color="success" label={t('files.available')} />;
+  const unavailableWarning = (() => {
+    if (!detail || detail.available) return null;
+    if (detail.unavailable_reason === 'missing_fragments') {
+      return t('files.incompleteTooltip');
     }
-    if (rec.status === 'staging' || rec.status === 'archiving') {
-      return <Chip size="small" color="info" label={t('files.pendingArchive')} />;
+    if (detail.missing_volumes.length > 0) {
+      return t('files.unavailableTooltip', { volumes: detail.missing_volumes.join(', ') });
     }
-    return <Chip size="small" color="error" label={t('files.unavailable')} />;
-  };
+    return null;
+  })();
 
   return (
     <Drawer
@@ -164,15 +165,13 @@ export function FragmentDrawer({ poolName, fileId, onClose }: FragmentDrawerProp
               <Typography variant="caption" color="text.secondary" display="block">
                 {t('fragments.availability')}
               </Typography>
-              <Box sx={{ mt: 0.5 }}>{renderAvailabilityChip(detail)}</Box>
+              <Box sx={{ mt: 0.5 }}>
+                <AvailabilityBadge file={detail} showMissingVolumes={false} />
+              </Box>
             </Box>
           </Stack>
 
-          {!detail.available && detail.missing_volumes.length > 0 && (
-            <Alert severity="warning">
-              {t('files.unavailableTooltip', { volumes: detail.missing_volumes.join(', ') })}
-            </Alert>
-          )}
+          {unavailableWarning && <Alert severity="warning">{unavailableWarning}</Alert>}
 
           <Box>
             <Typography variant="caption" color="text.secondary" display="block">
@@ -233,6 +232,7 @@ export function FragmentDrawer({ poolName, fileId, onClose }: FragmentDrawerProp
                         <MonoBadge
                           value={frag.fragment_sha256}
                           display={shortHash(frag.fragment_sha256)}
+                          copyable={Boolean(frag.fragment_sha256)}
                         />
                       </TableCell>
                     </TableRow>

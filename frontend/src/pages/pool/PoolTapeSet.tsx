@@ -70,29 +70,32 @@ export function PoolTapeSet({ poolName, tapes, onChanged, onNotify }: PoolTapeSe
   return (
     <Box>
       <Stack
-        direction={{ xs: 'column', sm: 'row' }}
+        direction={{ xs: 'column', md: 'row' }}
         justifyContent="space-between"
-        alignItems={{ xs: 'flex-start', sm: 'center' }}
+        alignItems={{ xs: 'stretch', md: 'center' }}
         spacing={1.5}
-        sx={{ mb: 2 }}
+        sx={{ minHeight: 40, mb: 2 }}
       >
-        <Box>
-          <Typography variant="subtitle1">{t('poolTapes.title')}</Typography>
-          <Typography variant="caption" color="text.secondary">
-            {t('poolTapes.subtitle')}
-          </Typography>
-        </Box>
+        <Typography variant="subtitle1" sx={{ lineHeight: 1.4 }}>
+          {t('poolTapes.title')}
+        </Typography>
         {isFullAccess && (
-          <Stack direction="row" spacing={1}>
+          <Stack direction="row" spacing={1} alignItems="center" flexWrap="wrap" useFlexGap>
             <Button
               variant="outlined"
               startIcon={<AutoFixHighOutlinedIcon />}
               onClick={() => setReorgOpen(true)}
               disabled={ordered.length === 0}
+              sx={{ height: 36 }}
             >
               {t('poolTapes.reorganizeButton')}
             </Button>
-            <Button variant="contained" startIcon={<AddIcon />} onClick={() => setAddOpen(true)}>
+            <Button
+              variant="contained"
+              startIcon={<AddIcon />}
+              onClick={() => setAddOpen(true)}
+              sx={{ height: 36 }}
+            >
               {t('poolTapes.addButton')}
             </Button>
           </Stack>
@@ -100,6 +103,11 @@ export function PoolTapeSet({ poolName, tapes, onChanged, onNotify }: PoolTapeSe
       </Stack>
 
       <Card>
+        <Box sx={{ px: 2, py: 1.25, borderBottom: 1, borderColor: 'divider' }}>
+          <Typography variant="caption" color="text.secondary" display="block">
+            {t('poolTapes.subtitle')}
+          </Typography>
+        </Box>
         {ordered.length === 0 ? (
           <EmptyState message={t('poolTapes.empty')} />
         ) : (

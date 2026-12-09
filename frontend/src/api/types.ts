@@ -95,6 +95,8 @@ export interface StagingStats {
 export interface TapeCounts {
   total: number;
   usable: number;
+  assigned: number;
+  idle: number;
   unsupported: number;
   offline: number;
 }

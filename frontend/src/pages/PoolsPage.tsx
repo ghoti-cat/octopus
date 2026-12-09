@@ -24,7 +24,7 @@ import type { Pool } from '../api/types';
 import { useAuth } from '../auth/context';
 import { CapacityBar } from '../components/CapacityBar';
 import { ConfirmDialog } from '../components/ConfirmDialog';
-import { EmptyState, FeedbackAlert } from '../components/FeedbackAlert';
+import { EmptyState, FeedbackAlert, LoadingSpinner } from '../components/FeedbackAlert';
 import { PageHeader } from '../components/PageHeader';
 import { useI18n } from '../i18n/context';
 import { errorMessage } from '../utils/format';
@@ -72,6 +72,123 @@ export function PoolsPage() {
     }
   };
 
+  const renderPoolsCard = () => {
+    if (loading && pools.length === 0) {
+      return <LoadingSpinner />;
+    }
+    if (pools.length === 0) {
+      return <EmptyState message={isFullAccess ? t('overview.noPools') : t('pools.empty')} />;
+    }
+    return (
+      <TableContainer sx={{ overflowX: 'auto' }}>
+        <Table size="small">
+          <TableHead>
+            <TableRow>
+              <TableCell>{t('pools.col.name')}</TableCell>
+              <TableCell>{t('pools.col.policies')}</TableCell>
+              <TableCell align="right">{t('pools.col.tapes')}</TableCell>
+              <TableCell align="right">{t('pools.col.files')}</TableCell>
+              <TableCell sx={{ minWidth: 240 }}>{t('pools.col.capacity')}</TableCell>
+              {isFullAccess && <TableCell align="right">{t('common.actions')}</TableCell>}
+            </TableRow>
+          </TableHead>
+          <TableBody>
+            {pools.map((pool) => (
+              <TableRow key={pool.id} hover>
+                <TableCell sx={{ maxWidth: 280 }}>
+                  <Link
+                    component={RouterLink}
+                    to={`/pools/${encodeURIComponent(pool.name)}`}
+                    underline="hover"
+                    sx={{ fontWeight: 700, overflowWrap: 'anywhere' }}
+                  >
+                    {pool.name}
+                  </Link>
+                  {pool.description && (
+                    <Typography
+                      variant="caption"
+                      color="text.secondary"
+                      display="block"
+                      sx={{ overflowWrap: 'anywhere' }}
+                    >
+                      {pool.description}
+                    </Typography>
+                  )}
+                </TableCell>
+                <TableCell>
+                  {pool.compression || pool.auto_evict_oldest ? (
+                    <Stack direction="row" spacing={0.75} flexWrap="wrap" useFlexGap>
+                      {pool.compression && (
+                        <Chip
+                          size="small"
+                          variant="filled"
+                          color="primary"
+                          label={t('pools.policy.compression')}
+                        />
+                      )}
+                      {pool.auto_evict_oldest && (
+                        <Chip
+                          size="small"
+                          variant="filled"
+                          color="warning"
+                          label={t('pools.policy.autoEvict')}
+                        />
+                      )}
+                    </Stack>
+                  ) : (
+                    '—'
+                  )}
+                </TableCell>
+                <TableCell align="right" sx={{ whiteSpace: 'nowrap' }}>
+                  {pool.tape_count}
+                </TableCell>
+                <TableCell align="right" sx={{ whiteSpace: 'nowrap' }}>
+                  {pool.file_count}
+                </TableCell>
+                <TableCell sx={{ minWidth: 240 }}>
+                  <CapacityBar
+                    liveBytes={pool.live_bytes}
+                    usedBytes={pool.used_bytes}
+                    logicalLiveBytes={pool.logical_live_bytes}
+                    deadBytes={pool.dead_bytes}
+                    totalBytes={pool.total_capacity_bytes}
+                    compact
+                  />
+                </TableCell>
+                {isFullAccess && (
+                  <TableCell align="right" sx={{ whiteSpace: 'nowrap' }}>
+                    <Tooltip title={t('common.edit')}>
+                      <IconButton
+                        size="small"
+                        aria-label={t('common.edit')}
+                        onClick={() => {
+                          setEditing(pool);
+                          setDialogOpen(true);
+                        }}
+                      >
+                        <EditOutlinedIcon fontSize="small" />
+                      </IconButton>
+                    </Tooltip>
+                    <Tooltip title={t('common.delete')}>
+                      <IconButton
+                        size="small"
+                        color="error"
+                        aria-label={t('common.delete')}
+                        onClick={() => setDeleteTarget(pool)}
+                      >
+                        <DeleteOutlineIcon fontSize="small" />
+                      </IconButton>
+                    </Tooltip>
+                  </TableCell>
+                )}
+              </TableRow>
+            ))}
+          </TableBody>
+        </Table>
+      </TableContainer>
+    );
+  };
+
   return (
     <Box>
       <PageHeader
@@ -105,105 +222,7 @@ export function PoolsPage() {
 
       <FeedbackAlert error={error} onClearError={() => setError(null)} />
 
-      <Card>
-        {!loading && pools.length === 0 ? (
-          <EmptyState message={t('pools.empty')} />
-        ) : (
-          <TableContainer sx={{ overflowX: 'auto' }}>
-            <Table>
-              <TableHead>
-                <TableRow>
-                  <TableCell>{t('pools.col.name')}</TableCell>
-                  <TableCell>{t('pools.col.policies')}</TableCell>
-                  <TableCell align="right">{t('pools.col.tapes')}</TableCell>
-                  <TableCell align="right">{t('pools.col.files')}</TableCell>
-                  <TableCell sx={{ minWidth: 240 }}>{t('pools.col.capacity')}</TableCell>
-                  {isFullAccess && <TableCell align="right">{t('common.actions')}</TableCell>}
-                </TableRow>
-              </TableHead>
-              <TableBody>
-                {pools.map((pool) => (
-                  <TableRow key={pool.id} hover>
-                    <TableCell sx={{ whiteSpace: 'nowrap' }}>
-                      <Link
-                        component={RouterLink}
-                        to={`/pools/${encodeURIComponent(pool.name)}`}
-                        underline="hover"
-                        sx={{ fontWeight: 700 }}
-                      >
-                        {pool.name}
-                      </Link>
-                      {pool.description && (
-                        <Typography variant="caption" color="text.secondary" display="block">
-                          {pool.description}
-                        </Typography>
-                      )}
-                    </TableCell>
-                    <TableCell>
-                      <Stack direction="row" spacing={0.75} flexWrap="wrap" useFlexGap>
-                        <Chip
-                          size="small"
-                          variant={pool.compression ? 'filled' : 'outlined'}
-                          color={pool.compression ? 'primary' : 'default'}
-                          label={t('pools.policy.compression')}
-                        />
-                        <Chip
-                          size="small"
-                          variant={pool.auto_evict_oldest ? 'filled' : 'outlined'}
-                          color={pool.auto_evict_oldest ? 'warning' : 'default'}
-                          label={t('pools.policy.autoEvict')}
-                        />
-                      </Stack>
-                    </TableCell>
-                    <TableCell align="right" sx={{ whiteSpace: 'nowrap' }}>
-                      {pool.tape_count}
-                    </TableCell>
-                    <TableCell align="right" sx={{ whiteSpace: 'nowrap' }}>
-                      {pool.file_count}
-                    </TableCell>
-                    <TableCell sx={{ minWidth: 240 }}>
-                      <CapacityBar
-                        liveBytes={pool.live_bytes}
-                        usedBytes={pool.used_bytes}
-                        logicalLiveBytes={pool.logical_live_bytes}
-                        deadBytes={pool.dead_bytes}
-                        totalBytes={pool.total_capacity_bytes}
-                        compact
-                      />
-                    </TableCell>
-                    {isFullAccess && (
-                      <TableCell align="right" sx={{ whiteSpace: 'nowrap' }}>
-                        <Tooltip title={t('common.edit')}>
-                          <IconButton
-                            size="small"
-                            aria-label={t('common.edit')}
-                            onClick={() => {
-                              setEditing(pool);
-                              setDialogOpen(true);
-                            }}
-                          >
-                            <EditOutlinedIcon fontSize="small" />
-                          </IconButton>
-                        </Tooltip>
-                        <Tooltip title={t('common.delete')}>
-                          <IconButton
-                            size="small"
-                            color="error"
-                            aria-label={t('common.delete')}
-                            onClick={() => setDeleteTarget(pool)}
-                          >
-                            <DeleteOutlineIcon fontSize="small" />
-                          </IconButton>
-                        </Tooltip>
-                      </TableCell>
-                    )}
-                  </TableRow>
-                ))}
-              </TableBody>
-            </Table>
-          </TableContainer>
-        )}
-      </Card>
+      <Card>{renderPoolsCard()}</Card>
 
       <PoolFormDialog
         open={dialogOpen}

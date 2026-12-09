@@ -1,5 +1,7 @@
+import { ApiError } from '../api/client';
 import type { TapeLocationType } from '../api/types';
 import type { TranslationKey } from '../i18n/en';
+import { errorMessage } from './format';
 
 type TranslateFn = (key: TranslationKey, vars?: Record<string, string | number>) => string;
 
@@ -117,4 +119,17 @@ export function formatLogAction(t: TranslateFn, action: string): string {
     return t(key);
   }
   return action || '—';
+}
+
+export function isAbortedError(err: unknown): boolean {
+  return err instanceof ApiError && err.code === 'aborted';
+}
+
+export function localizedErrorMessage(err: unknown, t: TranslateFn): string {
+  if (err instanceof ApiError) {
+    if (err.code === 'network_error') return t('upload.error.network');
+    if (err.code === 'invalid_json') return t('upload.error.invalidResponse');
+    if (err.code === 'aborted') return t('upload.error.aborted');
+  }
+  return errorMessage(err);
 }

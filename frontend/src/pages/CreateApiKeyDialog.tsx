@@ -62,9 +62,12 @@ export function CreateApiKeyDialog({ open, pools, onClose, onCreated }: CreateAp
     });
   };
 
+  const hasSelectedPermission = Object.values(matrix).some((d) => d.can_read || d.can_write);
+  const canSubmit = Boolean(name.trim()) && (role === 'full_access' || hasSelectedPermission);
+
   const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (!name.trim()) return;
+    if (!canSubmit) return;
     setSubmitting(true);
     setError(null);
     try {
@@ -183,6 +186,12 @@ export function CreateApiKeyDialog({ open, pools, onClose, onCreated }: CreateAp
                             <Checkbox
                               size="small"
                               checked={draft.can_read}
+                              inputProps={{
+                                'aria-label': t('keys.form.poolPermAria', {
+                                  pool: pool.name,
+                                  perm: t('keys.form.read'),
+                                }),
+                              }}
                               onChange={(e) => setPoolFlag(pool.id, 'can_read', e.target.checked)}
                             />
                           </TableCell>
@@ -190,6 +199,12 @@ export function CreateApiKeyDialog({ open, pools, onClose, onCreated }: CreateAp
                             <Checkbox
                               size="small"
                               checked={draft.can_write}
+                              inputProps={{
+                                'aria-label': t('keys.form.poolPermAria', {
+                                  pool: pool.name,
+                                  perm: t('keys.form.write'),
+                                }),
+                              }}
                               onChange={(e) => setPoolFlag(pool.id, 'can_write', e.target.checked)}
                             />
                           </TableCell>
@@ -198,6 +213,16 @@ export function CreateApiKeyDialog({ open, pools, onClose, onCreated }: CreateAp
                     })}
                   </TableBody>
                 </Table>
+                {!hasSelectedPermission && (
+                  <Typography
+                    variant="caption"
+                    color="text.secondary"
+                    display="block"
+                    sx={{ mt: 0.75 }}
+                  >
+                    {t('keys.form.permissionRequired')}
+                  </Typography>
+                )}
               </div>
             )}
           </Stack>
@@ -206,7 +231,7 @@ export function CreateApiKeyDialog({ open, pools, onClose, onCreated }: CreateAp
           <Button onClick={onClose} disabled={submitting}>
             {t('common.cancel')}
           </Button>
-          <Button type="submit" variant="contained" disabled={submitting || !name.trim()}>
+          <Button type="submit" variant="contained" disabled={submitting || !canSubmit}>
             {t('common.create')}
           </Button>
         </DialogActions>

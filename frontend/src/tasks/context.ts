@@ -7,6 +7,7 @@ export interface TrackedTaskItem {
   id: string;
   label: string;
   task: Task;
+  finishedAtMs?: number;
 }
 
 export type TaskFinishedListener = (task: Task) => void;

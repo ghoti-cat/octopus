@@ -138,7 +138,11 @@ export function ReorganizeDialog({ open, poolName, onClose, onStarted }: Reorgan
                 sx={{
                   display: 'grid',
                   gap: 1.5,
-                  gridTemplateColumns: { xs: '1fr', sm: 'repeat(2, 1fr)', md: 'repeat(4, 1fr)' },
+                  gridTemplateColumns: {
+                    xs: '1fr',
+                    sm: 'repeat(2, minmax(0, 1fr))',
+                    md: 'repeat(4, minmax(0, 1fr))',
+                  },
                   gridAutoRows: '1fr',
                 }}
               >
@@ -146,32 +150,46 @@ export function ReorganizeDialog({ open, poolName, onClose, onStarted }: Reorgan
                   {
                     label: t('reorg.strategy'),
                     value: formatStrategyLabel(t, plan.strategy),
-                    color: undefined,
+                    tone: 'default' as const,
                   },
                   {
                     label: t('reorg.bytesToMove'),
                     value: formatBytes(plan.estimated_bytes_to_move),
-                    color: undefined,
+                    tone: 'default' as const,
                   },
                   {
                     label: t('reorg.bytesReclaimed'),
                     value: formatBytes(plan.estimated_bytes_reclaimed),
-                    color: 'success.main',
+                    tone: 'success' as const,
                   },
                   {
                     label: t('reorg.blankFreed'),
                     value: String(plan.blank_tapes_freed),
-                    color: 'primary.main',
+                    tone: 'primary' as const,
                   },
                 ].map((metric) => (
                   <Box
                     key={metric.label}
-                    sx={{ p: 1.5, border: 1, borderColor: 'divider', borderRadius: 1 }}
+                    sx={{ p: 1.5, border: 1, borderColor: 'divider', borderRadius: 1, minWidth: 0 }}
                   >
                     <Typography variant="caption" color="text.secondary">
                       {metric.label}
                     </Typography>
-                    <Typography variant="subtitle2" color={metric.color} sx={{ mt: 0.25 }}>
+                    <Typography
+                      variant="subtitle2"
+                      sx={(theme) => {
+                        let color: string | undefined;
+                        if (metric.tone === 'success') {
+                          color =
+                            theme.palette.mode === 'light'
+                              ? theme.palette.success.dark
+                              : theme.palette.success.main;
+                        } else if (metric.tone === 'primary') {
+                          color = theme.palette.primary.main;
+                        }
+                        return { mt: 0.25, color };
+                      }}
+                    >
                       {metric.value}
                     </Typography>
                   </Box>

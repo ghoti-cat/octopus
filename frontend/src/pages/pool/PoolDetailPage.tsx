@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Link as RouterLink, useParams } from 'react-router-dom';
+import { useParams } from 'react-router-dom';
 import Alert from '@mui/material/Alert';
 import Box from '@mui/material/Box';
 import Button from '@mui/material/Button';
@@ -10,7 +10,6 @@ import Stack from '@mui/material/Stack';
 import Tab from '@mui/material/Tab';
 import Tabs from '@mui/material/Tabs';
 import Typography from '@mui/material/Typography';
-import ArrowBackIcon from '@mui/icons-material/ArrowBack';
 import AutoFixHighOutlinedIcon from '@mui/icons-material/AutoFixHighOutlined';
 import EditOutlinedIcon from '@mui/icons-material/EditOutlined';
 import RefreshIcon from '@mui/icons-material/Refresh';
@@ -18,7 +17,7 @@ import { api } from '../../api/client';
 import type { PoolDetailResponse, Task } from '../../api/types';
 import { useAuth } from '../../auth/context';
 import { CapacityBar } from '../../components/CapacityBar';
-import { FeedbackAlert } from '../../components/FeedbackAlert';
+import { FeedbackAlert, LoadingSpinner } from '../../components/FeedbackAlert';
 import { PageHeader } from '../../components/PageHeader';
 import { useI18n } from '../../i18n/context';
 import { useOnTaskFinished, useTaskTracker } from '../../tasks/context';
@@ -94,11 +93,9 @@ export function PoolDetailPage() {
       <PageHeader
         title={pool?.name ?? decodedName}
         subtitle={pool?.description || undefined}
+        backLink={{ to: '/pools', label: t('common.back') }}
         actions={
           <>
-            <Button component={RouterLink} to="/pools" variant="text" startIcon={<ArrowBackIcon />}>
-              {t('common.back')}
-            </Button>
             <Button
               variant="outlined"
               startIcon={<RefreshIcon />}
@@ -144,98 +141,108 @@ export function PoolDetailPage() {
         </Alert>
       )}
 
-      {pool && (
-        <Card sx={{ mb: 3 }}>
-          <CardContent>
-            <Stack
-              direction={{ xs: 'column', md: 'row' }}
-              justifyContent="space-between"
-              alignItems={{ xs: 'flex-start', md: 'center' }}
-              spacing={2}
-            >
-              <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap alignItems="center">
-                <Chip
-                  size="small"
-                  color={pool.compression ? 'primary' : 'default'}
-                  variant={pool.compression ? 'filled' : 'outlined'}
-                  label={`${t('pools.policy.compression')}: ${
-                    pool.compression ? t('common.enabled') : t('common.disabled')
-                  }`}
-                />
-                <Chip
-                  size="small"
-                  color={pool.auto_evict_oldest ? 'warning' : 'default'}
-                  variant={pool.auto_evict_oldest ? 'filled' : 'outlined'}
-                  label={`${t('pools.policy.autoEvict')}: ${
-                    pool.auto_evict_oldest ? t('common.enabled') : t('common.disabled')
-                  }`}
-                />
-                <Typography variant="body2" color="text.secondary" sx={{ ml: 1 }}>
-                  {pool.tape_count} {t('pools.col.tapes')} · {pool.file_count}{' '}
-                  {t('pools.col.files')}
-                </Typography>
-              </Stack>
-
-              <Stack
-                direction={{ xs: 'column', sm: 'row' }}
-                spacing={1.5}
-                alignItems={{ xs: 'stretch', sm: 'center' }}
-                sx={{ width: { xs: '100%', md: 'auto' } }}
-              >
-                <Box sx={{ minWidth: 240, width: { xs: '100%', sm: 300 } }}>
-                  <CapacityBar
-                    liveBytes={pool.live_bytes}
-                    usedBytes={pool.used_bytes}
-                    logicalLiveBytes={pool.logical_live_bytes}
-                    deadBytes={pool.dead_bytes}
-                    totalBytes={pool.total_capacity_bytes}
-                  />
-                </Box>
-                {isFullAccess && pool.dead_bytes > 0 && (
-                  <Button
-                    size="small"
-                    variant="outlined"
-                    color="warning"
-                    startIcon={<AutoFixHighOutlinedIcon />}
-                    onClick={() => setReorgOpen(true)}
-                  >
-                    {t('poolDetail.reorgShortcut')}
-                  </Button>
-                )}
-              </Stack>
-            </Stack>
-          </CardContent>
+      {!detail && loading ? (
+        <Card>
+          <LoadingSpinner />
         </Card>
-      )}
-
-      <Box sx={{ borderBottom: 1, borderColor: 'divider', mb: 2.5 }}>
-        <Tabs value={tab} onChange={(_, next: 'files' | 'tapes') => setTab(next)}>
-          <Tab value="files" label={t('poolDetail.tab.files')} />
-          <Tab
-            value="tapes"
-            label={
-              <Stack direction="row" spacing={0.75} alignItems="center">
-                <span>{t('poolDetail.tab.tapes')}</span>
-                <Chip size="small" variant="outlined" label={detail?.tapes.length ?? 0} />
-              </Stack>
-            }
-          />
-        </Tabs>
-      </Box>
-
-      {tab === 'files' ? (
-        <PoolFileBrowser
-          poolName={decodedName}
-          onChanged={() => void load()}
-          onNotify={handleNotify}
-        />
       ) : (
-        <PoolTapeSet
-          poolName={decodedName}
-          tapes={detail?.tapes ?? []}
-          onChanged={() => void load()}
-          onNotify={handleNotify}
-        />
+        <>
+          {pool && (
+            <Card sx={{ mb: 3 }}>
+              <CardContent>
+                <Stack
+                  direction={{ xs: 'column', md: 'row' }}
+                  justifyContent="space-between"
+                  alignItems={{ xs: 'flex-start', md: 'center' }}
+                  spacing={2}
+                >
+                  <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap alignItems="center">
+                    <Chip
+                      size="small"
+                      color={pool.compression ? 'primary' : 'default'}
+                      variant={pool.compression ? 'filled' : 'outlined'}
+                      label={t('pools.policy.compressionState', {
+                        state: pool.compression ? t('common.enabled') : t('common.disabled'),
+                      })}
+                    />
+                    <Chip
+                      size="small"
+                      color={pool.auto_evict_oldest ? 'warning' : 'default'}
+                      variant={pool.auto_evict_oldest ? 'filled' : 'outlined'}
+                      label={t('pools.policy.autoEvictState', {
+                        state: pool.auto_evict_oldest ? t('common.enabled') : t('common.disabled'),
+                      })}
+                    />
+                    <Typography variant="body2" color="text.secondary" sx={{ lineHeight: 1.4 }}>
+                      {t('pools.countsSummary', {
+                        tapes: pool.tape_count,
+                        files: pool.file_count,
+                      })}
+                    </Typography>
+                  </Stack>
+
+                  <Stack
+                    direction={{ xs: 'column', sm: 'row' }}
+                    spacing={1.5}
+                    alignItems={{ xs: 'stretch', sm: 'center' }}
+                    sx={{ width: { xs: '100%', md: 'auto' } }}
+                  >
+                    <Box sx={{ minWidth: 240, width: { xs: '100%', sm: 300 } }}>
+                      <CapacityBar
+                        liveBytes={pool.live_bytes}
+                        usedBytes={pool.used_bytes}
+                        logicalLiveBytes={pool.logical_live_bytes}
+                        deadBytes={pool.dead_bytes}
+                        totalBytes={pool.total_capacity_bytes}
+                      />
+                    </Box>
+                    {isFullAccess && pool.dead_bytes > 0 && (
+                      <Button
+                        size="small"
+                        variant="outlined"
+                        color="warning"
+                        startIcon={<AutoFixHighOutlinedIcon />}
+                        onClick={() => setReorgOpen(true)}
+                      >
+                        {t('poolDetail.reorgShortcut')}
+                      </Button>
+                    )}
+                  </Stack>
+                </Stack>
+              </CardContent>
+            </Card>
+          )}
+
+          <Box sx={{ borderBottom: 1, borderColor: 'divider', mb: 2.5 }}>
+            <Tabs value={tab} onChange={(_, next: 'files' | 'tapes') => setTab(next)}>
+              <Tab value="files" label={t('poolDetail.tab.files')} />
+              <Tab
+                value="tapes"
+                label={
+                  <Stack direction="row" spacing={0.75} alignItems="center">
+                    <span>{t('poolDetail.tab.tapes')}</span>
+                    <Chip size="small" variant="outlined" label={detail?.tapes.length ?? 0} />
+                  </Stack>
+                }
+              />
+            </Tabs>
+          </Box>
+
+          {tab === 'files' ? (
+            <PoolFileBrowser
+              poolName={decodedName}
+              onChanged={() => void load()}
+              onNotify={handleNotify}
+            />
+          ) : (
+            <PoolTapeSet
+              poolName={decodedName}
+              tapes={detail?.tapes ?? []}
+              onChanged={() => void load()}
+              onNotify={handleNotify}
+            />
+          )}
+        </>
       )}
 
       {pool && (

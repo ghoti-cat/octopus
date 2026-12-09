@@ -1,4 +1,6 @@
+import { useState } from 'react';
 import { Link as RouterLink } from 'react-router-dom';
+import Alert from '@mui/material/Alert';
 import Box from '@mui/material/Box';
 import Button from '@mui/material/Button';
 import IconButton from '@mui/material/IconButton';
@@ -10,13 +12,18 @@ import Typography from '@mui/material/Typography';
 import CancelOutlinedIcon from '@mui/icons-material/CancelOutlined';
 import CloseIcon from '@mui/icons-material/Close';
 import DownloadOutlinedIcon from '@mui/icons-material/DownloadOutlined';
+import ExpandLessIcon from '@mui/icons-material/ExpandLess';
+import ExpandMoreIcon from '@mui/icons-material/ExpandMore';
 import { api, triggerTaskDownload } from '../api/client';
 import type { TaskStatus } from '../api/types';
+import { useAuth } from '../auth/context';
 import { useI18n } from '../i18n/context';
 import { useTaskTracker, type TrackedTaskItem } from '../tasks/context';
-import { formatBytes, formatPercent, formatSpeed } from '../utils/format';
+import { errorMessage, formatBytes, formatPercent, formatSpeed } from '../utils/format';
 import { formatStageLabel } from '../utils/labels';
 import { TaskStatusChip, TaskTypeChip } from './StatusChip';
+
+const DARK_TOAST_SURFACE = '#211b33';
 
 function borderColorForStatus(status: TaskStatus): string {
   switch (status) {
@@ -35,11 +42,13 @@ function borderColorForStatus(status: TaskStatus): string {
 
 function TaskToastCard({
   item,
+  isFullAccess,
   onDismiss,
   onCancel,
   onDownload,
 }: {
   item: TrackedTaskItem;
+  isFullAccess: boolean;
   onDismiss: () => void;
   onCancel: () => void;
   onDownload: () => void;
@@ -51,16 +60,26 @@ function TaskToastCard({
   const pct =
     task.status === 'succeeded' ? 100 : formatPercent(task.progress_bytes, task.total_bytes);
 
+  const isFinishedNonDownload = !active && !task.download_ready;
+  let linkTo = '/tasks';
+  let linkLabel = t('tracker.viewQueue');
+  if (isFinishedNonDownload) {
+    linkTo = isFullAccess ? '/logs' : '/tasks?view=history';
+    linkLabel = isFullAccess ? t('tracker.viewLogs') : t('tracker.viewHistory');
+  }
+
   return (
     <Paper
       elevation={6}
-      sx={{
+      sx={(theme) => ({
         p: 1.5,
         border: 1,
         borderColor: borderColorForStatus(task.status),
         borderLeftWidth: 4,
         borderRadius: 1.5,
-      }}
+        bgcolor:
+          theme.palette.mode === 'dark' ? DARK_TOAST_SURFACE : theme.palette.background.paper,
+      })}
     >
       <Stack spacing={1}>
         <Stack direction="row" justifyContent="space-between" alignItems="center" spacing={1}>
@@ -91,12 +110,23 @@ function TaskToastCard({
               value={hasBytes ? pct : undefined}
               sx={{ height: 5, borderRadius: 99, mb: 0.5 }}
             />
-            <Stack direction="row" justifyContent="space-between" alignItems="center">
+            <Stack
+              direction="row"
+              justifyContent="space-between"
+              alignItems="center"
+              flexWrap="wrap"
+              useFlexGap
+              spacing={0.5}
+            >
               <Typography variant="caption" color="text.secondary">
                 {formatStageLabel(t, task.stage || task.status)}
               </Typography>
               {hasBytes && (
-                <Typography variant="caption" color="text.secondary">
+                <Typography
+                  variant="caption"
+                  color="text.secondary"
+                  sx={{ fontVariantNumeric: 'tabular-nums' }}
+                >
                   {formatBytes(task.progress_bytes)} / {formatBytes(task.total_bytes)} ·{' '}
                   {formatSpeed(task.speed_bps)}
                 </Typography>
@@ -137,8 +167,8 @@ function TaskToastCard({
               {t('tasks.cancel')}
             </Button>
           )}
-          <Button size="small" component={RouterLink} to="/tasks">
-            {t('tracker.viewQueue')}
+          <Button size="small" component={RouterLink} to={linkTo}>
+            {linkLabel}
           </Button>
         </Stack>
       </Stack>
@@ -148,7 +178,10 @@ function TaskToastCard({
 
 export function TaskToastStack() {
   const { t } = useI18n();
+  const { isFullAccess } = useAuth();
   const { items, dismissTask, clearCompleted, trackTask } = useTaskTracker();
+  const [collapsed, setCollapsed] = useState(false);
+  const [downloadError, setDownloadError] = useState<string | null>(null);
 
   if (items.length === 0) {
     return null;
@@ -167,9 +200,19 @@ export function TaskToastStack() {
     }
   };
 
+  const handleDownload = async (taskId: string) => {
+    setDownloadError(null);
+    try {
+      await triggerTaskDownload(taskId);
+    } catch (err: unknown) {
+      setDownloadError(errorMessage(err));
+    }
+  };
+
   return (
     <Box
-      aria-label="tracked-tasks-dock"
+      role="region"
+      aria-label={t('tracker.dockAria')}
       sx={{
         position: 'fixed',
         right: { xs: 12, sm: 20 },
@@ -182,29 +225,64 @@ export function TaskToastStack() {
         pointerEvents: 'none',
       }}
     >
-      <Stack spacing={1.25} sx={{ pointerEvents: 'auto' }}>
-        {items.length > 1 && hasFinished && (
-          <Stack direction="row" justifyContent="flex-end">
-            <Button
-              size="small"
-              variant="contained"
-              color="inherit"
-              onClick={clearCompleted}
-              sx={{ boxShadow: 2 }}
-            >
-              {t('tracker.clearCompleted')}
-            </Button>
+      <Stack spacing={1} sx={{ pointerEvents: 'auto' }}>
+        <Paper
+          elevation={6}
+          sx={(theme) => ({
+            px: 1.5,
+            py: 0.75,
+            border: 1,
+            borderColor: 'divider',
+            borderRadius: 1.5,
+            bgcolor:
+              theme.palette.mode === 'dark' ? DARK_TOAST_SURFACE : theme.palette.background.paper,
+          })}
+        >
+          <Stack direction="row" justifyContent="space-between" alignItems="center" spacing={1}>
+            <Typography variant="caption" fontWeight={700} color="text.secondary">
+              {t('tracker.dockTitle', { count: items.length })}
+            </Typography>
+            <Stack direction="row" spacing={0.5} alignItems="center">
+              {hasFinished && (
+                <Button size="small" onClick={clearCompleted} sx={{ py: 0, minWidth: 0 }}>
+                  {t('tracker.clearCompleted')}
+                </Button>
+              )}
+              <Tooltip title={collapsed ? t('tracker.expand') : t('tracker.collapse')}>
+                <IconButton
+                  size="small"
+                  aria-label={collapsed ? t('tracker.expand') : t('tracker.collapse')}
+                  onClick={() => setCollapsed((prev) => !prev)}
+                  sx={{ p: 0.25 }}
+                >
+                  {collapsed ? (
+                    <ExpandLessIcon fontSize="small" />
+                  ) : (
+                    <ExpandMoreIcon fontSize="small" />
+                  )}
+                </IconButton>
+              </Tooltip>
+            </Stack>
           </Stack>
+        </Paper>
+
+        {!collapsed && downloadError && (
+          <Alert severity="error" onClose={() => setDownloadError(null)} sx={{ py: 0.5 }}>
+            {downloadError}
+          </Alert>
         )}
-        {items.map((item) => (
-          <TaskToastCard
-            key={item.id}
-            item={item}
-            onDismiss={() => dismissTask(item.id)}
-            onCancel={() => void handleCancel(item)}
-            onDownload={() => void triggerTaskDownload(item.id)}
-          />
-        ))}
+
+        {!collapsed &&
+          items.map((item) => (
+            <TaskToastCard
+              key={item.id}
+              item={item}
+              isFullAccess={isFullAccess}
+              onDismiss={() => dismissTask(item.id)}
+              onCancel={() => void handleCancel(item)}
+              onDownload={() => void handleDownload(item.id)}
+            />
+          ))}
       </Stack>
     </Box>
   );
