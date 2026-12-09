@@ -69,11 +69,17 @@ function SidebarNav({ onNavigate }: { onNavigate?: () => void }) {
 
   return (
     <Box sx={{ display: 'flex', flexDirection: 'column', height: '100%', width: 248 }}>
-      <Box sx={{ px: 2.5, py: 2.25 }}>
+      <Stack direction="row" spacing={1.125} alignItems="center" sx={{ px: 2.5, py: 2.25 }}>
+        <Box
+          component="img"
+          src="/favicon.svg"
+          alt=""
+          sx={{ width: 28, height: 28, flexShrink: 0, display: 'block' }}
+        />
         <Typography variant="h6" color="primary" sx={{ fontWeight: 800, letterSpacing: '-0.02em' }}>
           {t('app.name')}
         </Typography>
-      </Box>
+      </Stack>
       <Divider />
       <List sx={{ px: 1.25, py: 1.5, flex: 1 }}>
         {visibleEntries.map((item) => {
@@ -184,13 +190,22 @@ export function AppShell({ children }: { children: ReactNode }) {
             >
               <MenuIcon />
             </IconButton>
-            <Typography
-              variant="subtitle1"
-              color="primary"
-              sx={{ display: { xs: 'block', md: 'none' }, fontWeight: 700 }}
+            <Stack
+              direction="row"
+              spacing={0.875}
+              alignItems="center"
+              sx={{ display: { xs: 'flex', md: 'none' } }}
             >
-              {t('app.name')}
-            </Typography>
+              <Box
+                component="img"
+                src="/favicon.svg"
+                alt=""
+                sx={{ width: 24, height: 24, flexShrink: 0, display: 'block' }}
+              />
+              <Typography variant="subtitle1" color="primary" sx={{ fontWeight: 700 }}>
+                {t('app.name')}
+              </Typography>
+            </Stack>
           </Box>
 
           <Stack direction="row" spacing={1.25} alignItems="center">

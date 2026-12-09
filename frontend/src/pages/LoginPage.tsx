@@ -61,9 +61,21 @@ export function LoginPage() {
           alignItems: 'center',
         }}
       >
-        <Typography variant="h6" color="primary" sx={{ fontWeight: 800 }}>
-          {t('app.name')}
-        </Typography>
+        <Stack direction="row" spacing={1.125} alignItems="center">
+          <Box
+            component="img"
+            src="/favicon.svg"
+            alt=""
+            sx={{ width: 28, height: 28, flexShrink: 0, display: 'block' }}
+          />
+          <Typography
+            variant="h6"
+            color="primary"
+            sx={{ fontWeight: 800, letterSpacing: '-0.02em' }}
+          >
+            {t('app.name')}
+          </Typography>
+        </Stack>
         <ThemeLangControls />
       </Box>
 

@@ -256,7 +256,7 @@ function LoadSlotButton({
 
 function slotCardBg(theme: Theme, slot: SlotState): string {
   if (!slot.full) {
-    return theme.palette.mode === 'light' ? '#F8FAFC' : alpha(theme.palette.common.white, 0.03);
+    return theme.palette.mode === 'light' ? '#F8F7FA' : alpha(theme.palette.common.white, 0.03);
   }
   if (slot.unsupported) {
     return alpha(theme.palette.warning.main, 0.08);

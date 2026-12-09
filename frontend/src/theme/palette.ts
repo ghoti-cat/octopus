@@ -10,12 +10,12 @@ export function createOctopusTheme(mode: PaletteMode): Theme {
     palette: {
       mode,
       primary: {
-        main: isDark ? '#38bdf8' : '#0f766e',
-        light: isDark ? '#7dd3fc' : '#14b8a6',
-        dark: isDark ? '#0284c7' : '#115e59',
+        main: isDark ? '#c084fc' : '#7e3aa3',
+        light: isDark ? '#d8b4fe' : '#9b59b6',
+        dark: isDark ? '#9b59b6' : '#632a82',
       },
       secondary: {
-        main: isDark ? '#a78bfa' : '#4f46e5',
+        main: isDark ? '#818cf8' : '#6366f1',
       },
       warning: {
         main: isDark ? '#fbbf24' : '#d97706',
@@ -27,10 +27,10 @@ export function createOctopusTheme(mode: PaletteMode): Theme {
         main: isDark ? '#34d399' : '#059669',
       },
       background: {
-        default: isDark ? '#0b1120' : '#f4f6f8',
-        paper: isDark ? '#111827' : '#ffffff',
+        default: isDark ? '#0e0b16' : '#f7f5fa',
+        paper: isDark ? '#161124' : '#ffffff',
       },
-      divider: isDark ? 'rgba(148, 163, 184, 0.16)' : 'rgba(15, 23, 42, 0.10)',
+      divider: isDark ? 'rgba(196, 181, 253, 0.16)' : 'rgba(46, 26, 71, 0.10)',
     },
     shape: {
       borderRadius: 10,
@@ -51,7 +51,7 @@ export function createOctopusTheme(mode: PaletteMode): Theme {
             backgroundImage: 'none',
           },
           outlined: {
-            borderColor: isDark ? 'rgba(148, 163, 184, 0.18)' : 'rgba(15, 23, 42, 0.10)',
+            borderColor: isDark ? 'rgba(196, 181, 253, 0.18)' : 'rgba(46, 26, 71, 0.10)',
           },
         },
       },
@@ -66,8 +66,8 @@ export function createOctopusTheme(mode: PaletteMode): Theme {
             textTransform: 'uppercase',
             letterSpacing: '0.04em',
             whiteSpace: 'nowrap',
-            color: isDark ? '#94a3b8' : '#475569',
-            backgroundColor: isDark ? 'rgba(15, 23, 42, 0.65)' : '#f8fafc',
+            color: isDark ? '#a89ec0' : '#524466',
+            backgroundColor: isDark ? 'rgba(22, 17, 36, 0.72)' : '#f5f2f9',
           },
           body: {
             verticalAlign: 'middle',
