@@ -1,5 +1,5 @@
 # Stage 1: Build the React + MUI frontend bundle
-FROM node:24-bookworm-slim AS frontend-builder
+FROM --platform=$BUILDPLATFORM node:24-bookworm-slim AS frontend-builder
 
 WORKDIR /src/frontend
 COPY frontend/package*.json ./
@@ -8,7 +8,10 @@ COPY frontend/ ./
 RUN npm run build
 
 # Stage 2: Build the static Go binary with embedded frontend assets
-FROM golang:1.27-bookworm AS backend-builder
+FROM --platform=$BUILDPLATFORM golang:1.27-bookworm AS backend-builder
+
+ARG TARGETOS=linux
+ARG TARGETARCH
 
 WORKDIR /src
 COPY go.mod go.sum ./
@@ -16,7 +19,7 @@ RUN go mod download
 COPY . .
 RUN find web/dist -mindepth 1 ! -name '.keep' -delete
 COPY --from=frontend-builder /src/frontend/dist/ ./web/dist/
-RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/octopus ./cmd/octopus
+RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath -ldflags="-s -w" -o /out/octopus ./cmd/octopus
 
 # Stage 3: Minimal Debian runtime with Linux SCSI tape tooling
 FROM debian:bookworm-slim AS runtime
