@@ -79,6 +79,7 @@ export const enMessages = {
 
   // Task Stages
   'taskStage.queued': 'Queued',
+  'taskStage.verifying': 'Verifying Checksum',
   'taskStage.waiting_for_resources': 'Waiting for Resources',
   'taskStage.waiting_for_drive': 'Waiting for Drive',
   'taskStage.loading_tape': 'Loading Cartridge',
@@ -412,6 +413,7 @@ export const enMessages = {
   'logAction.pool.remove_tape': 'Remove Pool Tape',
   'logAction.pool.reorganize': 'Queue Pool Reorganize',
   'logAction.file.upload': 'Upload File',
+  'logAction.upload.abort': 'Abort Multipart Upload',
   'logAction.file.restore': 'Queue File Restore',
   'logAction.file.delete': 'Delete File',
   'logAction.file.batch_delete': 'Batch Delete Files',

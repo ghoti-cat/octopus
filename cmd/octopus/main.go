@@ -66,6 +66,7 @@ func run(ctx context.Context, stopSignals context.CancelFunc, configPath string)
 		BlockSize:            cfg.Hardware.BlockSizeBytes,
 		RestoreRetention:     cfg.Storage.RestoreRetention(),
 		LogRetention:         cfg.Storage.LogRetention(),
+		MultipartRetention:   cfg.Storage.MultipartRetention(),
 		DefaultCapacityBytes: cfg.Hardware.DefaultTapeCapacityBytes,
 		ShutdownDrainTimeout: 2 * time.Minute,
 	})

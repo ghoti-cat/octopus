@@ -54,6 +54,7 @@ type StorageConfig struct {
 	StagingDir              string `toml:"staging_dir"`
 	RestoreRetentionMinutes int    `toml:"restore_retention_minutes"`
 	LogRetentionDays        int    `toml:"log_retention_days"`
+	MultipartRetentionHours int    `toml:"multipart_retention_hours"`
 }
 
 // RestoreRetention returns how long restored files stay downloadable.
@@ -64,6 +65,11 @@ func (s StorageConfig) RestoreRetention() time.Duration {
 // LogRetention returns how long operation logs are retained before pruning.
 func (s StorageConfig) LogRetention() time.Duration {
 	return time.Duration(s.LogRetentionDays) * 24 * time.Hour
+}
+
+// MultipartRetention returns how long inactive multipart uploads are retained before cleanup.
+func (s StorageConfig) MultipartRetention() time.Duration {
+	return time.Duration(s.MultipartRetentionHours) * time.Hour
 }
 
 // AuthConfig configures API key bootstrap.
@@ -126,6 +132,7 @@ func Default() Config {
 			StagingDir:              "/var/lib/octopus/staging",
 			RestoreRetentionMinutes: 60,
 			LogRetentionDays:        365,
+			MultipartRetentionHours: 72,
 		},
 		Hardware: HardwareConfig{
 			Driver:                   DriverLinux,
@@ -255,6 +262,9 @@ func (c *Config) Validate() error {
 	}
 	if c.Storage.LogRetentionDays <= 0 {
 		add("storage.log_retention_days must be positive")
+	}
+	if c.Storage.MultipartRetentionHours <= 0 {
+		add("storage.multipart_retention_hours must be positive")
 	}
 	h := c.Hardware
 	switch h.Driver {

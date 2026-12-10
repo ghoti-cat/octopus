@@ -95,6 +95,13 @@ func (s *Server) routes() {
 	s.handle("POST /api/v1/pools/{pool}/files/{fileId}/restore", accessKey, s.handleRestore)
 	s.handle("POST /api/v1/pools/{pool}/folders/delete", accessKey, s.handleDeleteFolder)
 
+	s.handle("GET /api/v1/pools/{pool}/uploads", accessKey, s.handleListMultipartUploads)
+	s.handle("POST /api/v1/pools/{pool}/uploads", accessKey, s.handleCreateMultipartUpload)
+	s.handle("GET /api/v1/pools/{pool}/uploads/{uploadId}", accessKey, s.handleGetMultipartUpload)
+	s.handle("PUT /api/v1/pools/{pool}/uploads/{uploadId}/parts/{partNumber}", accessKey, s.handleUploadMultipartPart)
+	s.handle("POST /api/v1/pools/{pool}/uploads/{uploadId}/complete", accessKey, s.handleCompleteMultipartUpload)
+	s.handle("DELETE /api/v1/pools/{pool}/uploads/{uploadId}", accessKey, s.handleAbortMultipartUpload)
+
 	s.handle("GET /api/v1/tasks", accessKey, s.handleListTasks)
 	s.handle("GET /api/v1/tasks/{taskId}", accessKey, s.handleGetTask)
 	s.handle("POST /api/v1/tasks/{taskId}/cancel", accessKey, s.handleCancelTask)

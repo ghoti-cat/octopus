@@ -46,10 +46,11 @@ func (e *UnavailableError) Error() string {
 
 // Options configures an Engine.
 type Options struct {
-	StagingDir       string
-	BlockSize        int
-	RestoreRetention time.Duration
-	LogRetention     time.Duration
+	StagingDir         string
+	BlockSize          int
+	RestoreRetention   time.Duration
+	LogRetention       time.Duration
+	MultipartRetention time.Duration
 	// DefaultCapacityBytes is used for cartridges with unknown media type.
 	DefaultCapacityBytes int64
 	// ProgressInterval throttles task progress writes (default 500ms).
@@ -76,17 +77,19 @@ type Engine struct {
 	snapshotMu  sync.RWMutex
 	lastChanger *tape.ChangerStatus
 
-	mu           sync.Mutex
-	running      map[string]context.CancelFunc
-	poolTask     map[string]string // poolID -> active archive/reorganize taskID
-	lastLogPrune time.Time
-	wake         chan struct{}
-	wg           sync.WaitGroup
-	taskWg       sync.WaitGroup
-	taskCtx      context.Context
-	stopLoop     context.CancelFunc
-	stopTasks    context.CancelFunc
-	shuttingDown atomic.Bool
+	mu             sync.Mutex
+	running        map[string]context.CancelFunc
+	poolTask       map[string]string // poolID -> active archive/reorganize taskID
+	lastLogPrune   time.Time
+	multipartMu    sync.Mutex
+	multipartLocks map[string]*uploadLock
+	wake           chan struct{}
+	wg             sync.WaitGroup
+	taskWg         sync.WaitGroup
+	taskCtx        context.Context
+	stopLoop       context.CancelFunc
+	stopTasks      context.CancelFunc
+	shuttingDown   atomic.Bool
 
 	// diskSpaceFn overrides diskSpace in tests.
 	diskSpaceFn func(string) (int64, int64, error)
@@ -100,30 +103,33 @@ func New(st *store.Store, changer tape.Changer, drives []tape.Drive, opts Option
 	opts.BlockSize = cmp.Or(max(0, opts.BlockSize), tape.DefaultBlockSize)
 	opts.RestoreRetention = cmp.Or(max(0, opts.RestoreRetention), 60*time.Minute)
 	opts.LogRetention = cmp.Or(max(0, opts.LogRetention), 365*24*time.Hour)
+	opts.MultipartRetention = cmp.Or(max(0, opts.MultipartRetention), 72*time.Hour)
 	opts.ProgressInterval = cmp.Or(max(0, opts.ProgressInterval), 500*time.Millisecond)
 	opts.PollInterval = cmp.Or(max(0, opts.PollInterval), 2*time.Second)
 	opts.StartupSyncRetryDelay = cmp.Or(max(0, opts.StartupSyncRetryDelay), time.Second)
-	for _, dir := range []string{uploadsDir, restoresDir, reorgDir} {
+	for _, dir := range []string{uploadsDir, restoresDir, reorgDir, multipartDir} {
 		if err := os.MkdirAll(filepath.Join(opts.StagingDir, dir), 0o750); err != nil {
 			return nil, fmt.Errorf("engine: create staging dir: %w", err)
 		}
 	}
 	return &Engine{
-		store:    st,
-		changer:  changer,
-		drives:   drives,
-		opts:     opts,
-		sched:    newScheduler(drives),
-		running:  make(map[string]context.CancelFunc),
-		poolTask: make(map[string]string),
-		wake:     make(chan struct{}, 1),
+		store:          st,
+		changer:        changer,
+		drives:         drives,
+		opts:           opts,
+		sched:          newScheduler(drives),
+		running:        make(map[string]context.CancelFunc),
+		poolTask:       make(map[string]string),
+		multipartLocks: make(map[string]*uploadLock),
+		wake:           make(chan struct{}, 1),
 	}, nil
 }
 
 const (
-	uploadsDir  = "uploads"
-	restoresDir = "restores"
-	reorgDir    = "reorganize"
+	uploadsDir   = "uploads"
+	restoresDir  = "restores"
+	reorgDir     = "reorganize"
+	multipartDir = "multipart"
 )
 
 // Start recovers interrupted tasks, orphaned files, and staging directories,
@@ -242,8 +248,9 @@ func (e *Engine) Close() {
 	}
 }
 
-// sweepOrphanedStaging removes files in staging/uploads and staging/restores
-// that are not referenced by any queued/running task or unexpired restore.
+// sweepOrphanedStaging removes entries in staging/uploads, staging/restores,
+// and staging/multipart that are not referenced by any queued/running task,
+// unexpired restore, or active multipart upload.
 func (e *Engine) sweepOrphanedStaging(ctx context.Context) {
 	refs, err := e.store.ListReferencedStagingPaths(ctx, timeNow())
 	if err != nil {
@@ -261,18 +268,47 @@ func (e *Engine) sweepOrphanedStaging(ctx context.Context) {
 			continue
 		}
 		for _, entry := range entries {
-			if entry.IsDir() {
+			if entry.IsDir() && sub != uploadsDir {
 				continue
 			}
 			full := filepath.Clean(filepath.Join(dir, entry.Name()))
 			if keep[full] {
 				continue
 			}
-			if err := os.Remove(full); err != nil && !errors.Is(err, os.ErrNotExist) {
-				slog.Warn("remove orphaned staging file", "path", full, "error", err)
+			if err := os.RemoveAll(full); err != nil && !errors.Is(err, os.ErrNotExist) {
+				slog.Warn("remove orphaned staging entry", "path", full, "error", err)
 			} else {
-				slog.Info("removed orphaned staging file", "path", full)
+				slog.Info("removed orphaned staging entry", "path", full)
 			}
+		}
+	}
+	e.sweepOrphanedMultipart(ctx)
+}
+
+func (e *Engine) sweepOrphanedMultipart(ctx context.Context) {
+	activeUploads, err := e.store.ListAllMultipartUploadIDs(ctx)
+	if err != nil {
+		slog.Warn("list active multipart uploads", "error", err)
+		return
+	}
+	keepUploads := make(map[string]bool, len(activeUploads))
+	for _, id := range activeUploads {
+		keepUploads[id] = true
+	}
+	mpDir := filepath.Join(e.opts.StagingDir, multipartDir)
+	entries, err := os.ReadDir(mpDir)
+	if err != nil {
+		return
+	}
+	for _, entry := range entries {
+		if keepUploads[entry.Name()] {
+			continue
+		}
+		full := filepath.Join(mpDir, entry.Name())
+		if err := os.RemoveAll(full); err != nil && !errors.Is(err, os.ErrNotExist) {
+			slog.Warn("remove orphaned multipart dir", "path", full, "error", err)
+		} else {
+			slog.Info("removed orphaned multipart dir", "path", full)
 		}
 	}
 }
@@ -335,6 +371,7 @@ func (e *Engine) loop(ctx context.Context) {
 	for {
 		e.dispatch(ctx)
 		e.cleanupDownloads(ctx)
+		e.cleanupMultipartUploads(ctx)
 		e.cleanupLogs(ctx)
 		select {
 		case <-ctx.Done():

@@ -26,6 +26,7 @@ listen_addr = "0.0.0.0:8080"
 database_path = "/var/lib/octopus/octopus.db"
 staging_dir = "/var/lib/octopus/staging"
 restore_retention_minutes = 60
+multipart_retention_hours = 72
 
 [auth]
 bootstrap_api_key = "" # Overridden by OCTOPUS_BOOTSTRAP_API_KEY; auto-generated on first boot if empty
@@ -135,6 +136,8 @@ Single connection (`SetMaxOpenConns(1)`), `PRAGMA journal_mode=WAL; synchronous=
 - `tasks`: `id`, `type` (`archive` | `restore` | `scan_tape` | `reorganize_pool`), `pool_id`, `pool_name`, `file_id`, `object_key`, `target_volume_tag`, `status` (`queued` | `running` | `succeeded` | `failed` | `cancelled`), `stage`, `progress_bytes`, `total_bytes`, `speed_bps`, `drive_id`, `volume_tag`, `staging_path`, `download_expires_at`, `error_message`, `created_at`, `started_at`, `finished_at`, `updated_at`
 - `api_keys`: `id`, `name`, `key_prefix`, `key_hash` (SHA-256, unique), `role` (`full_access` | `pool_scoped`), `last_used_at`, `created_at`
 - `api_key_permissions`: `api_key_id`, `pool_id`, `can_read`, `can_write`
+- `multipart_uploads`: `id`, `pool_id`, `object_key`, `content_type`, `created_at`, `updated_at`, `expires_at`
+- `multipart_upload_parts`: `upload_id`, `part_number` (`1..10000`), `size_bytes`, `etag` (SHA-256 hex), `uploaded_at`
 
 ---
 
@@ -162,6 +165,12 @@ Errors return `{"error": {"code": "...", "message": "..."}}`. Auth uses `Authori
 ### Files & Async Tasks
 - `GET /api/v1/pools/{pool}/files?prefix=&delimiter=/&q=&include_deleted=false&limit=100&offset=0` -> `{prefix, folders: [{prefix, name, file_count, total_bytes}], files: FileRecord[], total}` [`can_read`]
 - `POST /api/v1/pools/{pool}/files?key=<objectKey>&content_type=<mime>` (raw stream or `multipart/form-data` `file` + `key`) -> `202` `{task: Task, file: FileRecord}` [`can_write`]
+- `GET /api/v1/pools/{pool}/uploads` -> `{uploads: MultipartUpload[]}` (active multipart uploads) [`can_write`]
+- `POST /api/v1/pools/{pool}/uploads` -> `{object_key, content_type?}` -> `201` `MultipartUpload` [`can_write`]
+- `GET /api/v1/pools/{pool}/uploads/{uploadId}` -> `{upload: MultipartUpload, parts: MultipartPart[]}` [`can_write`]
+- `PUT /api/v1/pools/{pool}/uploads/{uploadId}/parts/{partNumber}` (raw part stream, optional `X-Content-SHA256`) -> `200` `MultipartPart` + `ETag` header [`can_write`]
+- `POST /api/v1/pools/{pool}/uploads/{uploadId}/complete` -> `{parts: [{part_number, etag}]}` -> `202` `{task: Task, file: FileRecord}` (zero-copy staged parts handoff; full-file SHA-256 computed in background archive task) [`can_write`]
+- `DELETE /api/v1/pools/{pool}/uploads/{uploadId}` -> `204` (abort and delete staged parts) [`can_write`]
 - `GET /api/v1/pools/{pool}/files/{fileId}` -> `FileRecord` (`available`, `unavailable_reason`, `missing_volumes`, `fragment_count`, `volume_tags`, `fragments`) [`can_read`]
 - `DELETE /api/v1/pools/{pool}/files/{fileId}` -> `204` (soft delete) [`can_write`]
 - `POST /api/v1/pools/{pool}/folders/delete` -> `{prefix}` -> `{deleted_count}` (soft delete under prefix) [`can_write`]

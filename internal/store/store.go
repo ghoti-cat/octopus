@@ -128,6 +128,25 @@ CREATE TABLE IF NOT EXISTS operation_logs (
 	created_at  INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS operation_logs_created ON operation_logs(created_at DESC, id DESC);
+CREATE TABLE IF NOT EXISTS multipart_uploads (
+	id           TEXT PRIMARY KEY,
+	pool_id      TEXT NOT NULL REFERENCES pools(id) ON DELETE CASCADE,
+	object_key   TEXT NOT NULL,
+	content_type TEXT NOT NULL DEFAULT 'application/octet-stream',
+	created_at   INTEGER NOT NULL,
+	updated_at   INTEGER NOT NULL,
+	expires_at   INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS multipart_uploads_pool ON multipart_uploads(pool_id, created_at);
+CREATE INDEX IF NOT EXISTS multipart_uploads_expires ON multipart_uploads(expires_at);
+CREATE TABLE IF NOT EXISTS multipart_upload_parts (
+	upload_id   TEXT NOT NULL REFERENCES multipart_uploads(id) ON DELETE CASCADE,
+	part_number INTEGER NOT NULL,
+	size_bytes  INTEGER NOT NULL,
+	etag        TEXT NOT NULL,
+	uploaded_at INTEGER NOT NULL,
+	PRIMARY KEY (upload_id, part_number)
+);
 `
 
 const (

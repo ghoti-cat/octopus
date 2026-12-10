@@ -7,6 +7,8 @@ import type {
   FileListResponse,
   FileRecord,
   HardwareResponse,
+  MultipartPart,
+  MultipartUpload,
   OperationLog,
   OverviewResponse,
   Pool,
@@ -124,41 +126,43 @@ export interface UploadHandle {
   abort: () => void;
 }
 
-export function uploadPoolFile(
-  poolName: string,
-  objectKey: string,
-  file: File,
-  onProgress: (progress: UploadProgress) => void,
-): UploadHandle {
-  const xhr = new XMLHttpRequest();
-  const params = new URLSearchParams({
-    key: objectKey,
-    content_type: file.type || 'application/octet-stream',
-  });
-  const url = `/api/v1/pools/${encodePath(poolName)}/files?${params.toString()}`;
-  const startedAt = Date.now();
+const MULTIPART_THRESHOLD_BYTES = 64 * 1024 * 1024;
+const MULTIPART_DEFAULT_PART_BYTES = 32 * 1024 * 1024;
+const MULTIPART_MAX_PARTS = 10000;
+const MULTIPART_MAX_RETRIES = 3;
 
-  const promise = new Promise<UploadResponse>((resolve, reject) => {
-    xhr.open('POST', url, true);
+interface UploadPoolFileOptions {
+  multipartThresholdBytes?: number;
+  partSizeBytes?: number;
+}
+
+function sendXhrBlob<T>(
+  method: 'POST' | 'PUT',
+  url: string,
+  body: Blob,
+  contentType: string,
+  onLoaded: (loaded: number) => void,
+  onRegisterXhr?: (xhr: XMLHttpRequest | null) => void,
+): { promise: Promise<T>; abort: () => void } {
+  const xhr = new XMLHttpRequest();
+  onRegisterXhr?.(xhr);
+
+  const promise = new Promise<T>((resolve, reject) => {
+    xhr.open(method, url, true);
     if (activeApiKey) {
       xhr.setRequestHeader('X-API-Key', activeApiKey);
     }
-    xhr.setRequestHeader('Content-Type', file.type || 'application/octet-stream');
+    xhr.setRequestHeader('Content-Type', contentType);
 
     xhr.upload.onprogress = (event: ProgressEvent<EventTarget>) => {
-      const elapsedSec = Math.max(0.05, (Date.now() - startedAt) / 1000);
-      const total = event.lengthComputable ? event.total : file.size;
-      onProgress({
-        loaded: event.loaded,
-        total,
-        speedBps: Math.round(event.loaded / elapsedSec),
-      });
+      onLoaded(event.loaded);
     };
 
     xhr.onload = () => {
+      onRegisterXhr?.(null);
       if (xhr.status >= 200 && xhr.status < 300) {
         try {
-          resolve(JSON.parse(xhr.responseText) as UploadResponse);
+          resolve(JSON.parse(xhr.responseText) as T);
         } catch {
           reject(new ApiError(xhr.status, 'invalid_json', 'Invalid response from server'));
         }
@@ -168,21 +172,165 @@ export function uploadPoolFile(
     };
 
     xhr.onerror = () => {
+      onRegisterXhr?.(null);
       reject(new ApiError(0, 'network_error', 'Network error while uploading file'));
     };
 
     xhr.onabort = () => {
+      onRegisterXhr?.(null);
       reject(new ApiError(0, 'aborted', 'Upload cancelled'));
     };
 
-    // Send the browser File directly so the runtime streams from disk without loading into memory.
-    xhr.send(file);
+    xhr.send(body);
+  });
+
+  return { promise, abort: () => xhr.abort() };
+}
+
+function isRetryablePartError(err: unknown): boolean {
+  if (!(err instanceof ApiError)) return false;
+  return err.code === 'network_error' || err.status >= 500;
+}
+
+function uploadPoolFileMultipart(
+  poolName: string,
+  objectKey: string,
+  file: File,
+  onProgress: (progress: UploadProgress) => void,
+  partSizeBytes: number,
+): UploadHandle {
+  const contentType = file.type || 'application/octet-stream';
+  const effectivePartSize = Math.max(partSizeBytes, Math.ceil(file.size / MULTIPART_MAX_PARTS));
+  const startedAt = Date.now();
+  const controller = new AbortController();
+  let activeXhr: XMLHttpRequest | null = null;
+  let uploadId: string | null = null;
+
+  const reportProgress = (loaded: number) => {
+    const elapsedSec = Math.max(0.05, (Date.now() - startedAt) / 1000);
+    onProgress({
+      loaded: Math.min(loaded, file.size),
+      total: file.size,
+      speedBps: Math.round(loaded / elapsedSec),
+    });
+  };
+
+  const uploadPartWithRetry = async (
+    id: string,
+    partNumber: number,
+    chunk: Blob,
+    completedBytes: number,
+  ): Promise<MultipartPart> => {
+    const partUrl = `/api/v1/pools/${encodePath(poolName)}/uploads/${encodePath(id)}/parts/${partNumber}`;
+    for (let attempt = 1; ; attempt++) {
+      if (controller.signal.aborted) {
+        throw new ApiError(0, 'aborted', 'Upload cancelled');
+      }
+      try {
+        const req = sendXhrBlob<MultipartPart>(
+          'PUT',
+          partUrl,
+          chunk,
+          'application/octet-stream',
+          (loaded) => reportProgress(completedBytes + loaded),
+          (xhr) => {
+            activeXhr = xhr;
+          },
+        );
+        return await req.promise;
+      } catch (err: unknown) {
+        if (
+          controller.signal.aborted ||
+          attempt >= MULTIPART_MAX_RETRIES ||
+          !isRetryablePartError(err)
+        ) {
+          throw err;
+        }
+        await new Promise((resolve) => setTimeout(resolve, attempt * 500));
+      }
+    }
+  };
+
+  const promise = (async (): Promise<UploadResponse> => {
+    const initiated = await apiRequest<MultipartUpload>(`/pools/${encodePath(poolName)}/uploads`, {
+      method: 'POST',
+      body: { object_key: objectKey, content_type: contentType },
+      signal: controller.signal,
+    });
+    uploadId = initiated.id;
+
+    const completedParts: { part_number: number; etag: string }[] = [];
+    let offset = 0;
+    let partNumber = 1;
+    while (offset < file.size) {
+      const end = Math.min(offset + effectivePartSize, file.size);
+      const chunk = file.slice(offset, end);
+      const part = await uploadPartWithRetry(initiated.id, partNumber, chunk, offset);
+      completedParts.push({ part_number: part.part_number, etag: part.etag });
+      offset = end;
+      partNumber++;
+      reportProgress(offset);
+    }
+
+    return apiRequest<UploadResponse>(
+      `/pools/${encodePath(poolName)}/uploads/${encodePath(initiated.id)}/complete`,
+      {
+        method: 'POST',
+        body: { parts: completedParts },
+        signal: controller.signal,
+      },
+    );
+  })().catch((err: unknown) => {
+    if (controller.signal.aborted) {
+      if (uploadId) {
+        apiRequest<void>(`/pools/${encodePath(poolName)}/uploads/${encodePath(uploadId)}`, {
+          method: 'DELETE',
+        }).catch(() => {});
+      }
+      throw new ApiError(0, 'aborted', 'Upload cancelled');
+    }
+    throw err;
   });
 
   return {
     promise,
-    abort: () => xhr.abort(),
+    abort: () => {
+      controller.abort();
+      activeXhr?.abort();
+    },
   };
+}
+
+export function uploadPoolFile(
+  poolName: string,
+  objectKey: string,
+  file: File,
+  onProgress: (progress: UploadProgress) => void,
+  options?: UploadPoolFileOptions,
+): UploadHandle {
+  const threshold = options?.multipartThresholdBytes ?? MULTIPART_THRESHOLD_BYTES;
+  if (file.size > threshold) {
+    const partSize = options?.partSizeBytes ?? MULTIPART_DEFAULT_PART_BYTES;
+    return uploadPoolFileMultipart(poolName, objectKey, file, onProgress, partSize);
+  }
+
+  const contentType = file.type || 'application/octet-stream';
+  const params = new URLSearchParams({
+    key: objectKey,
+    content_type: contentType,
+  });
+  const url = `/api/v1/pools/${encodePath(poolName)}/files?${params.toString()}`;
+  const startedAt = Date.now();
+
+  // Send the browser File directly so the runtime streams from disk without loading into memory.
+  return sendXhrBlob<UploadResponse>('POST', url, file, contentType, (loaded) => {
+    const elapsedSec = Math.max(0.05, (Date.now() - startedAt) / 1000);
+    onProgress({
+      loaded,
+      total: file.size,
+      speedBps: Math.round(loaded / elapsedSec),
+    });
+  });
 }
 
 export const api = {

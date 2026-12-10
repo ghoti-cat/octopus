@@ -294,6 +294,17 @@ func (s *Store) GetFile(ctx context.Context, id string) (FileRecord, error) {
 	return getFile(ctx, s.db, id)
 }
 
+// SetFileSHA256 updates the SHA-256 digest of a file record.
+func (s *Store) SetFileSHA256(ctx context.Context, id, sha256Hex string) error {
+	return s.withTx(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		res, err := tx.ExecContext(ctx, `UPDATE files SET sha256 = ? WHERE id = ?`, sha256Hex, id)
+		if err != nil {
+			return fmt.Errorf("set file sha256: %w", err)
+		}
+		return requireRow(res, "file "+id)
+	})
+}
+
 // SetFileStatus moves a file to staging, archiving, failed, or stored
 // (delegating to MarkFileStored). Use SoftDeleteFile to delete files.
 func (s *Store) SetFileStatus(ctx context.Context, id, status string) error {

@@ -230,6 +230,26 @@ export interface UploadResponse {
   file: FileRecord;
 }
 
+export interface MultipartUpload {
+  id: string;
+  pool_id: string;
+  pool_name: string;
+  object_key: string;
+  content_type: string;
+  part_count: number;
+  uploaded_bytes: number;
+  created_at: string;
+  updated_at: string;
+  expires_at: string;
+}
+
+export interface MultipartPart {
+  part_number: number;
+  size_bytes: number;
+  etag: string;
+  uploaded_at: string;
+}
+
 export interface HardwareResponse {
   driver: string;
   changer_device: string;

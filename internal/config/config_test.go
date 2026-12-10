@@ -80,6 +80,9 @@ enabled = false
 	if cfg.Storage.DatabasePath == "" || cfg.Hardware.Mock.SlotCount != 8 {
 		t.Errorf("defaults not applied: %+v", cfg)
 	}
+	if cfg.Storage.MultipartRetention() != 72*time.Hour {
+		t.Errorf("multipart retention = %v, want 72h", cfg.Storage.MultipartRetention())
+	}
 }
 
 func TestValidateFailures(t *testing.T) {
@@ -95,6 +98,8 @@ driver = "scsi"`, "hardware.driver"},
 database_path = ""`, "database_path"},
 		{"empty staging", `[storage]
 staging_dir = ""`, "staging_dir"},
+		{"bad multipart retention", `[storage]
+multipart_retention_hours = 0`, "multipart_retention_hours"},
 		{"small block", `[hardware]
 changer_device = "/dev/sg2"
 block_size_bytes = 512`, "block_size_bytes"},

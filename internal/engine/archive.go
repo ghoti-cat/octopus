@@ -130,7 +130,7 @@ func (e *Engine) abandonArchive(ctx context.Context, task store.Task) {
 		slog.Warn("mark file failed", "file", task.FileID, "error", err)
 	}
 	if task.StagingPath != "" {
-		if err := os.Remove(task.StagingPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+		if err := os.RemoveAll(task.StagingPath); err != nil && !errors.Is(err, os.ErrNotExist) {
 			slog.Warn("remove staged upload", "path", task.StagingPath, "error", err)
 		}
 	}
@@ -164,11 +164,15 @@ func (e *Engine) runArchive(ctx context.Context, task store.Task, begin func(str
 		return err
 	}
 	defer unlock()
-	src, err := os.Open(task.StagingPath)
+	src, closeSrc, err := openArchiveSource(task.StagingPath, file.SizeBytes)
 	if err != nil {
-		return fmt.Errorf("engine: open staged upload: %w", err)
+		return err
 	}
-	defer func() { _ = src.Close() }()
+	defer func() { _ = closeSrc() }()
+
+	if err := e.ensureFileSHA256(ctx, &file, src, begin); err != nil {
+		return err
+	}
 
 	onClaimed := func() error {
 		if err := begin("loading_tape"); err != nil {
@@ -186,7 +190,7 @@ func (e *Engine) runArchive(ctx context.Context, task store.Task, begin func(str
 	w := &spanWriter{e: e, task: task, pool: pool, onClaimed: onClaimed}
 	defer func() { e.unmount(w.lease) }()
 	hdr := fragmentHeader(pool.Name, file)
-	if _, err := w.write(ctx, fileSource(src, 0, file.SizeBytes), hdr, func(p store.FragmentPlacement, offset int64, index int) error {
+	if _, err := w.write(ctx, src, hdr, func(p store.FragmentPlacement, offset int64, index int) error {
 		_, err := e.store.AddFragment(ctx, store.FileFragment{
 			FileID: file.ID, FragmentIndex: index, VolumeTag: p.VolumeTag, TapeFileNumber: p.TapeFileNumber,
 			FragmentOffset: offset, SizeBytes: p.SizeBytes, CompressedSizeBytes: p.CompressedSizeBytes, FragmentSHA256: p.FragmentSHA256,
@@ -204,10 +208,77 @@ func (e *Engine) runArchive(ctx context.Context, task store.Task, begin func(str
 	if err := e.store.MarkFileStored(ctx, file.ID); err != nil {
 		return err
 	}
-	if err := os.Remove(task.StagingPath); err != nil {
+	if err := os.RemoveAll(task.StagingPath); err != nil {
 		slog.Warn("remove staged upload", "path", task.StagingPath, "error", err)
 	}
 	return nil
+}
+
+func (e *Engine) ensureFileSHA256(ctx context.Context, file *store.FileRecord, src payloadSource, begin func(string) error) error {
+	if file.SHA256 != "" {
+		return nil
+	}
+	if err := begin("verifying"); err != nil {
+		return err
+	}
+	sum, err := hashPayloadSource(ctx, src, e.opts.BlockSize)
+	if err != nil {
+		return err
+	}
+	if err := e.store.SetFileSHA256(ctx, file.ID, sum); err != nil {
+		return err
+	}
+	file.SHA256 = sum
+	return nil
+}
+
+func openArchiveSource(stagingPath string, size int64) (payloadSource, func() error, error) {
+	info, err := os.Stat(stagingPath)
+	if err != nil {
+		return nil, nil, fmt.Errorf("engine: open staged upload: %w", err)
+	}
+	if info.IsDir() {
+		src, err := multipartSource(stagingPath)
+		if err != nil {
+			return nil, nil, err
+		}
+		return src, func() error { return nil }, nil
+	}
+	f, err := os.Open(stagingPath)
+	if err != nil {
+		return nil, nil, fmt.Errorf("engine: open staged upload: %w", err)
+	}
+	return fileSource(f, 0, size), f.Close, nil
+}
+
+func hashPayloadSource(ctx context.Context, src payloadSource, blockSize int) (string, error) {
+	r, finish, err := src(ctx, 0)
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.New()
+	buf := make([]byte, blockSize)
+	for {
+		if ctx.Err() != nil {
+			_ = finish(false)
+			return "", ctx.Err()
+		}
+		n, rerr := r.Read(buf)
+		if n > 0 {
+			_, _ = sum.Write(buf[:n])
+		}
+		if errors.Is(rerr, io.EOF) {
+			break
+		}
+		if rerr != nil {
+			_ = finish(false)
+			return "", fmt.Errorf("engine: hash staged upload: %w", rerr)
+		}
+	}
+	if err := finish(true); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(sum.Sum(nil)), nil
 }
 
 func fragmentHeader(poolName string, f store.FileRecord) tape.FragmentHeader {

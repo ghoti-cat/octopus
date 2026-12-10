@@ -16,6 +16,7 @@ const STRATEGY_KEYS: Record<string, TranslationKey> = {
 
 const STAGE_KEYS: Record<string, TranslationKey> = {
   queued: 'taskStage.queued',
+  verifying: 'taskStage.verifying',
   waiting_for_resources: 'taskStage.waiting_for_resources',
   waiting_for_drive: 'taskStage.waiting_for_drive',
   loading_tape: 'taskStage.loading_tape',
@@ -44,6 +45,7 @@ const LOG_ACTION_KEYS: Record<string, TranslationKey> = {
   'pool.remove_tape': 'logAction.pool.remove_tape',
   'pool.reorganize': 'logAction.pool.reorganize',
   'file.upload': 'logAction.file.upload',
+  'upload.abort': 'logAction.upload.abort',
   'file.restore': 'logAction.file.restore',
   'file.delete': 'logAction.file.delete',
   'file.batch_delete': 'logAction.file.batch_delete',

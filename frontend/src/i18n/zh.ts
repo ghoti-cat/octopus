@@ -81,6 +81,7 @@ export const zhMessages: Record<TranslationKey, string> = {
 
   // Task Stages
   'taskStage.queued': '排队中',
+  'taskStage.verifying': '正在校验文件',
   'taskStage.waiting_for_resources': '等待资源',
   'taskStage.waiting_for_drive': '等待驱动器',
   'taskStage.loading_tape': '正在装带',
@@ -404,6 +405,7 @@ export const zhMessages: Record<TranslationKey, string> = {
   'logAction.pool.remove_tape': '移出池磁带',
   'logAction.pool.reorganize': '提交磁带重整',
   'logAction.file.upload': '上传文件',
+  'logAction.upload.abort': '中止分片上传',
   'logAction.file.restore': '提交文件提取',
   'logAction.file.delete': '删除文件',
   'logAction.file.batch_delete': '批量删除文件',

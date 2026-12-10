@@ -365,3 +365,25 @@ func (k APIKey) allowed(poolID string, check func(APIKeyPermission) bool) bool {
 		return p.PoolID == poolID && check(p)
 	})
 }
+
+// MultipartUpload tracks an in-progress S3-style multipart upload session.
+type MultipartUpload struct {
+	ID            string    `json:"id"`
+	PoolID        string    `json:"pool_id"`
+	PoolName      string    `json:"pool_name"`
+	ObjectKey     string    `json:"object_key"`
+	ContentType   string    `json:"content_type"`
+	PartCount     int       `json:"part_count"`
+	UploadedBytes int64     `json:"uploaded_bytes"`
+	CreatedAt     time.Time `json:"created_at"`
+	UpdatedAt     time.Time `json:"updated_at"`
+	ExpiresAt     time.Time `json:"expires_at"`
+}
+
+// MultipartPart describes one uploaded part of a MultipartUpload.
+type MultipartPart struct {
+	PartNumber int       `json:"part_number"`
+	SizeBytes  int64     `json:"size_bytes"`
+	ETag       string    `json:"etag"`
+	UploadedAt time.Time `json:"uploaded_at"`
+}
