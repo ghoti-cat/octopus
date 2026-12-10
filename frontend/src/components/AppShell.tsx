@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from 'react';
-import { NavLink, useLocation } from 'react-router-dom';
+import { NavLink } from 'react-router-dom';
 import { alpha } from '@mui/material/styles';
 import Box from '@mui/material/Box';
 import Chip from '@mui/material/Chip';
@@ -70,7 +70,6 @@ function SidebarNav({
 }) {
   const { t } = useI18n();
   const { isFullAccess, me } = useAuth();
-  const location = useLocation();
 
   const visibleEntries = NAV_ENTRIES.filter((item) => !item.adminOnly || isFullAccess);
 
@@ -85,39 +84,35 @@ function SidebarNav({
         </>
       )}
       <List sx={{ px: 1.25, py: 1.5, flex: 1, overflowY: 'auto' }}>
-        {visibleEntries.map((item) => {
-          const active =
-            item.to === '/'
-              ? location.pathname === '/'
-              : location.pathname === item.to || location.pathname.startsWith(`${item.to}/`);
-          return (
-            <ListItemButton
-              key={item.to}
-              component={NavLink}
-              to={item.to}
-              selected={active}
-              onClick={onNavigate}
-              sx={(theme) => ({
-                borderRadius: 1.5,
-                mb: 0.5,
-                borderLeft: '3px solid transparent',
-                '&.Mui-selected': {
-                  bgcolor: alpha(theme.palette.primary.main, 0.14),
-                  color: theme.palette.primary.main,
-                  borderLeftColor: theme.palette.primary.main,
-                  '& .MuiListItemIcon-root': { color: 'inherit' },
-                  '&:hover': { bgcolor: alpha(theme.palette.primary.main, 0.22) },
-                },
-              })}
-            >
-              <ListItemIcon sx={{ minWidth: 27 }}>{item.icon}</ListItemIcon>
-              <ListItemText
-                primary={t(item.labelKey)}
-                primaryTypographyProps={{ variant: 'body2', fontWeight: active ? 600 : 500 }}
-              />
-            </ListItemButton>
-          );
-        })}
+        {visibleEntries.map((item) => (
+          <ListItemButton
+            key={item.to}
+            component={NavLink}
+            to={item.to}
+            end={item.to === '/'}
+            onClick={onNavigate}
+            sx={(theme) => ({
+              borderRadius: 1.5,
+              mb: 0.5,
+              borderLeft: '3px solid transparent',
+              '& .MuiListItemText-primary': { fontWeight: 500 },
+              '&.active': {
+                bgcolor: alpha(theme.palette.primary.main, 0.14),
+                color: theme.palette.primary.main,
+                borderLeftColor: theme.palette.primary.main,
+                '& .MuiListItemIcon-root': { color: 'inherit' },
+                '& .MuiListItemText-primary': { fontWeight: 600 },
+                '&:hover': { bgcolor: alpha(theme.palette.primary.main, 0.22) },
+              },
+            })}
+          >
+            <ListItemIcon sx={{ minWidth: 27 }}>{item.icon}</ListItemIcon>
+            <ListItemText
+              primary={t(item.labelKey)}
+              primaryTypographyProps={{ variant: 'body2' }}
+            />
+          </ListItemButton>
+        ))}
       </List>
       {me && (
         <Box sx={{ px: 2, py: 1.5, borderTop: 1, borderColor: 'divider' }}>

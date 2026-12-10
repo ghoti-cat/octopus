@@ -1,14 +1,11 @@
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { api, setClientApiKey } from '../api/client';
 import type { AuthMe } from '../api/types';
+import { readStorage, removeStorage, writeStorage } from '../utils/storage';
 import { API_KEY_STORAGE_KEY, AuthContext } from './context';
 
 function readStoredApiKey(): string {
-  try {
-    return window.localStorage.getItem(API_KEY_STORAGE_KEY) ?? '';
-  } catch {
-    return '';
-  }
+  return readStorage(API_KEY_STORAGE_KEY) ?? '';
 }
 
 export function AuthProvider({ children }: { children: ReactNode }) {
@@ -40,11 +37,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           setApiKey('');
           setClientApiKey('');
           setMe(null);
-          try {
-            window.localStorage.removeItem(API_KEY_STORAGE_KEY);
-          } catch {
-            // Ignore storage errors
-          }
+          removeStorage(API_KEY_STORAGE_KEY);
         }
       })
       .finally(() => {
@@ -64,22 +57,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setClientApiKey(trimmed);
     setApiKey(trimmed);
     setMe(identity);
-    try {
-      window.localStorage.setItem(API_KEY_STORAGE_KEY, trimmed);
-    } catch {
-      // Ignore storage errors
-    }
+    writeStorage(API_KEY_STORAGE_KEY, trimmed);
   }, []);
 
   const signOut = useCallback(() => {
     setClientApiKey('');
     setApiKey('');
     setMe(null);
-    try {
-      window.localStorage.removeItem(API_KEY_STORAGE_KEY);
-    } catch {
-      // Ignore storage errors
-    }
+    removeStorage(API_KEY_STORAGE_KEY);
   }, []);
 
   const isFullAccess = me?.role === 'full_access';

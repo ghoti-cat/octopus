@@ -116,9 +116,10 @@ export function LoginPage() {
                     variant="contained"
                     size="large"
                     fullWidth
-                    disabled={submitting || !keyInput.trim()}
+                    loading={submitting}
+                    disabled={!keyInput.trim()}
                   >
-                    {submitting ? t('auth.validating') : t('auth.signIn')}
+                    {t('auth.signIn')}
                   </Button>
                 </Stack>
               </Box>

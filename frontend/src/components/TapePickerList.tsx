@@ -1,5 +1,4 @@
 import Checkbox from '@mui/material/Checkbox';
-import CircularProgress from '@mui/material/CircularProgress';
 import List from '@mui/material/List';
 import ListItemButton from '@mui/material/ListItemButton';
 import ListItemIcon from '@mui/material/ListItemIcon';
@@ -10,6 +9,7 @@ import type { Tape } from '../api/types';
 import { useI18n } from '../i18n/context';
 import { formatBytes } from '../utils/format';
 import { formatLocationLabel, formatMediaType } from '../utils/labels';
+import { LoadingSpinner } from './FeedbackAlert';
 import { MonoBadge } from './MonoBadge';
 import { TapeStatusChip } from './StatusChip';
 
@@ -33,12 +33,7 @@ export function TapePickerList({
   const { t } = useI18n();
 
   if (loading) {
-    return (
-      <Stack direction="row" spacing={1.5} alignItems="center" sx={{ py: 1.5 }}>
-        <CircularProgress size={18} />
-        <Typography variant="body2">{t('common.loading')}</Typography>
-      </Stack>
-    );
+    return <LoadingSpinner label={t('common.loading')} />;
   }
 
   if (candidates.length === 0) {

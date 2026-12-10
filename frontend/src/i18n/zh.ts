@@ -25,6 +25,7 @@ export const zhMessages: Record<TranslationKey, string> = {
   // Common Actions & Labels
   'common.refresh': '刷新',
   'common.cancel': '取消',
+  'common.clear': '清除',
   'common.close': '关闭',
   'common.save': '保存',
   'common.create': '创建',
@@ -51,7 +52,6 @@ export const zhMessages: Record<TranslationKey, string> = {
   'auth.apiKeyPlaceholder': 'oct_...',
   'auth.signIn': '登录',
   'auth.signOut': '退出登录',
-  'auth.validating': '正在验证API密钥…',
   'auth.invalidKey': 'API密钥无效或已被吊销。',
   'auth.roleFull': '全局管理员',
   'auth.roleScoped': '存储池受限',

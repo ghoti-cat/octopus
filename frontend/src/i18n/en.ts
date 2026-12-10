@@ -23,6 +23,7 @@ export const enMessages = {
   // Common Actions & Labels
   'common.refresh': 'Refresh',
   'common.cancel': 'Cancel',
+  'common.clear': 'Clear',
   'common.close': 'Close',
   'common.save': 'Save',
   'common.create': 'Create',
@@ -49,7 +50,6 @@ export const enMessages = {
   'auth.apiKeyPlaceholder': 'oct_...',
   'auth.signIn': 'Sign In',
   'auth.signOut': 'Sign Out',
-  'auth.validating': 'Validating API key…',
   'auth.invalidKey': 'Invalid or revoked API key.',
   'auth.roleFull': 'Full Access',
   'auth.roleScoped': 'Pool Scoped',

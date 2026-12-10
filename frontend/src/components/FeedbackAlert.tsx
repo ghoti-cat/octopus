@@ -75,7 +75,15 @@ export function EmptyState({ message }: { message: string }) {
   );
 }
 
-export function LoadingSpinner() {
+export function LoadingSpinner({ label }: { label?: string }) {
+  if (label) {
+    return (
+      <Stack direction="row" spacing={1.5} alignItems="center" sx={{ py: 2 }}>
+        <CircularProgress size={20} />
+        <Typography variant="body2">{label}</Typography>
+      </Stack>
+    );
+  }
   return (
     <Stack alignItems="center" sx={{ py: 5 }}>
       <CircularProgress size={24} />

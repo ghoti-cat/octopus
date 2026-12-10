@@ -3,6 +3,13 @@ import { createTheme, type PaletteMode, type Theme } from '@mui/material/styles'
 export const MONO_FONT_FAMILY =
   "'Noto Sans Mono', 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace";
 
+type AccessibleTone = 'primary' | 'success' | 'warning' | 'error';
+
+export function accessibleToneColor(theme: Theme, tone: AccessibleTone): string {
+  const paletteTone = theme.palette[tone];
+  return theme.palette.mode === 'light' ? paletteTone.dark : paletteTone.main;
+}
+
 export function createOctopusTheme(mode: PaletteMode): Theme {
   const isDark = mode === 'dark';
 
@@ -50,8 +57,14 @@ export function createOctopusTheme(mode: PaletteMode): Theme {
     components: {
       MuiCssBaseline: {
         styleOverrides: {
+          'html, body, #root': {
+            height: '100%',
+          },
           'html, body': {
             textAutospace: 'normal',
+          },
+          body: {
+            fontFeatureSettings: "'cv02', 'cv03', 'cv04', 'cv11'",
           },
         },
       },

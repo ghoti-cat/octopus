@@ -1,3 +1,5 @@
+import type { TaskStatus } from '../api/types';
+
 const BYTE_UNITS = ['B', 'KiB', 'MiB', 'GiB', 'TiB', 'PiB'] as const;
 
 export function formatBytes(bytes: number | undefined | null): string {
@@ -90,6 +92,22 @@ export function isEffectivelyCompressed(originalBytes: number, storedBytes?: num
   if (storedBytes === undefined || storedBytes <= 0 || originalBytes <= 0) return false;
   if (storedBytes >= originalBytes) return false;
   return Number((originalBytes / storedBytes).toFixed(2)) > 1;
+}
+
+export function formatCompressionSummary(
+  originalBytes: number,
+  storedBytes: number | undefined,
+  formatStored: (formattedBytes: string) => string,
+  uncompressedLabel: string,
+): string {
+  if (!isEffectivelyCompressed(originalBytes, storedBytes) || storedBytes === undefined) {
+    return uncompressedLabel;
+  }
+  return `${formatStored(formatBytes(storedBytes))} · ${(originalBytes / storedBytes).toFixed(2)}x`;
+}
+
+export function isActiveTaskStatus(status: TaskStatus): boolean {
+  return status === 'queued' || status === 'running';
 }
 
 export function compareTasksOldestFirst(

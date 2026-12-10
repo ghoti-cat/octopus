@@ -1,10 +1,11 @@
 import Box from '@mui/material/Box';
 import Stack from '@mui/material/Stack';
-import Tooltip from '@mui/material/Tooltip';
 import Typography from '@mui/material/Typography';
 import type { TapeSegment } from '../api/types';
 import { useI18n } from '../i18n/context';
+import { accessibleToneColor } from '../theme/palette';
 import { formatBytes, isEffectivelyCompressed } from '../utils/format';
+import { SegmentedBar, type BarSegment } from './SegmentedBar';
 
 interface CapacityBarProps {
   liveBytes: number;
@@ -66,24 +67,19 @@ export function CapacityBar({
   const freeBytes = Math.max(0, totalBytes - usedBytes);
   const effectiveCompressed =
     logicalLiveBytes !== undefined && isEffectivelyCompressed(logicalLiveBytes, liveBytes);
-  const displaySegments = buildDisplaySegments(liveBytes, deadBytes, segments);
 
-  // Scale segment widths to totalBytes, keeping total width within 100%.
-  let remainingPct = 100;
-  const bars =
-    totalBytes > 0
-      ? displaySegments.map((seg, idx) => {
-          const rawPct = (seg.bytes / totalBytes) * 100;
-          const widthPct = Math.min(remainingPct, Math.max(0, rawPct));
-          remainingPct = Math.max(0, remainingPct - widthPct);
-          return {
-            key: `${seg.kind}-${idx}`,
-            kind: seg.kind,
-            bytes: seg.bytes,
-            widthPct,
-          };
-        })
-      : [];
+  const barSegments: BarSegment[] = buildDisplaySegments(liveBytes, deadBytes, segments).map(
+    (seg, idx) => ({
+      key: `${seg.kind}-${idx}`,
+      kind: seg.kind,
+      value: seg.bytes,
+      color: seg.kind === 'live' ? 'primary.main' : 'warning.main',
+      tooltip:
+        seg.kind === 'live'
+          ? t('poolDetail.stat.live', { value: formatBytes(seg.bytes) })
+          : t('poolDetail.stat.dead', { value: formatBytes(seg.bytes) }),
+    }),
+  );
 
   const renderLiveLabel = () => {
     if (!effectiveCompressed || logicalLiveBytes === undefined) {
@@ -97,41 +93,18 @@ export function CapacityBar({
   };
 
   const track = (
-    <Box
-      data-testid="capacity-bar-track"
+    <SegmentedBar
+      testId="capacity-bar-track"
+      segments={barSegments}
+      total={totalBytes}
+      height={compact ? 8 : 10}
+      bordered
+      minSegmentWidth={2}
       sx={{
-        display: 'flex',
-        height: compact ? 8 : 10,
         width: inline ? { xs: '100%', sm: 160 } : '100%',
         flexShrink: 0,
-        borderRadius: 99,
-        overflow: 'hidden',
-        bgcolor: 'action.hover',
-        border: 1,
-        borderColor: 'divider',
       }}
-    >
-      {bars.map((bar) => (
-        <Tooltip
-          key={bar.key}
-          title={
-            bar.kind === 'live'
-              ? t('poolDetail.stat.live', { value: formatBytes(bar.bytes) })
-              : t('poolDetail.stat.dead', { value: formatBytes(bar.bytes) })
-          }
-        >
-          <Box
-            data-segment-kind={bar.kind}
-            sx={{
-              width: `${bar.widthPct}%`,
-              minWidth: bar.bytes > 0 ? 2 : 0,
-              bgcolor: bar.kind === 'live' ? 'primary.main' : 'warning.main',
-              transition: 'width 200ms ease',
-            }}
-          />
-        </Tooltip>
-      ))}
-    </Box>
+    />
   );
 
   const legend = (
@@ -169,10 +142,7 @@ export function CapacityBar({
           <Typography
             variant="caption"
             sx={(theme) => ({
-              color:
-                theme.palette.mode === 'light'
-                  ? theme.palette.warning.dark
-                  : theme.palette.warning.main,
+              color: accessibleToneColor(theme, 'warning'),
               fontWeight: 600,
               fontVariantNumeric: 'tabular-nums',
             })}

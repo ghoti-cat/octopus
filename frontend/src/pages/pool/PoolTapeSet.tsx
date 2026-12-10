@@ -1,15 +1,10 @@
 import { useCallback, useState } from 'react';
 import Box from '@mui/material/Box';
 import Button from '@mui/material/Button';
-import Card from '@mui/material/Card';
 import Chip from '@mui/material/Chip';
 import IconButton from '@mui/material/IconButton';
 import Stack from '@mui/material/Stack';
-import Table from '@mui/material/Table';
-import TableBody from '@mui/material/TableBody';
 import TableCell from '@mui/material/TableCell';
-import TableContainer from '@mui/material/TableContainer';
-import TableHead from '@mui/material/TableHead';
 import TableRow from '@mui/material/TableRow';
 import Tooltip from '@mui/material/Tooltip';
 import Typography from '@mui/material/Typography';
@@ -21,7 +16,7 @@ import type { Tape, Task } from '../../api/types';
 import { useAuth } from '../../auth/context';
 import { CapacityBar } from '../../components/CapacityBar';
 import { ConfirmImpactDialog } from '../../components/ConfirmImpactDialog';
-import { EmptyState } from '../../components/FeedbackAlert';
+import { DataTableCard } from '../../components/DataTableCard';
 import { MonoBadge } from '../../components/MonoBadge';
 import { TapeStatusChip } from '../../components/StatusChip';
 import { useI18n } from '../../i18n/context';
@@ -48,7 +43,7 @@ export function PoolTapeSet({ poolName, tapes, onChanged, onNotify }: PoolTapeSe
   const ordered = [...tapes].sort((a, b) => a.pool_seq - b.pool_seq);
 
   const loadRemovalImpact = useCallback(
-    () => api.getTapeRemovalImpact(poolName, removingTag ?? ''),
+    (signal: AbortSignal) => api.getTapeRemovalImpact(poolName, removingTag ?? '', signal),
     [poolName, removingTag],
   );
 
@@ -102,84 +97,67 @@ export function PoolTapeSet({ poolName, tapes, onChanged, onNotify }: PoolTapeSe
         )}
       </Stack>
 
-      <Card>
-        <Box sx={{ px: 2, py: 1.25, borderBottom: 1, borderColor: 'divider' }}>
-          <Typography variant="caption" color="text.secondary" display="block">
-            {t('poolTapes.subtitle')}
-          </Typography>
-        </Box>
-        {ordered.length === 0 ? (
-          <EmptyState message={t('poolTapes.empty')} />
-        ) : (
-          <TableContainer sx={{ overflowX: 'auto' }}>
-            <Table size="small">
-              <TableHead>
-                <TableRow>
-                  <TableCell>{t('poolTapes.col.seq')}</TableCell>
-                  <TableCell>{t('poolTapes.col.volumeTag')}</TableCell>
-                  <TableCell>{t('common.status')}</TableCell>
-                  <TableCell>{t('poolTapes.col.media')}</TableCell>
-                  <TableCell>{t('poolTapes.col.location')}</TableCell>
-                  <TableCell sx={{ minWidth: 240 }}>{t('poolTapes.col.usage')}</TableCell>
-                  <TableCell>{t('poolTapes.col.files')}</TableCell>
-                  {isFullAccess && <TableCell>{t('common.actions')}</TableCell>}
-                </TableRow>
-              </TableHead>
-              <TableBody>
-                {ordered.map((tape, idx) => (
-                  <TableRow key={tape.volume_tag} hover>
-                    <TableCell sx={{ whiteSpace: 'nowrap' }}>
-                      <Chip
-                        size="small"
-                        variant="outlined"
-                        label={`#${tape.pool_seq || idx + 1}`}
-                      />
-                    </TableCell>
-                    <TableCell sx={{ whiteSpace: 'nowrap' }}>
-                      <MonoBadge value={tape.volume_tag} copyable />
-                    </TableCell>
-                    <TableCell sx={{ whiteSpace: 'nowrap' }}>
-                      <TapeStatusChip status={tape.status} />
-                    </TableCell>
-                    <TableCell sx={{ whiteSpace: 'nowrap' }}>
-                      {formatMediaType(tape.media_type)}
-                    </TableCell>
-                    <TableCell sx={{ whiteSpace: 'nowrap' }}>
-                      {formatLocationLabel(t, tape.location_type, tape.location_address)}
-                    </TableCell>
-                    <TableCell sx={{ minWidth: 240 }}>
-                      <CapacityBar
-                        liveBytes={tape.live_bytes}
-                        usedBytes={tape.used_bytes}
-                        logicalLiveBytes={tape.logical_live_bytes}
-                        deadBytes={tape.dead_bytes}
-                        totalBytes={tape.capacity_bytes}
-                        segments={tape.segments}
-                        compact
-                      />
-                    </TableCell>
-                    <TableCell sx={{ whiteSpace: 'nowrap' }}>{tape.next_file_number}</TableCell>
-                    {isFullAccess && (
-                      <TableCell sx={{ whiteSpace: 'nowrap' }}>
-                        <Tooltip title={t('common.remove')}>
-                          <IconButton
-                            size="small"
-                            color="error"
-                            aria-label={`${t('common.remove')} ${tape.volume_tag}`}
-                            onClick={() => setRemovingTag(tape.volume_tag)}
-                          >
-                            <RemoveCircleOutlineIcon fontSize="small" />
-                          </IconButton>
-                        </Tooltip>
-                      </TableCell>
-                    )}
-                  </TableRow>
-                ))}
-              </TableBody>
-            </Table>
-          </TableContainer>
-        )}
-      </Card>
+      <DataTableCard
+        subheader={t('poolTapes.subtitle')}
+        empty={ordered.length === 0}
+        emptyMessage={t('poolTapes.empty')}
+        head={
+          <>
+            <TableCell>{t('poolTapes.col.seq')}</TableCell>
+            <TableCell>{t('poolTapes.col.volumeTag')}</TableCell>
+            <TableCell>{t('common.status')}</TableCell>
+            <TableCell>{t('poolTapes.col.media')}</TableCell>
+            <TableCell>{t('poolTapes.col.location')}</TableCell>
+            <TableCell sx={{ minWidth: 240 }}>{t('poolTapes.col.usage')}</TableCell>
+            <TableCell>{t('poolTapes.col.files')}</TableCell>
+            {isFullAccess && <TableCell>{t('common.actions')}</TableCell>}
+          </>
+        }
+      >
+        {ordered.map((tape, idx) => (
+          <TableRow key={tape.volume_tag} hover>
+            <TableCell sx={{ whiteSpace: 'nowrap' }}>
+              <Chip size="small" variant="outlined" label={`#${tape.pool_seq || idx + 1}`} />
+            </TableCell>
+            <TableCell sx={{ whiteSpace: 'nowrap' }}>
+              <MonoBadge value={tape.volume_tag} copyable />
+            </TableCell>
+            <TableCell sx={{ whiteSpace: 'nowrap' }}>
+              <TapeStatusChip status={tape.status} />
+            </TableCell>
+            <TableCell sx={{ whiteSpace: 'nowrap' }}>{formatMediaType(tape.media_type)}</TableCell>
+            <TableCell sx={{ whiteSpace: 'nowrap' }}>
+              {formatLocationLabel(t, tape.location_type, tape.location_address)}
+            </TableCell>
+            <TableCell sx={{ minWidth: 240 }}>
+              <CapacityBar
+                liveBytes={tape.live_bytes}
+                usedBytes={tape.used_bytes}
+                logicalLiveBytes={tape.logical_live_bytes}
+                deadBytes={tape.dead_bytes}
+                totalBytes={tape.capacity_bytes}
+                segments={tape.segments}
+                compact
+              />
+            </TableCell>
+            <TableCell sx={{ whiteSpace: 'nowrap' }}>{tape.next_file_number}</TableCell>
+            {isFullAccess && (
+              <TableCell sx={{ whiteSpace: 'nowrap' }}>
+                <Tooltip title={t('common.remove')}>
+                  <IconButton
+                    size="small"
+                    color="error"
+                    aria-label={`${t('common.remove')} ${tape.volume_tag}`}
+                    onClick={() => setRemovingTag(tape.volume_tag)}
+                  >
+                    <RemoveCircleOutlineIcon fontSize="small" />
+                  </IconButton>
+                </Tooltip>
+              </TableCell>
+            )}
+          </TableRow>
+        ))}
+      </DataTableCard>
 
       <AddTapesDialog
         open={addOpen}

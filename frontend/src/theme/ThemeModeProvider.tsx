@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
 import CssBaseline from '@mui/material/CssBaseline';
 import { ThemeProvider, type PaletteMode } from '@mui/material/styles';
+import { writeStorage } from '../utils/storage';
 import {
   THEME_STORAGE_KEY,
   ThemeModeContext,
@@ -28,11 +29,7 @@ export function ThemeModeProvider({ children }: { children: ReactNode }) {
 
   const setMode = useCallback((next: ThemeMode) => {
     setModeState(next);
-    try {
-      window.localStorage.setItem(THEME_STORAGE_KEY, next);
-    } catch {
-      // Ignore storage access errors
-    }
+    writeStorage(THEME_STORAGE_KEY, next);
   }, []);
 
   const resolvedMode: PaletteMode = mode === 'system' ? systemMode : mode;
@@ -42,7 +39,7 @@ export function ThemeModeProvider({ children }: { children: ReactNode }) {
   return (
     <ThemeModeContext.Provider value={value}>
       <ThemeProvider theme={theme}>
-        <CssBaseline />
+        <CssBaseline enableColorScheme />
         {children}
       </ThemeProvider>
     </ThemeModeContext.Provider>

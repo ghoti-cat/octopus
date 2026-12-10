@@ -3,13 +3,13 @@ import { alpha, type Theme } from '@mui/material/styles';
 import Box from '@mui/material/Box';
 import Button from '@mui/material/Button';
 import Card from '@mui/material/Card';
-import CardContent from '@mui/material/CardContent';
 import Chip from '@mui/material/Chip';
 import IconButton from '@mui/material/IconButton';
 import ListItemIcon from '@mui/material/ListItemIcon';
 import ListItemText from '@mui/material/ListItemText';
 import Menu from '@mui/material/Menu';
 import MenuItem from '@mui/material/MenuItem';
+import Paper from '@mui/material/Paper';
 import Stack from '@mui/material/Stack';
 import Tooltip from '@mui/material/Tooltip';
 import Typography from '@mui/material/Typography';
@@ -29,9 +29,11 @@ import { ConfirmImpactDialog } from '../components/ConfirmImpactDialog';
 import { FeedbackAlert, LoadingSpinner } from '../components/FeedbackAlert';
 import { MonoBadge } from '../components/MonoBadge';
 import { PageHeader } from '../components/PageHeader';
-import { TapeStatusChip } from '../components/StatusChip';
+import { SectionCard } from '../components/SectionCard';
+import { DriveStatusChip, TapeStatusChip } from '../components/StatusChip';
 import { useI18n } from '../i18n/context';
 import { useOnTaskFinished, useTaskTracker } from '../tasks/context';
+import { accessibleToneColor } from '../theme/palette';
 import { errorMessage } from '../utils/format';
 import { formatMediaType } from '../utils/labels';
 import { usePollingQuery } from '../utils/usePollingQuery';
@@ -196,13 +198,10 @@ function TapeCatalogActions({
             closeMenu();
             onToggleDamaged(tape);
           }}
-          sx={(theme) => {
-            const paletteTone = isDamaged ? theme.palette.success : theme.palette.warning;
-            return {
-              ...COMPACT_MENU_ITEM_SX,
-              color: theme.palette.mode === 'light' ? paletteTone.dark : paletteTone.main,
-            };
-          }}
+          sx={(theme) => ({
+            ...COMPACT_MENU_ITEM_SX,
+            color: accessibleToneColor(theme, isDamaged ? 'success' : 'warning'),
+          })}
         >
           <ListItemIcon sx={COMPACT_MENU_ICON_SX}>
             {isDamaged ? (
@@ -398,7 +397,8 @@ function SlotCard({
   };
 
   return (
-    <Box
+    <Paper
+      variant="outlined"
       sx={(theme) => ({
         height: '100%',
         minWidth: 0,
@@ -407,7 +407,6 @@ function SlotCard({
         display: 'flex',
         flexDirection: 'column',
         justifyContent: 'space-between',
-        border: 1,
         borderStyle: slot.full ? 'solid' : 'dashed',
         borderRadius: 2,
         borderColor: slot.unsupported ? 'warning.main' : 'divider',
@@ -442,7 +441,7 @@ function SlotCard({
       </Stack>
 
       {renderSlotBody()}
-    </Box>
+    </Paper>
   );
 }
 
@@ -572,7 +571,7 @@ export function HardwarePage() {
   };
 
   const loadDeleteImpact = useCallback(
-    () => api.getTapeDeleteImpact(deletingTag ?? ''),
+    (signal: AbortSignal) => api.getTapeDeleteImpact(deletingTag ?? '', signal),
     [deletingTag],
   );
 
@@ -594,8 +593,10 @@ export function HardwarePage() {
           <Button
             variant="contained"
             startIcon={<SyncIcon />}
+            loading={syncing}
+            loadingPosition="start"
             onClick={() => void handleSync()}
-            disabled={syncing || loading}
+            disabled={loading}
           >
             {t('hardware.syncButton')}
           </Button>
@@ -626,235 +627,212 @@ export function HardwarePage() {
             />
           </Stack>
 
-          <Card>
-            <CardContent>
-              <Typography variant="subtitle1" sx={{ mb: 1.5 }}>
-                {t('hardware.drivesTitle')}
-              </Typography>
-              <Box
-                sx={{
-                  display: 'grid',
-                  gap: 2,
-                  gridTemplateColumns: { xs: '1fr', md: 'repeat(2, minmax(0, 1fr))' },
-                  gridAutoRows: '1fr',
-                }}
-              >
-                {hw.drives.map((drv) => {
-                  const loadedTape = drv.loaded ? tapeByTag.get(drv.volume_tag) : undefined;
-                  return (
-                    <Box
-                      key={drv.id}
-                      sx={{
-                        height: '100%',
-                        minWidth: 0,
-                        minHeight: 168,
-                        p: 2,
-                        border: 1,
-                        borderColor: 'divider',
-                        borderRadius: 2,
-                        display: 'flex',
-                        flexDirection: 'column',
-                        justifyContent: 'space-between',
-                      }}
+          <SectionCard title={t('hardware.drivesTitle')}>
+            <Box
+              sx={{
+                display: 'grid',
+                gap: 2,
+                gridTemplateColumns: { xs: '1fr', md: 'repeat(2, minmax(0, 1fr))' },
+                gridAutoRows: '1fr',
+              }}
+            >
+              {hw.drives.map((drv) => {
+                const loadedTape = drv.loaded ? tapeByTag.get(drv.volume_tag) : undefined;
+                return (
+                  <Paper
+                    key={drv.id}
+                    variant="outlined"
+                    sx={{
+                      height: '100%',
+                      minWidth: 0,
+                      minHeight: 168,
+                      p: 2,
+                      borderRadius: 2,
+                      display: 'flex',
+                      flexDirection: 'column',
+                      justifyContent: 'space-between',
+                    }}
+                  >
+                    <Stack
+                      direction="row"
+                      justifyContent="space-between"
+                      alignItems="center"
+                      spacing={1}
+                      flexWrap="wrap"
+                      useFlexGap
                     >
                       <Stack
                         direction="row"
-                        justifyContent="space-between"
-                        alignItems="center"
                         spacing={1}
+                        alignItems="center"
                         flexWrap="wrap"
                         useFlexGap
+                        sx={{ minWidth: 0 }}
                       >
+                        <MonoBadge value={drv.id} tone="primary" />
+                        <Typography
+                          variant="caption"
+                          color="text.secondary"
+                          sx={{ overflowWrap: 'anywhere' }}
+                        >
+                          {drv.device}
+                        </Typography>
+                        {drv.supported_media.map((m) => (
+                          <Chip
+                            key={m}
+                            size="small"
+                            variant="outlined"
+                            label={formatMediaType(m)}
+                          />
+                        ))}
+                      </Stack>
+                      <DriveStatusChip busy={drv.busy} />
+                    </Stack>
+
+                    {drv.loaded ? (
+                      <Box sx={{ mt: 1.5, pt: 1.5, borderTop: 1, borderColor: 'divider' }}>
                         <Stack
                           direction="row"
-                          spacing={1}
+                          justifyContent="space-between"
                           alignItems="center"
+                          spacing={1}
                           flexWrap="wrap"
                           useFlexGap
-                          sx={{ minWidth: 0 }}
                         >
-                          <MonoBadge value={drv.id} tone="primary" />
-                          <Typography
-                            variant="caption"
-                            color="text.secondary"
-                            sx={{ overflowWrap: 'anywhere' }}
-                          >
-                            {drv.device}
-                          </Typography>
-                          {drv.supported_media.map((m) => (
-                            <Chip
-                              key={m}
-                              size="small"
-                              variant="outlined"
-                              label={formatMediaType(m)}
-                            />
-                          ))}
-                        </Stack>
-                        <Chip
-                          size="small"
-                          color={drv.busy ? 'info' : 'default'}
-                          label={drv.busy ? t('overview.driveBusy') : t('overview.driveIdle')}
-                        />
-                      </Stack>
-
-                      {drv.loaded ? (
-                        <Box sx={{ mt: 1.5, pt: 1.5, borderTop: 1, borderColor: 'divider' }}>
                           <Stack
                             direction="row"
-                            justifyContent="space-between"
+                            spacing={0.75}
                             alignItems="center"
-                            spacing={1}
                             flexWrap="wrap"
                             useFlexGap
                           >
-                            <Stack
-                              direction="row"
-                              spacing={0.75}
-                              alignItems="center"
-                              flexWrap="wrap"
-                              useFlexGap
-                            >
-                              <TapeHeaderBadges
-                                volumeTag={drv.volume_tag}
-                                mediaType={loadedTape?.media_type}
-                                tape={loadedTape}
-                              />
-                            </Stack>
-                            <Button
-                              size="small"
-                              variant="outlined"
-                              disabled={Boolean(busyActions[`unload:${drv.id}`])}
-                              sx={COMPACT_ACTION_SX}
-                              startIcon={<EjectOutlinedIcon sx={{ fontSize: 15 }} />}
-                              onClick={() => void handleUnload(drv)}
-                            >
-                              {t('hardware.unload')}
-                            </Button>
+                            <TapeHeaderBadges
+                              volumeTag={drv.volume_tag}
+                              mediaType={loadedTape?.media_type}
+                              tape={loadedTape}
+                            />
                           </Stack>
-                          <TapeCatalogDetails
-                            tape={loadedTape}
-                            actions={
-                              <TapeCatalogActions
-                                tape={loadedTape}
-                                allowScan
-                                busy={Boolean(
-                                  loadedTape && busyActions[`tape:${loadedTape.volume_tag}`],
-                                )}
-                                onScan={(tag) => void handleScan(tag)}
-                                onToggleDamaged={handleToggleDamaged}
-                                onDelete={setDeletingTag}
-                              />
-                            }
-                          />
-                        </Box>
-                      ) : (
-                        <Typography variant="body2" color="text.secondary" sx={{ mt: 1.5 }}>
-                          {t('overview.driveEmpty')}
-                        </Typography>
-                      )}
-                    </Box>
-                  );
-                })}
-              </Box>
-            </CardContent>
-          </Card>
+                          <Button
+                            size="small"
+                            variant="outlined"
+                            disabled={Boolean(busyActions[`unload:${drv.id}`])}
+                            sx={COMPACT_ACTION_SX}
+                            startIcon={<EjectOutlinedIcon sx={{ fontSize: 15 }} />}
+                            onClick={() => void handleUnload(drv)}
+                          >
+                            {t('hardware.unload')}
+                          </Button>
+                        </Stack>
+                        <TapeCatalogDetails
+                          tape={loadedTape}
+                          actions={
+                            <TapeCatalogActions
+                              tape={loadedTape}
+                              allowScan
+                              busy={Boolean(
+                                loadedTape && busyActions[`tape:${loadedTape.volume_tag}`],
+                              )}
+                              onScan={(tag) => void handleScan(tag)}
+                              onToggleDamaged={handleToggleDamaged}
+                              onDelete={setDeletingTag}
+                            />
+                          }
+                        />
+                      </Box>
+                    ) : (
+                      <Typography variant="body2" color="text.secondary" sx={{ mt: 1.5 }}>
+                        {t('overview.driveEmpty')}
+                      </Typography>
+                    )}
+                  </Paper>
+                );
+              })}
+            </Box>
+          </SectionCard>
 
-          <Card>
-            <CardContent>
-              <Stack direction="row" spacing={1} alignItems="center" sx={{ mb: 1.5 }}>
-                <Typography variant="subtitle1">{t('hardware.slotsTitle')}</Typography>
-                <Chip size="small" variant="outlined" label={hw.slots.length} />
-              </Stack>
+          <SectionCard title={t('hardware.slotsTitle')} count={hw.slots.length}>
+            <Box
+              sx={{
+                display: 'grid',
+                gap: 1.5,
+                gridTemplateColumns: { xs: '1fr', lg: 'repeat(2, minmax(0, 1fr))' },
+                gridAutoRows: '1fr',
+              }}
+            >
+              {hw.slots.map((slot) => {
+                const slotTape = slot.volume_tag ? tapeByTag.get(slot.volume_tag) : undefined;
+                return (
+                  <SlotCard
+                    key={slot.address}
+                    slot={slot}
+                    tape={slotTape}
+                    drives={hw.drives}
+                    loadBusy={Boolean(busyActions[`load:${slot.address}`])}
+                    tapeBusy={Boolean(slotTape && busyActions[`tape:${slotTape.volume_tag}`])}
+                    onLoad={(drv, sl) => void handleLoad(drv, sl)}
+                    onScan={(tag) => void handleScan(tag)}
+                    onToggleDamaged={handleToggleDamaged}
+                    onDelete={setDeletingTag}
+                  />
+                );
+              })}
+            </Box>
+          </SectionCard>
+
+          {offlineTapes.length > 0 && (
+            <SectionCard title={t('hardware.offlineTapesTitle')} count={offlineTapes.length}>
               <Box
                 sx={{
                   display: 'grid',
                   gap: 1.5,
                   gridTemplateColumns: { xs: '1fr', lg: 'repeat(2, minmax(0, 1fr))' },
-                  gridAutoRows: '1fr',
                 }}
               >
-                {hw.slots.map((slot) => {
-                  const slotTape = slot.volume_tag ? tapeByTag.get(slot.volume_tag) : undefined;
-                  return (
-                    <SlotCard
-                      key={slot.address}
-                      slot={slot}
-                      tape={slotTape}
-                      drives={hw.drives}
-                      loadBusy={Boolean(busyActions[`load:${slot.address}`])}
-                      tapeBusy={Boolean(slotTape && busyActions[`tape:${slotTape.volume_tag}`])}
-                      onLoad={(drv, sl) => void handleLoad(drv, sl)}
-                      onScan={(tag) => void handleScan(tag)}
-                      onToggleDamaged={handleToggleDamaged}
-                      onDelete={setDeletingTag}
-                    />
-                  );
-                })}
-              </Box>
-            </CardContent>
-          </Card>
-
-          {offlineTapes.length > 0 && (
-            <Card>
-              <CardContent>
-                <Stack direction="row" spacing={1} alignItems="center" sx={{ mb: 1.5 }}>
-                  <Typography variant="subtitle1">{t('hardware.offlineTapesTitle')}</Typography>
-                  <Chip size="small" variant="outlined" label={offlineTapes.length} />
-                </Stack>
-                <Box
-                  sx={{
-                    display: 'grid',
-                    gap: 1.5,
-                    gridTemplateColumns: { xs: '1fr', lg: 'repeat(2, minmax(0, 1fr))' },
-                  }}
-                >
-                  {offlineTapes.map((tape) => (
-                    <Box
-                      key={tape.volume_tag}
-                      sx={{
-                        height: '100%',
-                        minWidth: 0,
-                        minHeight: 132,
-                        p: 1.75,
-                        border: 1,
-                        borderColor: 'divider',
-                        borderRadius: 2,
-                        display: 'flex',
-                        flexDirection: 'column',
-                        justifyContent: 'space-between',
-                      }}
+                {offlineTapes.map((tape) => (
+                  <Paper
+                    key={tape.volume_tag}
+                    variant="outlined"
+                    sx={{
+                      height: '100%',
+                      minWidth: 0,
+                      minHeight: 132,
+                      p: 1.75,
+                      borderRadius: 2,
+                      display: 'flex',
+                      flexDirection: 'column',
+                      justifyContent: 'space-between',
+                    }}
+                  >
+                    <Stack
+                      direction="row"
+                      spacing={0.75}
+                      alignItems="center"
+                      flexWrap="wrap"
+                      useFlexGap
                     >
-                      <Stack
-                        direction="row"
-                        spacing={0.75}
-                        alignItems="center"
-                        flexWrap="wrap"
-                        useFlexGap
-                      >
-                        <TapeHeaderBadges
-                          volumeTag={tape.volume_tag}
-                          mediaType={tape.media_type}
-                          tape={tape}
-                        />
-                      </Stack>
-                      <TapeCatalogDetails
+                      <TapeHeaderBadges
+                        volumeTag={tape.volume_tag}
+                        mediaType={tape.media_type}
                         tape={tape}
-                        actions={
-                          <TapeCatalogActions
-                            tape={tape}
-                            allowScan={false}
-                            busy={Boolean(busyActions[`tape:${tape.volume_tag}`])}
-                            onScan={(tag) => void handleScan(tag)}
-                            onToggleDamaged={handleToggleDamaged}
-                            onDelete={setDeletingTag}
-                          />
-                        }
                       />
-                    </Box>
-                  ))}
-                </Box>
-              </CardContent>
-            </Card>
+                    </Stack>
+                    <TapeCatalogDetails
+                      tape={tape}
+                      actions={
+                        <TapeCatalogActions
+                          tape={tape}
+                          allowScan={false}
+                          busy={Boolean(busyActions[`tape:${tape.volume_tag}`])}
+                          onScan={(tag) => void handleScan(tag)}
+                          onToggleDamaged={handleToggleDamaged}
+                          onDelete={setDeletingTag}
+                        />
+                      }
+                    />
+                  </Paper>
+                ))}
+              </Box>
+            </SectionCard>
           )}
         </Stack>
       )}

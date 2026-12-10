@@ -1,4 +1,5 @@
 import { createContext, useContext } from 'react';
+import { readStorage } from '../utils/storage';
 import { enMessages, type TranslationKey } from './en';
 import { zhMessages } from './zh';
 
@@ -13,13 +14,9 @@ function detectBrowserLocale(): Locale {
 }
 
 export function loadInitialLocale(): Locale {
-  try {
-    const saved = window.localStorage.getItem(LOCALE_STORAGE_KEY);
-    if (saved === 'en' || saved === 'zh') {
-      return saved;
-    }
-  } catch {
-    // Ignore storage access errors
+  const saved = readStorage(LOCALE_STORAGE_KEY);
+  if (saved === 'en' || saved === 'zh') {
+    return saved;
   }
   return detectBrowserLocale();
 }

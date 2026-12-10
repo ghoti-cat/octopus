@@ -1,8 +1,6 @@
 import { useCallback, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import Box from '@mui/material/Box';
-import Button from '@mui/material/Button';
-import Card from '@mui/material/Card';
 import FormControl from '@mui/material/FormControl';
 import InputLabel from '@mui/material/InputLabel';
 import MenuItem from '@mui/material/MenuItem';
@@ -10,15 +8,16 @@ import Select from '@mui/material/Select';
 import Stack from '@mui/material/Stack';
 import ToggleButton from '@mui/material/ToggleButton';
 import ToggleButtonGroup from '@mui/material/ToggleButtonGroup';
-import RefreshIcon from '@mui/icons-material/Refresh';
-import { api, triggerTaskDownload } from '../api/client';
+import { api } from '../api/client';
 import type { TaskStatus, TaskType } from '../api/types';
-import { FeedbackAlert, LoadingSpinner } from '../components/FeedbackAlert';
+import { FeedbackAlert } from '../components/FeedbackAlert';
 import { PageHeader } from '../components/PageHeader';
+import { RefreshButton } from '../components/RefreshButton';
 import { TasksTable } from '../components/TasksTable';
 import { useI18n } from '../i18n/context';
-import { compareTasksOldestFirst, errorMessage } from '../utils/format';
+import { compareTasksOldestFirst, errorMessage, isActiveTaskStatus } from '../utils/format';
 import { usePollingQuery } from '../utils/usePollingQuery';
+import { useTaskDownload } from '../utils/useTaskDownload';
 
 type TasksView = 'active' | 'history';
 
@@ -41,6 +40,7 @@ export function TasksPage() {
   const [typeFilter, setTypeFilter] = useState<string>('');
   const [statusFilter, setStatusFilter] = useState<string>('');
   const [actionError, setActionError] = useState<string | null>(null);
+  const { downloadError, clearDownloadError, downloadTask } = useTaskDownload();
 
   const availableStatuses = view === 'history' ? HISTORY_STATUSES : ACTIVE_STATUSES;
   const effectiveStatusFilter = availableStatuses.includes(statusFilter as TaskStatus)
@@ -75,12 +75,10 @@ export function TasksPage() {
     clearError,
     reload,
   } = usePollingQuery(fetchTasks, 3000);
-  const error = actionError ?? pollError;
+  const error = actionError ?? downloadError ?? pollError;
 
   const filteredTasks = (tasks ?? []).filter((tk) =>
-    view === 'history'
-      ? tk.status === 'succeeded' || tk.status === 'failed' || tk.status === 'cancelled'
-      : tk.status === 'queued' || tk.status === 'running',
+    view === 'history' ? !isActiveTaskStatus(tk.status) : isActiveTaskStatus(tk.status),
   );
   const visibleTasks =
     view === 'active' ? filteredTasks.sort(compareTasksOldestFirst) : filteredTasks;
@@ -94,35 +92,19 @@ export function TasksPage() {
     }
   };
 
-  const handleDownload = async (taskId: string) => {
-    try {
-      await triggerTaskDownload(taskId);
-    } catch (err: unknown) {
-      setActionError(errorMessage(err));
-    }
-  };
-
   return (
     <Box>
       <PageHeader
         title={t('tasks.title')}
         subtitle={t('tasks.subtitle')}
-        actions={
-          <Button
-            variant="outlined"
-            startIcon={<RefreshIcon />}
-            onClick={reload}
-            disabled={loading}
-          >
-            {t('common.refresh')}
-          </Button>
-        }
+        actions={<RefreshButton onClick={reload} disabled={loading} />}
       />
 
       <FeedbackAlert
         error={error}
         onClearError={() => {
           setActionError(null);
+          clearDownloadError();
           clearError();
         }}
       />
@@ -179,18 +161,13 @@ export function TasksPage() {
         </FormControl>
       </Stack>
 
-      <Card>
-        {tasks === null ? (
-          <LoadingSpinner />
-        ) : (
-          <TasksTable
-            tasks={visibleTasks}
-            emptyMessage={view === 'history' ? t('tasks.emptyHistory') : t('tasks.empty')}
-            onDownload={(taskId) => void handleDownload(taskId)}
-            onCancel={view === 'active' ? (taskId) => void handleCancel(taskId) : undefined}
-          />
-        )}
-      </Card>
+      <TasksTable
+        loading={tasks === null}
+        tasks={visibleTasks}
+        emptyMessage={view === 'history' ? t('tasks.emptyHistory') : t('tasks.empty')}
+        onDownload={downloadTask}
+        onCancel={view === 'active' ? (taskId) => void handleCancel(taskId) : undefined}
+      />
     </Box>
   );
 }

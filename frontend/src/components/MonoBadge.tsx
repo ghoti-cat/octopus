@@ -5,7 +5,7 @@ import IconButton from '@mui/material/IconButton';
 import Tooltip from '@mui/material/Tooltip';
 import ContentCopyIcon from '@mui/icons-material/ContentCopy';
 import CheckIcon from '@mui/icons-material/Check';
-import { MONO_FONT_FAMILY } from '../theme/palette';
+import { MONO_FONT_FAMILY, accessibleToneColor } from '../theme/palette';
 import { useI18n } from '../i18n/context';
 
 interface MonoBadgeProps {
@@ -80,10 +80,7 @@ export function MonoBadge({
       sx={(theme) => {
         const isNeutral = tone === 'neutral';
         const paletteTone = isNeutral ? null : theme.palette[tone];
-        let fg = theme.palette.text.primary;
-        if (paletteTone) {
-          fg = theme.palette.mode === 'light' ? paletteTone.dark : paletteTone.main;
-        }
+        const fg = isNeutral ? theme.palette.text.primary : accessibleToneColor(theme, tone);
         return {
           display: 'inline-flex',
           alignItems: 'center',

@@ -1,39 +1,13 @@
 import type { ReactNode } from 'react';
-import { act, render, renderHook, screen, waitFor } from '@testing-library/react';
+import { act, renderHook, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { MemoryRouter } from 'react-router-dom';
 import { describe, expect, it, vi } from 'vitest';
-import { OctopusRoutes } from '../App';
 import { AuthProvider } from '../auth/AuthProvider';
 import { API_KEY_STORAGE_KEY } from '../auth/context';
-import { I18nProvider } from '../i18n/I18nProvider';
 import { TRACKED_TASKS_STORAGE_KEY, useTaskTracker } from '../tasks/context';
 import { TaskTrackerProvider } from '../tasks/TaskTrackerProvider';
-import { ThemeModeProvider } from '../theme/ThemeModeProvider';
 import { usePollingQuery } from '../utils/usePollingQuery';
-
-function jsonResponse(body: unknown, status = 200): Response {
-  return new Response(JSON.stringify(body), {
-    status,
-    headers: { 'Content-Type': 'application/json' },
-  });
-}
-
-function renderWithAuth(initialPath = '/') {
-  return render(
-    <I18nProvider>
-      <ThemeModeProvider>
-        <AuthProvider>
-          <TaskTrackerProvider>
-            <MemoryRouter initialEntries={[initialPath]}>
-              <OctopusRoutes />
-            </MemoryRouter>
-          </TaskTrackerProvider>
-        </AuthProvider>
-      </ThemeModeProvider>
-    </I18nProvider>,
-  );
-}
+import { jsonResponse, renderApp } from './testUtils';
 
 const emptyOverview = {
   pools: [],
@@ -73,7 +47,7 @@ describe('role-based navigation', () => {
       return Promise.resolve(jsonResponse({}, 404));
     });
 
-    renderWithAuth('/');
+    renderApp('/');
 
     await waitFor(() => {
       expect(screen.getByText('Tape Library')).toBeInTheDocument();
@@ -112,7 +86,7 @@ describe('role-based navigation', () => {
       return Promise.resolve(jsonResponse({}, 404));
     });
 
-    renderWithAuth('/');
+    renderApp('/');
 
     await waitFor(() => {
       expect(screen.getByRole('link', { name: 'Storage Pools' })).toBeInTheDocument();
@@ -205,7 +179,7 @@ describe('role-based navigation', () => {
       return Promise.resolve(jsonResponse({}, 404));
     });
 
-    renderWithAuth('/');
+    renderApp('/');
 
     const poolsHeading = await screen.findByText('Pool Capacity Summary');
     const drivesHeading = screen.getByText('Drive Bays');
@@ -300,7 +274,7 @@ describe('role-based navigation', () => {
       return Promise.resolve(jsonResponse({}, 404));
     });
 
-    renderWithAuth('/tasks');
+    renderApp('/tasks');
 
     // Tracked task must survive refresh while AuthProvider validates!
     expect(await screen.findByLabelText('Tracked tasks')).toBeInTheDocument();
@@ -378,7 +352,7 @@ describe('role-based navigation', () => {
       return Promise.resolve(jsonResponse({}, 404));
     });
 
-    renderWithAuth('/pools');
+    renderApp('/pools');
     expect(await screen.findByText('HW Compression')).toBeInTheDocument();
     expect(screen.queryByText('Auto-Evict FIFO')).not.toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: 'Delete' }));
@@ -399,7 +373,7 @@ describe('role-based navigation', () => {
 
   it('omits the Full-access keys hint block on the login page', async () => {
     vi.spyOn(window.navigator, 'language', 'get').mockReturnValue('en-US');
-    renderWithAuth('/');
+    renderApp('/');
 
     expect(await screen.findByText('Sign in to Octopus')).toBeInTheDocument();
     expect(screen.queryByText(/Full-access keys can manage hardware/i)).not.toBeInTheDocument();

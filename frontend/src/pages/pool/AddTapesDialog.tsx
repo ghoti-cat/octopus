@@ -1,12 +1,8 @@
 import { useState } from 'react';
 import Alert from '@mui/material/Alert';
-import Button from '@mui/material/Button';
-import Dialog from '@mui/material/Dialog';
-import DialogActions from '@mui/material/DialogActions';
-import DialogContent from '@mui/material/DialogContent';
-import DialogTitle from '@mui/material/DialogTitle';
 import Stack from '@mui/material/Stack';
 import { api } from '../../api/client';
+import { ModalDialog } from '../../components/ModalDialog';
 import { TapePickerList } from '../../components/TapePickerList';
 import { useI18n } from '../../i18n/context';
 import { errorMessage } from '../../utils/format';
@@ -42,34 +38,27 @@ export function AddTapesDialog({ open, poolName, onClose, onAdded }: AddTapesDia
   };
 
   return (
-    <Dialog open={open} onClose={submitting ? undefined : onClose} maxWidth="sm" fullWidth>
-      <DialogTitle>{t('poolTapes.addTitle', { pool: poolName })}</DialogTitle>
-      <DialogContent dividers>
-        <Stack spacing={2}>
-          <Alert severity="info">{t('poolTapes.addNote')}</Alert>
-          {error && <Alert severity="error">{error}</Alert>}
-          <TapePickerList
-            candidates={candidates}
-            selected={selected}
-            loading={loading}
-            disabled={submitting}
-            maxHeight={320}
-            onToggle={toggleTag}
-          />
-        </Stack>
-      </DialogContent>
-      <DialogActions>
-        <Button onClick={onClose} disabled={submitting}>
-          {t('common.cancel')}
-        </Button>
-        <Button
-          variant="contained"
-          onClick={() => void handleAdd()}
-          disabled={submitting || selected.length === 0}
-        >
-          {t('poolTapes.addConfirm', { count: selected.length })}
-        </Button>
-      </DialogActions>
-    </Dialog>
+    <ModalDialog
+      open={open}
+      title={t('poolTapes.addTitle', { pool: poolName })}
+      busy={submitting}
+      error={error}
+      confirmLabel={t('poolTapes.addConfirm', { count: selected.length })}
+      confirmDisabled={selected.length === 0}
+      onClose={onClose}
+      onConfirm={() => void handleAdd()}
+    >
+      <Stack spacing={2}>
+        <Alert severity="info">{t('poolTapes.addNote')}</Alert>
+        <TapePickerList
+          candidates={candidates}
+          selected={selected}
+          loading={loading}
+          disabled={submitting}
+          maxHeight={320}
+          onToggle={toggleTag}
+        />
+      </Stack>
+    </ModalDialog>
   );
 }

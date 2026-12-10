@@ -1,54 +1,9 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { MemoryRouter, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
 import { describe, expect, it, vi } from 'vitest';
-import { OctopusRoutes } from '../App';
 import * as apiClient from '../api/client';
-import { AuthProvider } from '../auth/AuthProvider';
 import { API_KEY_STORAGE_KEY } from '../auth/context';
-import { I18nProvider } from '../i18n/I18nProvider';
-import { PoolDetailPage } from '../pages/pool/PoolDetailPage';
-import { TaskTrackerProvider } from '../tasks/TaskTrackerProvider';
-import { ThemeModeProvider } from '../theme/ThemeModeProvider';
-
-function jsonResponse(body: unknown, status = 200): Response {
-  return new Response(JSON.stringify(body), {
-    status,
-    headers: { 'Content-Type': 'application/json' },
-  });
-}
-
-function LocationProbe() {
-  const location = useLocation();
-  const navigate = useNavigate();
-  return (
-    <>
-      <span data-testid="router-search">{location.search}</span>
-      <button type="button" onClick={() => void navigate(-1)}>
-        history-back
-      </button>
-    </>
-  );
-}
-
-function renderPoolDetail(poolName = 'vm-backups') {
-  return render(
-    <I18nProvider>
-      <ThemeModeProvider>
-        <AuthProvider>
-          <TaskTrackerProvider>
-            <MemoryRouter initialEntries={[`/pools/${poolName}`]}>
-              <LocationProbe />
-              <Routes>
-                <Route path="/pools/:poolName" element={<PoolDetailPage />} />
-              </Routes>
-            </MemoryRouter>
-          </TaskTrackerProvider>
-        </AuthProvider>
-      </ThemeModeProvider>
-    </I18nProvider>,
-  );
-}
+import { jsonResponse, renderApp } from './testUtils';
 
 const adminMe = {
   id: 'k1',
@@ -162,7 +117,7 @@ describe('pool detail workflows', () => {
       return Promise.resolve(jsonResponse({}, 404));
     });
 
-    renderPoolDetail();
+    const { router } = renderApp('/pools/vm-backups');
 
     const folderBtn = await screen.findByRole('button', { name: 'pve/' });
     await user.click(folderBtn);
@@ -176,14 +131,14 @@ describe('pool detail workflows', () => {
     expect(screen.getByRole('button', { name: 'Delete pve/vm-101.vma.zst' })).toHaveTextContent(
       'Delete',
     );
-    expect(
-      new URLSearchParams(screen.getByTestId('router-search').textContent ?? '').get('path'),
-    ).toBe('pve/');
+    expect(new URLSearchParams(router.state.location.search).get('path')).toBe('pve/');
 
     // Browser Back steps back to the root folder instead of leaving the pool page.
-    await user.click(screen.getByRole('button', { name: 'history-back' }));
+    await act(async () => {
+      await router.navigate(-1);
+    });
     expect(await screen.findByRole('button', { name: 'pve/' })).toBeInTheDocument();
-    expect(screen.getByTestId('router-search')).toHaveTextContent('');
+    expect(router.state.location.search).toBe('');
   });
 
   it('guards tab switch and sidebar navigation during active upload and aborts on confirm', async () => {
@@ -217,19 +172,7 @@ describe('pool detail workflows', () => {
       return Promise.resolve(jsonResponse({}, 404));
     });
 
-    render(
-      <I18nProvider>
-        <ThemeModeProvider>
-          <AuthProvider>
-            <TaskTrackerProvider>
-              <MemoryRouter initialEntries={['/pools/vm-backups']}>
-                <OctopusRoutes />
-              </MemoryRouter>
-            </TaskTrackerProvider>
-          </AuthProvider>
-        </ThemeModeProvider>
-      </I18nProvider>,
-    );
+    renderApp('/pools/vm-backups');
 
     const dropzone = await screen.findByTestId('file-browser-dropzone');
     const file = new File(['hello'], 'big-backup.vma.zst', { type: 'application/octet-stream' });
@@ -310,7 +253,7 @@ describe('pool detail workflows', () => {
       return Promise.resolve(jsonResponse({}, 404));
     });
 
-    renderPoolDetail();
+    renderApp('/pools/vm-backups');
 
     await user.click(await screen.findByRole('tab', { name: /Tape Set/i }));
     await user.click(await screen.findByRole('button', { name: 'Remove OCT001L6' }));
@@ -390,7 +333,7 @@ describe('pool detail workflows', () => {
       return Promise.resolve(jsonResponse({}, 404));
     });
 
-    renderPoolDetail();
+    renderApp('/pools/vm-backups');
 
     await user.click(await screen.findByRole('tab', { name: /Tape Set/i }));
     const reorgButtons = await screen.findAllByRole('button', { name: 'Reorganize Tapes' });
@@ -481,7 +424,7 @@ describe('pool detail workflows', () => {
       return Promise.resolve(jsonResponse({}, 404));
     });
 
-    renderPoolDetail();
+    renderApp('/pools/vm-backups');
 
     const folderCb = await screen.findByLabelText('Select pve/');
     const storedCb = screen.getByLabelText('Select readme.txt');
@@ -566,7 +509,7 @@ describe('pool detail workflows', () => {
       return Promise.resolve(jsonResponse({}, 404));
     });
 
-    renderPoolDetail();
+    renderApp('/pools/vm-backups');
 
     expect(await screen.findByText('logs.txt')).toBeInTheDocument();
     expect(screen.getByText(/Compressed .* · 2\.00x/)).toBeInTheDocument();

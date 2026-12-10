@@ -6,7 +6,7 @@ import HourglassTopOutlinedIcon from '@mui/icons-material/HourglassTopOutlined';
 import WarningAmberOutlinedIcon from '@mui/icons-material/WarningAmberOutlined';
 import type { FileRecord, TapeStatus, TaskStatus, TaskType } from '../api/types';
 import { useI18n } from '../i18n/context';
-import { formatStageLabel } from '../utils/labels';
+import { formatStageLabel, statusChipColor } from '../utils/labels';
 
 const TAPE_COLORS: Record<TapeStatus, ChipProps['color']> = {
   blank: 'default',
@@ -16,13 +16,17 @@ const TAPE_COLORS: Record<TapeStatus, ChipProps['color']> = {
   offline: 'warning',
 };
 
-const TASK_STATUS_COLORS: Record<TaskStatus, ChipProps['color']> = {
-  queued: 'default',
-  running: 'info',
-  succeeded: 'success',
-  failed: 'error',
-  cancelled: 'warning',
-};
+export function DriveStatusChip({ busy, sx }: { busy: boolean; sx?: ChipProps['sx'] }) {
+  const { t } = useI18n();
+  return (
+    <Chip
+      size="small"
+      color={busy ? 'info' : 'default'}
+      label={busy ? t('overview.driveBusy') : t('overview.driveIdle')}
+      sx={sx}
+    />
+  );
+}
 
 export function TapeStatusChip({ status }: { status: TapeStatus }) {
   const { t } = useI18n();
@@ -38,13 +42,7 @@ export function TapeStatusChip({ status }: { status: TapeStatus }) {
 
 export function TaskStatusChip({ status }: { status: TaskStatus }) {
   const { t } = useI18n();
-  return (
-    <Chip
-      size="small"
-      color={TASK_STATUS_COLORS[status] ?? 'default'}
-      label={t(`status.task.${status}`)}
-    />
-  );
+  return <Chip size="small" color={statusChipColor(status)} label={t(`status.task.${status}`)} />;
 }
 
 export function TaskTypeChip({ type }: { type: TaskType }) {

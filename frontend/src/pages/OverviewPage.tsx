@@ -1,26 +1,36 @@
-import { useCallback, useState, type ReactNode } from 'react';
+import { useCallback, type ReactNode } from 'react';
 import { Link as RouterLink } from 'react-router-dom';
 import Box from '@mui/material/Box';
 import Button from '@mui/material/Button';
 import Card from '@mui/material/Card';
+import CardActionArea from '@mui/material/CardActionArea';
 import CardContent from '@mui/material/CardContent';
-import Chip from '@mui/material/Chip';
 import LinearProgress from '@mui/material/LinearProgress';
+import Paper from '@mui/material/Paper';
 import Stack from '@mui/material/Stack';
 import Tooltip from '@mui/material/Tooltip';
 import Typography from '@mui/material/Typography';
-import RefreshIcon from '@mui/icons-material/Refresh';
-import { api, triggerTaskDownload } from '../api/client';
+import { api } from '../api/client';
 import type { TapeCounts } from '../api/types';
 import { useAuth } from '../auth/context';
 import { CapacityBar } from '../components/CapacityBar';
 import { EmptyState, FeedbackAlert, LoadingSpinner } from '../components/FeedbackAlert';
 import { MonoBadge } from '../components/MonoBadge';
 import { PageHeader } from '../components/PageHeader';
+import { RefreshButton } from '../components/RefreshButton';
+import { SectionCard } from '../components/SectionCard';
+import { SegmentedBar } from '../components/SegmentedBar';
+import { DriveStatusChip } from '../components/StatusChip';
 import { TasksTable } from '../components/TasksTable';
 import { useI18n } from '../i18n/context';
-import { compareTasksOldestFirst, errorMessage, formatBytes, formatPercent } from '../utils/format';
+import {
+  compareTasksOldestFirst,
+  formatBytes,
+  formatPercent,
+  isActiveTaskStatus,
+} from '../utils/format';
 import { usePollingQuery } from '../utils/usePollingQuery';
+import { useTaskDownload } from '../utils/useTaskDownload';
 
 function KpiCard({
   label,
@@ -70,61 +80,45 @@ function TapeCountsBar({
   idle: number;
 }) {
   const { t } = useI18n();
-  const total = counts.total;
   const segments = [
     {
+      key: 'assigned',
       kind: 'assigned',
-      count: assigned,
+      value: assigned,
       color: 'primary.main',
-      label: t('overview.kpi.tapesAssigned', { count: assigned }),
+      tooltip: t('overview.kpi.tapesAssigned', { count: assigned }),
     },
     {
+      key: 'idle',
       kind: 'idle',
-      count: idle,
+      value: idle,
       color: 'success.main',
-      label: t('overview.kpi.tapesIdle', { count: idle }),
+      tooltip: t('overview.kpi.tapesIdle', { count: idle }),
     },
     {
+      key: 'unsupported',
       kind: 'unsupported',
-      count: counts.unsupported,
+      value: counts.unsupported,
       color: 'warning.main',
-      label: t('overview.kpi.tapesUnsupported', { count: counts.unsupported }),
+      tooltip: t('overview.kpi.tapesUnsupported', { count: counts.unsupported }),
     },
-  ].filter((seg) => seg.count > 0);
+  ];
 
   return (
-    <Box
-      data-testid="tape-counts-bar"
-      sx={{
-        display: 'flex',
-        height: 6,
-        borderRadius: 99,
-        overflow: 'hidden',
-        bgcolor: 'action.hover',
-        mb: 1,
-      }}
-    >
-      {total > 0 &&
-        segments.map((seg) => (
-          <Tooltip key={seg.kind} title={seg.label}>
-            <Box
-              data-segment-kind={seg.kind}
-              sx={{
-                width: `${Math.min(100, (seg.count / total) * 100)}%`,
-                bgcolor: seg.color,
-                transition: 'width 200ms ease',
-              }}
-            />
-          </Tooltip>
-        ))}
-    </Box>
+    <SegmentedBar
+      testId="tape-counts-bar"
+      segments={segments}
+      total={counts.total}
+      height={6}
+      sx={{ mb: 1 }}
+    />
   );
 }
 
 export function OverviewPage() {
   const { t } = useI18n();
   const { isFullAccess } = useAuth();
-  const [actionError, setActionError] = useState<string | null>(null);
+  const { downloadError, clearDownloadError, downloadTask } = useTaskDownload();
   const fetchOverview = useCallback((signal: AbortSignal) => api.getOverview(signal), []);
   const {
     data,
@@ -133,14 +127,11 @@ export function OverviewPage() {
     clearError,
     reload,
   } = usePollingQuery(fetchOverview, 4000);
-  const error = actionError ?? pollError;
+  const error = downloadError ?? pollError;
 
-  const activeTasks =
-    data?.recent_tasks.filter((tk) => tk.status === 'queued' || tk.status === 'running') ?? [];
+  const activeTasks = data?.recent_tasks.filter((tk) => isActiveTaskStatus(tk.status)) ?? [];
   const overviewTasks = (
-    data?.recent_tasks.filter(
-      (tk) => tk.status === 'queued' || tk.status === 'running' || tk.download_ready,
-    ) ?? []
+    data?.recent_tasks.filter((tk) => isActiveTaskStatus(tk.status) || tk.download_ready) ?? []
   ).sort(compareTasksOldestFirst);
   const activeTaskCount = activeTasks.length;
   const stagingUsed = data ? Math.max(0, data.staging.total_bytes - data.staging.free_bytes) : 0;
@@ -162,15 +153,6 @@ export function OverviewPage() {
   const idleTapes = tc ? (tc.idle ?? 0) : 0;
   const assignedTapes = tc ? (tc.assigned ?? Math.max(0, tc.usable - idleTapes)) : 0;
 
-  const handleDownload = async (taskId: string) => {
-    setActionError(null);
-    try {
-      await triggerTaskDownload(taskId);
-    } catch (err: unknown) {
-      setActionError(errorMessage(err));
-    }
-  };
-
   const showDrives = Boolean(data && (isFullAccess || data.drives.length > 0));
 
   return (
@@ -178,21 +160,12 @@ export function OverviewPage() {
       <PageHeader
         title={t('overview.title')}
         subtitle={t('overview.subtitle')}
-        actions={
-          <Button
-            variant="outlined"
-            startIcon={<RefreshIcon />}
-            onClick={reload}
-            disabled={loading}
-          >
-            {t('common.refresh')}
-          </Button>
-        }
+        actions={<RefreshButton onClick={reload} disabled={loading} />}
       />
       <FeedbackAlert
         error={error}
         onClearError={() => {
-          setActionError(null);
+          clearDownloadError();
           clearError();
         }}
       />
@@ -258,46 +231,38 @@ export function OverviewPage() {
             />
           </Box>
 
-          <Card>
-            <CardContent>
-              <Typography variant="subtitle1" sx={{ mb: 1.5 }}>
-                {t('overview.poolsSummaryTitle')}
-              </Typography>
-              {data.pools.length === 0 ? (
-                <EmptyState message={t('overview.noPools')} />
-              ) : (
-                <Box
-                  sx={{
-                    display: 'grid',
-                    gap: 2,
-                    gridTemplateColumns: { xs: '1fr', md: 'repeat(2, minmax(0, 1fr))' },
-                    gridAutoRows: '1fr',
-                  }}
-                >
-                  {data.pools.map((pool) => (
-                    <Box
-                      key={pool.id}
+          <SectionCard title={t('overview.poolsSummaryTitle')}>
+            {data.pools.length === 0 ? (
+              <EmptyState message={t('overview.noPools')} />
+            ) : (
+              <Box
+                sx={{
+                  display: 'grid',
+                  gap: 2,
+                  gridTemplateColumns: { xs: '1fr', md: 'repeat(2, minmax(0, 1fr))' },
+                  gridAutoRows: '1fr',
+                }}
+              >
+                {data.pools.map((pool) => (
+                  <Card
+                    key={pool.id}
+                    sx={{
+                      height: '100%',
+                      minWidth: 0,
+                      borderRadius: 1.5,
+                      '&:hover': { borderColor: 'primary.main' },
+                    }}
+                  >
+                    <CardActionArea
                       component={RouterLink}
                       to={`/pools/${encodeURIComponent(pool.name)}`}
                       sx={{
                         height: '100%',
-                        minWidth: 0,
                         p: 2,
-                        border: 1,
-                        borderColor: 'divider',
-                        borderRadius: 1.5,
                         display: 'flex',
                         flexDirection: 'column',
+                        alignItems: 'stretch',
                         justifyContent: 'space-between',
-                        textDecoration: 'none',
-                        color: 'inherit',
-                        '&:hover': { borderColor: 'primary.main' },
-                        '&:focus-visible': {
-                          outline: '2px solid',
-                          outlineColor: 'primary.main',
-                          outlineOffset: 2,
-                          borderColor: 'primary.main',
-                        },
                       }}
                     >
                       <Stack
@@ -327,101 +292,83 @@ export function OverviewPage() {
                         deadBytes={pool.dead_bytes}
                         totalBytes={pool.total_capacity_bytes}
                       />
-                    </Box>
-                  ))}
-                </Box>
-              )}
-            </CardContent>
-          </Card>
+                    </CardActionArea>
+                  </Card>
+                ))}
+              </Box>
+            )}
+          </SectionCard>
 
           {showDrives && (
-            <Card>
-              <CardContent>
-                <Stack
-                  direction="row"
-                  justifyContent="space-between"
-                  alignItems="center"
-                  sx={{ mb: 1.5 }}
-                >
-                  <Typography variant="subtitle1">{t('overview.drivesTitle')}</Typography>
-                  {isFullAccess && (
-                    <Button component={RouterLink} to="/hardware" size="small">
-                      {t('overview.viewAllTapes')}
-                    </Button>
-                  )}
-                </Stack>
-                <Box
-                  sx={{
-                    display: 'grid',
-                    gap: 1.5,
-                    gridTemplateColumns: { xs: '1fr', sm: 'repeat(2, minmax(0, 1fr))' },
-                    gridAutoRows: '1fr',
-                  }}
-                >
-                  {data.drives.map((drv) => (
-                    <Box
-                      key={drv.id}
-                      sx={{
-                        height: '100%',
-                        minWidth: 0,
-                        p: 1.5,
-                        border: 1,
-                        borderColor: 'divider',
-                        borderRadius: 1.5,
-                        display: 'flex',
-                        flexDirection: 'column',
-                        justifyContent: 'space-between',
-                        gap: 1,
-                      }}
+            <SectionCard
+              title={t('overview.drivesTitle')}
+              action={
+                isFullAccess ? (
+                  <Button component={RouterLink} to="/hardware" size="small">
+                    {t('overview.viewAllTapes')}
+                  </Button>
+                ) : undefined
+              }
+            >
+              <Box
+                sx={{
+                  display: 'grid',
+                  gap: 1.5,
+                  gridTemplateColumns: { xs: '1fr', sm: 'repeat(2, minmax(0, 1fr))' },
+                  gridAutoRows: '1fr',
+                }}
+              >
+                {data.drives.map((drv) => (
+                  <Paper
+                    key={drv.id}
+                    variant="outlined"
+                    sx={{
+                      height: '100%',
+                      minWidth: 0,
+                      p: 1.5,
+                      borderRadius: 1.5,
+                      display: 'flex',
+                      flexDirection: 'column',
+                      justifyContent: 'space-between',
+                      gap: 1,
+                    }}
+                  >
+                    <Stack
+                      direction="row"
+                      justifyContent="space-between"
+                      alignItems="center"
+                      spacing={1}
+                      sx={{ minWidth: 0 }}
                     >
-                      <Stack
-                        direction="row"
-                        justifyContent="space-between"
-                        alignItems="center"
-                        spacing={1}
-                        sx={{ minWidth: 0 }}
-                      >
-                        <MonoBadge value={drv.id} tone="primary" />
-                        <Chip
-                          size="small"
-                          color={drv.busy ? 'info' : 'default'}
-                          label={drv.busy ? t('overview.driveBusy') : t('overview.driveIdle')}
-                          sx={{ flexShrink: 0 }}
-                        />
-                      </Stack>
-                      <Tooltip title={drv.device}>
-                        <Typography variant="caption" color="text.secondary" display="block" noWrap>
-                          {drv.device}
-                        </Typography>
-                      </Tooltip>
-                    </Box>
-                  ))}
-                </Box>
-              </CardContent>
-            </Card>
+                      <MonoBadge value={drv.id} tone="primary" />
+                      <DriveStatusChip busy={drv.busy} sx={{ flexShrink: 0 }} />
+                    </Stack>
+                    <Tooltip title={drv.device}>
+                      <Typography variant="caption" color="text.secondary" display="block" noWrap>
+                        {drv.device}
+                      </Typography>
+                    </Tooltip>
+                  </Paper>
+                ))}
+              </Box>
+            </SectionCard>
           )}
 
-          <Card>
-            <CardContent>
-              <Stack
-                direction="row"
-                justifyContent="space-between"
-                alignItems="center"
-                sx={{ mb: 1.5 }}
-              >
-                <Typography variant="subtitle1">{t('overview.recentTasksTitle')}</Typography>
-                <Button component={RouterLink} to="/tasks" size="small">
-                  {t('overview.viewAllTasks')}
-                </Button>
-              </Stack>
-              <TasksTable
-                tasks={overviewTasks.slice(0, 8)}
-                emptyMessage={t('overview.noTasks')}
-                compact
-                onDownload={(taskId) => void handleDownload(taskId)}
-              />
-            </CardContent>
-          </Card>
+          <SectionCard
+            title={t('overview.recentTasksTitle')}
+            action={
+              <Button component={RouterLink} to="/tasks" size="small">
+                {t('overview.viewAllTasks')}
+              </Button>
+            }
+          >
+            <TasksTable
+              tasks={overviewTasks.slice(0, 8)}
+              emptyMessage={t('overview.noTasks')}
+              compact
+              onDownload={downloadTask}
+            />
+          </SectionCard>
         </Stack>
       )}
     </Box>

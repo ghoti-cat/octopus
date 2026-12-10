@@ -1,7 +1,8 @@
 import type { ReactNode } from 'react';
+import AppBar from '@mui/material/AppBar';
 import Box from '@mui/material/Box';
-import Paper from '@mui/material/Paper';
 import Stack from '@mui/material/Stack';
+import Toolbar from '@mui/material/Toolbar';
 import Typography from '@mui/material/Typography';
 import { useI18n } from '../i18n/context';
 import { ThemeLangControls } from './ThemeLangControls';
@@ -35,34 +36,38 @@ interface TopBarProps {
 
 export function TopBar({ leading, trailing }: TopBarProps) {
   return (
-    <Paper
-      component="header"
-      square
+    <AppBar
+      position="sticky"
+      color="inherit"
+      elevation={0}
       sx={{
-        height: 56,
-        pl: 1.5,
-        pr: { xs: 2, md: 2.5 },
         borderBottom: 1,
         borderColor: 'divider',
-        display: 'flex',
-        alignItems: 'center',
-        justifyContent: 'space-between',
-        gap: 1.5,
-        position: 'sticky',
-        top: 0,
-        zIndex: 1100,
-        flexShrink: 0,
+        bgcolor: 'background.paper',
       }}
     >
-      <Stack direction="row" spacing={1} alignItems="center">
-        {leading}
-        <BrandHeader />
-      </Stack>
+      <Toolbar
+        variant="dense"
+        disableGutters
+        sx={{
+          height: 56,
+          minHeight: 56,
+          pl: 1.5,
+          pr: { xs: 2, md: 2.5 },
+          justifyContent: 'space-between',
+          gap: 1.5,
+        }}
+      >
+        <Stack direction="row" spacing={1} alignItems="center">
+          {leading}
+          <BrandHeader />
+        </Stack>
 
-      <Stack direction="row" spacing={1.25} alignItems="center">
-        <ThemeLangControls />
-        {trailing}
-      </Stack>
-    </Paper>
+        <Stack direction="row" spacing={1.25} alignItems="center">
+          <ThemeLangControls />
+          {trailing}
+        </Stack>
+      </Toolbar>
+    </AppBar>
   );
 }

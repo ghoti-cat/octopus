@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { ApiError, api } from '../api/client';
-import type { Task, TaskStatus } from '../api/types';
+import type { Task } from '../api/types';
 import { useAuth } from '../auth/context';
+import { isActiveTaskStatus } from '../utils/format';
+import { readStorage, removeStorage, writeStorage } from '../utils/storage';
 import {
   TRACKED_TASKS_STORAGE_KEY,
   TaskTrackerContext,
@@ -13,10 +15,6 @@ const MAX_TRACKED_TASKS = 8;
 const POLL_INTERVAL_MS = 1500;
 const AUTO_DISMISS_MS = 30_000;
 const RESUME_GRACE_MS = 3_000;
-
-function isActiveStatus(status: TaskStatus): boolean {
-  return status === 'queued' || status === 'running';
-}
 
 function shouldAutoDismiss(task: Task): boolean {
   if (task.status === 'cancelled') return true;
@@ -49,7 +47,7 @@ function defaultTaskLabel(task: Task): string {
 
 function loadStoredItems(): TrackedTaskItem[] {
   try {
-    const raw = window.localStorage.getItem(TRACKED_TASKS_STORAGE_KEY);
+    const raw = readStorage(TRACKED_TASKS_STORAGE_KEY);
     if (!raw) return [];
     const parsed = JSON.parse(raw) as unknown;
     if (!Array.isArray(parsed)) return [];
@@ -83,14 +81,10 @@ function loadStoredItems(): TrackedTaskItem[] {
 }
 
 function saveStoredItems(items: TrackedTaskItem[]): void {
-  try {
-    if (items.length === 0) {
-      window.localStorage.removeItem(TRACKED_TASKS_STORAGE_KEY);
-    } else {
-      window.localStorage.setItem(TRACKED_TASKS_STORAGE_KEY, JSON.stringify(items));
-    }
-  } catch {
-    // Ignore storage quota or private mode restrictions.
+  if (items.length === 0) {
+    removeStorage(TRACKED_TASKS_STORAGE_KEY);
+  } else {
+    writeStorage(TRACKED_TASKS_STORAGE_KEY, JSON.stringify(items));
   }
 }
 
@@ -108,7 +102,7 @@ function mergePolledTasks(
       next.push(item);
       continue;
     }
-    if (isActiveStatus(item.task.status) && !isActiveStatus(fresh.status)) {
+    if (isActiveTaskStatus(item.task.status) && !isActiveTaskStatus(fresh.status)) {
       newlyFinished.push(fresh);
     }
     const finishedAtMs = shouldAutoDismiss(fresh) ? (item.finishedAtMs ?? Date.now()) : undefined;
@@ -172,7 +166,7 @@ export function TaskTrackerProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const clearCompleted = useCallback(() => {
-    setItems((prev) => prev.filter((item) => isActiveStatus(item.task.status)));
+    setItems((prev) => prev.filter((item) => isActiveTaskStatus(item.task.status)));
   }, []);
 
   const setAutoDismissPaused = useCallback((paused: boolean) => {
@@ -213,7 +207,7 @@ export function TaskTrackerProvider({ children }: { children: ReactNode }) {
     };
   }, [items, autoDismissPaused]);
 
-  const hasActive = items.some((item) => isActiveStatus(item.task.status));
+  const hasActive = items.some((item) => isActiveTaskStatus(item.task.status));
 
   useEffect(() => {
     if (!me || !hasActive) return;
@@ -224,7 +218,7 @@ export function TaskTrackerProvider({ children }: { children: ReactNode }) {
 
     const pollOnce = async () => {
       const activeIds = itemsRef.current
-        .filter((item) => isActiveStatus(item.task.status))
+        .filter((item) => isActiveTaskStatus(item.task.status))
         .map((item) => item.id);
       if (activeIds.length === 0 || cancelled) return;
 

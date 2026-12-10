@@ -1,36 +1,8 @@
-import { render, screen, waitFor } from '@testing-library/react';
+import { screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { MemoryRouter } from 'react-router-dom';
 import { describe, expect, it, vi } from 'vitest';
-import { OctopusRoutes } from '../App';
-import { AuthProvider } from '../auth/AuthProvider';
 import { API_KEY_STORAGE_KEY } from '../auth/context';
-import { I18nProvider } from '../i18n/I18nProvider';
-import { TaskTrackerProvider } from '../tasks/TaskTrackerProvider';
-import { ThemeModeProvider } from '../theme/ThemeModeProvider';
-
-function jsonResponse(body: unknown, status = 200): Response {
-  return new Response(JSON.stringify(body), {
-    status,
-    headers: { 'Content-Type': 'application/json' },
-  });
-}
-
-function renderApp(initialPath: string) {
-  return render(
-    <I18nProvider>
-      <ThemeModeProvider>
-        <AuthProvider>
-          <TaskTrackerProvider>
-            <MemoryRouter initialEntries={[initialPath]}>
-              <OctopusRoutes />
-            </MemoryRouter>
-          </TaskTrackerProvider>
-        </AuthProvider>
-      </ThemeModeProvider>
-    </I18nProvider>,
-  );
-}
+import { jsonResponse, renderApp } from './testUtils';
 
 const superadminMe = {
   id: 'k1',

@@ -1,44 +1,30 @@
 import { useCallback, useState } from 'react';
 import Box from '@mui/material/Box';
-import Button from '@mui/material/Button';
-import Card from '@mui/material/Card';
-import Chip, { type ChipProps } from '@mui/material/Chip';
+import Chip from '@mui/material/Chip';
 import FormControl from '@mui/material/FormControl';
 import InputLabel from '@mui/material/InputLabel';
 import MenuItem from '@mui/material/MenuItem';
 import Select from '@mui/material/Select';
 import Stack from '@mui/material/Stack';
-import Table from '@mui/material/Table';
-import TableBody from '@mui/material/TableBody';
 import TableCell from '@mui/material/TableCell';
-import TableContainer from '@mui/material/TableContainer';
-import TableHead from '@mui/material/TableHead';
 import TableRow from '@mui/material/TableRow';
-import TextField from '@mui/material/TextField';
 import Tooltip from '@mui/material/Tooltip';
 import Typography from '@mui/material/Typography';
-import RefreshIcon from '@mui/icons-material/Refresh';
 import { api } from '../api/client';
-import { EmptyState, FeedbackAlert, LoadingSpinner } from '../components/FeedbackAlert';
+import { DataTableCard } from '../components/DataTableCard';
+import { FeedbackAlert } from '../components/FeedbackAlert';
 import { InlineCode, MonoBadge } from '../components/MonoBadge';
 import { PageHeader } from '../components/PageHeader';
+import { RefreshButton } from '../components/RefreshButton';
+import { SearchTextField } from '../components/SearchTextField';
 import { useI18n } from '../i18n/context';
 import { formatDateTime } from '../utils/format';
-import { formatLogAction } from '../utils/labels';
+import { formatLogAction, statusChipColor } from '../utils/labels';
 import { usePollingQuery } from '../utils/usePollingQuery';
 
 type LogStatus = 'enqueued' | 'succeeded' | 'failed' | 'cancelled';
 
 const LOG_STATUSES: LogStatus[] = ['enqueued', 'succeeded', 'failed', 'cancelled'];
-
-const LOG_STATUS_COLORS: Record<string, ChipProps['color']> = {
-  enqueued: 'info',
-  queued: 'info',
-  running: 'info',
-  succeeded: 'success',
-  failed: 'error',
-  cancelled: 'warning',
-};
 
 export function OperationLogsPage() {
   const { locale, t } = useI18n();
@@ -75,94 +61,12 @@ export function OperationLogsPage() {
     return <InlineCode value={targetId} />;
   };
 
-  const renderTableCard = () => {
-    if (logs === null) {
-      return <LoadingSpinner />;
-    }
-    if (logs.length === 0) {
-      return <EmptyState message={t('logs.empty')} />;
-    }
-    return (
-      <TableContainer sx={{ overflowX: 'auto' }}>
-        <Table size="small">
-          <TableHead>
-            <TableRow>
-              <TableCell>{t('logs.col.time')}</TableCell>
-              <TableCell>{t('logs.col.actor')}</TableCell>
-              <TableCell>{t('logs.col.action')}</TableCell>
-              <TableCell>{t('logs.col.target')}</TableCell>
-              <TableCell>{t('logs.col.status')}</TableCell>
-              <TableCell>{t('logs.col.detail')}</TableCell>
-            </TableRow>
-          </TableHead>
-          <TableBody>
-            {logs.map((entry) => {
-              let actorLabel = entry.actor_name || '—';
-              if (entry.actor_name === 'system') {
-                actorLabel = t('logs.actorSystem');
-              }
-              return (
-                <TableRow key={entry.id} hover>
-                  <TableCell sx={{ whiteSpace: 'nowrap' }}>
-                    {formatDateTime(entry.created_at, locale)}
-                  </TableCell>
-                  <TableCell sx={{ whiteSpace: 'nowrap' }}>
-                    <Typography variant="body2" fontWeight={600}>
-                      {actorLabel}
-                    </Typography>
-                  </TableCell>
-                  <TableCell sx={{ whiteSpace: 'nowrap' }}>
-                    <Chip
-                      size="small"
-                      variant="outlined"
-                      label={formatLogAction(t, entry.action)}
-                    />
-                  </TableCell>
-                  <TableCell sx={{ maxWidth: 280 }}>
-                    {renderTarget(entry.target_type, entry.target_id)}
-                  </TableCell>
-                  <TableCell sx={{ whiteSpace: 'nowrap' }}>
-                    <Chip
-                      size="small"
-                      color={LOG_STATUS_COLORS[entry.status] ?? 'default'}
-                      label={formatLogStatus(entry.status)}
-                    />
-                  </TableCell>
-                  <TableCell sx={{ maxWidth: 320 }}>
-                    {entry.detail ? (
-                      <Tooltip title={entry.detail}>
-                        <Typography variant="caption" color="text.secondary" noWrap display="block">
-                          {entry.detail}
-                        </Typography>
-                      </Tooltip>
-                    ) : (
-                      '—'
-                    )}
-                  </TableCell>
-                </TableRow>
-              );
-            })}
-          </TableBody>
-        </Table>
-      </TableContainer>
-    );
-  };
-
   return (
     <Box>
       <PageHeader
         title={t('logs.title')}
         subtitle={t('logs.subtitle')}
-        actions={
-          <Button
-            variant="outlined"
-            startIcon={<RefreshIcon />}
-            onClick={reload}
-            disabled={loading}
-          >
-            {t('common.refresh')}
-          </Button>
-        }
+        actions={<RefreshButton onClick={reload} disabled={loading} />}
       />
 
       <FeedbackAlert error={error} onClearError={clearError} />
@@ -174,12 +78,11 @@ export function OperationLogsPage() {
         sx={{ mb: 2, flexWrap: 'wrap' }}
         useFlexGap
       >
-        <TextField
-          size="small"
+        <SearchTextField
           placeholder={t('logs.searchPlaceholder')}
-          slotProps={{ htmlInput: { 'aria-label': t('logs.searchAria') } }}
+          ariaLabel={t('logs.searchAria')}
           value={query}
-          onChange={(e) => setQuery(e.target.value)}
+          onChange={setQuery}
           sx={{ minWidth: 260 }}
         />
         <FormControl size="small" sx={{ minWidth: 160 }}>
@@ -199,7 +102,62 @@ export function OperationLogsPage() {
         </FormControl>
       </Stack>
 
-      <Card>{renderTableCard()}</Card>
+      <DataTableCard
+        loading={logs === null}
+        empty={logs !== null && logs.length === 0}
+        emptyMessage={t('logs.empty')}
+        head={
+          <>
+            <TableCell>{t('logs.col.time')}</TableCell>
+            <TableCell>{t('logs.col.actor')}</TableCell>
+            <TableCell>{t('logs.col.action')}</TableCell>
+            <TableCell>{t('logs.col.target')}</TableCell>
+            <TableCell>{t('logs.col.status')}</TableCell>
+            <TableCell>{t('logs.col.detail')}</TableCell>
+          </>
+        }
+      >
+        {(logs ?? []).map((entry) => {
+          const actorLabel =
+            entry.actor_name === 'system' ? t('logs.actorSystem') : entry.actor_name || '—';
+          return (
+            <TableRow key={entry.id} hover>
+              <TableCell sx={{ whiteSpace: 'nowrap' }}>
+                {formatDateTime(entry.created_at, locale)}
+              </TableCell>
+              <TableCell sx={{ whiteSpace: 'nowrap' }}>
+                <Typography variant="body2" fontWeight={600}>
+                  {actorLabel}
+                </Typography>
+              </TableCell>
+              <TableCell sx={{ whiteSpace: 'nowrap' }}>
+                <Chip size="small" variant="outlined" label={formatLogAction(t, entry.action)} />
+              </TableCell>
+              <TableCell sx={{ maxWidth: 280 }}>
+                {renderTarget(entry.target_type, entry.target_id)}
+              </TableCell>
+              <TableCell sx={{ whiteSpace: 'nowrap' }}>
+                <Chip
+                  size="small"
+                  color={statusChipColor(entry.status === 'queued' ? 'enqueued' : entry.status)}
+                  label={formatLogStatus(entry.status)}
+                />
+              </TableCell>
+              <TableCell sx={{ maxWidth: 320 }}>
+                {entry.detail ? (
+                  <Tooltip title={entry.detail}>
+                    <Typography variant="caption" color="text.secondary" noWrap display="block">
+                      {entry.detail}
+                    </Typography>
+                  </Tooltip>
+                ) : (
+                  '—'
+                )}
+              </TableCell>
+            </TableRow>
+          );
+        })}
+      </DataTableCard>
     </Box>
   );
 }

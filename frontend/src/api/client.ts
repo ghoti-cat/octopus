@@ -189,8 +189,10 @@ export const api = {
   getAuthMe: (apiKey?: string) => apiRequest<AuthMe>('/auth/me', { apiKey }),
   getOverview: (signal?: AbortSignal) => apiRequest<OverviewResponse>('/overview', { signal }),
 
-  listPools: () => apiRequest<{ pools: Pool[] }>('/pools').then((res) => res.pools),
-  getPool: (poolName: string) => apiRequest<PoolDetailResponse>(`/pools/${encodePath(poolName)}`),
+  listPools: (signal?: AbortSignal) =>
+    apiRequest<{ pools: Pool[] }>('/pools', { signal }).then((res) => res.pools),
+  getPool: (poolName: string, signal?: AbortSignal) =>
+    apiRequest<PoolDetailResponse>(`/pools/${encodePath(poolName)}`, { signal }),
   createPool: (payload: {
     name: string;
     description: string;
@@ -214,9 +216,10 @@ export const api = {
       method: 'POST',
       body: { volume_tags: volumeTags },
     }),
-  getTapeRemovalImpact: (poolName: string, volumeTag: string) =>
+  getTapeRemovalImpact: (poolName: string, volumeTag: string, signal?: AbortSignal) =>
     apiRequest<TapeImpactResponse>(
       `/pools/${encodePath(poolName)}/tapes/${encodePath(volumeTag)}/removal-impact`,
+      { signal },
     ),
   removeTapeFromPool: (poolName: string, volumeTag: string, confirm: boolean) =>
     apiRequest<void>(
@@ -224,9 +227,10 @@ export const api = {
       { method: 'DELETE' },
     ),
 
-  getReorganizePlan: (poolName: string, force = false) =>
+  getReorganizePlan: (poolName: string, force = false, signal?: AbortSignal) =>
     apiRequest<ReorganizePlan>(
       `/pools/${encodePath(poolName)}/reorganize/plan?force=${String(force)}`,
+      { signal },
     ),
   startReorganize: (poolName: string, force = false) =>
     apiRequest<ReorganizeResponse>(`/pools/${encodePath(poolName)}/reorganize`, {
@@ -244,6 +248,7 @@ export const api = {
       limit?: number;
       offset?: number;
     } = {},
+    signal?: AbortSignal,
   ) => {
     const suffix = buildQuery({
       prefix: params.prefix || undefined,
@@ -253,10 +258,14 @@ export const api = {
       limit: params.limit,
       offset: params.offset,
     });
-    return apiRequest<FileListResponse>(`/pools/${encodePath(poolName)}/files${suffix}`);
+    return apiRequest<FileListResponse>(`/pools/${encodePath(poolName)}/files${suffix}`, {
+      signal,
+    });
   },
-  getFileDetail: (poolName: string, fileId: string) =>
-    apiRequest<FileRecord>(`/pools/${encodePath(poolName)}/files/${encodePath(fileId)}`),
+  getFileDetail: (poolName: string, fileId: string, signal?: AbortSignal) =>
+    apiRequest<FileRecord>(`/pools/${encodePath(poolName)}/files/${encodePath(fileId)}`, {
+      signal,
+    }),
   deleteFile: (poolName: string, fileId: string) =>
     apiRequest<void>(`/pools/${encodePath(poolName)}/files/${encodePath(fileId)}`, {
       method: 'DELETE',
@@ -316,14 +325,15 @@ export const api = {
       method: 'PATCH',
       body: { status },
     }),
-  getTapeDeleteImpact: (volumeTag: string) =>
-    apiRequest<TapeImpactResponse>(`/tapes/${encodePath(volumeTag)}/delete-impact`),
+  getTapeDeleteImpact: (volumeTag: string, signal?: AbortSignal) =>
+    apiRequest<TapeImpactResponse>(`/tapes/${encodePath(volumeTag)}/delete-impact`, { signal }),
   deleteTape: (volumeTag: string, confirm: boolean) =>
     apiRequest<void>(`/tapes/${encodePath(volumeTag)}?confirm=${String(confirm)}`, {
       method: 'DELETE',
     }),
 
-  listApiKeys: () => apiRequest<{ keys: APIKey[] }>('/keys').then((res) => res.keys),
+  listApiKeys: (signal?: AbortSignal) =>
+    apiRequest<{ keys: APIKey[] }>('/keys', { signal }).then((res) => res.keys),
   createApiKey: (payload: CreateAPIKeyRequest) =>
     apiRequest<CreateAPIKeyResponse>('/keys', { method: 'POST', body: payload }),
   deleteApiKey: (keyId: string) =>

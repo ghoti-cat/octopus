@@ -1,18 +1,15 @@
 import { createContext, useContext } from 'react';
 import type { PaletteMode } from '@mui/material/styles';
+import { readStorage } from '../utils/storage';
 
 export type ThemeMode = 'light' | 'dark' | 'system';
 
 export const THEME_STORAGE_KEY = 'octopus.theme';
 
 export function loadInitialThemeMode(): ThemeMode {
-  try {
-    const saved = window.localStorage.getItem(THEME_STORAGE_KEY);
-    if (saved === 'light' || saved === 'dark' || saved === 'system') {
-      return saved;
-    }
-  } catch {
-    // Ignore storage access errors
+  const saved = readStorage(THEME_STORAGE_KEY);
+  if (saved === 'light' || saved === 'dark' || saved === 'system') {
+    return saved;
   }
   return 'system';
 }

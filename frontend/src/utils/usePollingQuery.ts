@@ -1,7 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { errorMessage } from './format';
 
-interface PollingQueryResult<T> {
+interface AsyncQueryOptions {
+  enabled?: boolean;
+  clearDataOnFetch?: boolean;
+}
+
+interface AsyncQueryResult<T> {
   data: T | null;
   loading: boolean;
   error: string | null;
@@ -10,19 +15,27 @@ interface PollingQueryResult<T> {
 }
 
 /**
- * Polls an async fetcher sequentially so slow requests never overlap,
+ * Runs an async fetcher (optionally polling sequentially at `intervalMs`),
  * aborting in-flight requests on unmount, dependency change, or manual reload.
  */
 export function usePollingQuery<T>(
   fetcher: (signal: AbortSignal) => Promise<T>,
-  intervalMs: number,
-): PollingQueryResult<T> {
+  intervalMs?: number,
+  options: AsyncQueryOptions = {},
+): AsyncQueryResult<T> {
+  const { enabled = true, clearDataOnFetch = false } = options;
   const [data, setData] = useState<T | null>(null);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(enabled);
   const [error, setError] = useState<string | null>(null);
   const runRef = useRef<((manual: boolean) => void) | null>(null);
 
   useEffect(() => {
+    if (!enabled) {
+      runRef.current = null;
+      setLoading(false);
+      return undefined;
+    }
+
     let disposed = false;
     let timerId: number | null = null;
     let controller: AbortController | null = null;
@@ -35,7 +48,9 @@ export function usePollingQuery<T>(
     };
 
     const scheduleNext = () => {
-      timerId = window.setTimeout(poll, intervalMs);
+      if (intervalMs !== undefined && intervalMs > 0) {
+        timerId = window.setTimeout(poll, intervalMs);
+      }
     };
 
     const run = async (manual: boolean) => {
@@ -72,6 +87,10 @@ export function usePollingQuery<T>(
     runRef.current = (manual: boolean) => {
       void run(manual);
     };
+    if (clearDataOnFetch) {
+      setData(null);
+      setError(null);
+    }
     setLoading(true);
     poll();
 
@@ -81,7 +100,7 @@ export function usePollingQuery<T>(
       clearTimer();
       controller?.abort();
     };
-  }, [fetcher, intervalMs]);
+  }, [fetcher, intervalMs, enabled, clearDataOnFetch]);
 
   const reload = useCallback(() => {
     runRef.current?.(true);
@@ -90,4 +109,11 @@ export function usePollingQuery<T>(
   const clearError = useCallback(() => setError(null), []);
 
   return { data, loading, error, clearError, reload };
+}
+
+export function useAsyncQuery<T>(
+  fetcher: (signal: AbortSignal) => Promise<T>,
+  options: AsyncQueryOptions = {},
+): AsyncQueryResult<T> {
+  return usePollingQuery(fetcher, undefined, options);
 }

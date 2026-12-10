@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type ReactNode } from 'react';
+import { useCallback, useState, type ReactNode } from 'react';
 import { useParams, useSearchParams } from 'react-router-dom';
 import Alert from '@mui/material/Alert';
 import Box from '@mui/material/Box';
@@ -12,17 +12,16 @@ import Tabs from '@mui/material/Tabs';
 import Typography from '@mui/material/Typography';
 import AutoFixHighOutlinedIcon from '@mui/icons-material/AutoFixHighOutlined';
 import EditOutlinedIcon from '@mui/icons-material/EditOutlined';
-import RefreshIcon from '@mui/icons-material/Refresh';
 import { api } from '../../api/client';
-import type { Pool, PoolDetailResponse, Task } from '../../api/types';
+import type { Pool, Task } from '../../api/types';
 import { useAuth } from '../../auth/context';
 import { CapacityBar } from '../../components/CapacityBar';
 import { FeedbackAlert, LoadingSpinner } from '../../components/FeedbackAlert';
 import { PageHeader } from '../../components/PageHeader';
+import { RefreshButton } from '../../components/RefreshButton';
 import { useI18n } from '../../i18n/context';
-import { useNavigationGuard } from '../../navigation/context';
 import { useOnTaskFinished, useTaskTracker } from '../../tasks/context';
-import { errorMessage } from '../../utils/format';
+import { useAsyncQuery } from '../../utils/usePollingQuery';
 import { PoolFormDialog } from '../PoolFormDialog';
 import { PoolFileBrowser } from './PoolFileBrowser';
 import { PoolTapeSet } from './PoolTapeSet';
@@ -116,11 +115,9 @@ export function PoolDetailPage() {
   const decodedName = decodeURIComponent(poolName);
   const { t } = useI18n();
   const { isFullAccess } = useAuth();
-  const { confirmNavigation } = useNavigationGuard();
   const { trackTask } = useTaskTracker();
 
   const [searchParams, setSearchParams] = useSearchParams();
-  const [detail, setDetail] = useState<PoolDetailResponse | null>(null);
   const tab: 'files' | 'tapes' = searchParams.get('tab') === 'tapes' ? 'tapes' : 'files';
   const setTab = useCallback(
     (nextTab: 'files' | 'tapes') => {
@@ -135,37 +132,30 @@ export function PoolDetailPage() {
     },
     [searchParams, setSearchParams],
   );
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+
+  const fetchPool = useCallback(
+    (signal: AbortSignal) => api.getPool(decodedName, signal),
+    [decodedName],
+  );
+  const {
+    data: detail,
+    loading,
+    error,
+    clearError,
+    reload,
+  } = useAsyncQuery(fetchPool, { enabled: Boolean(decodedName) });
+
   const [notice, setNotice] = useState<NoticeState | null>(null);
   const [editOpen, setEditOpen] = useState(false);
   const [reorgOpen, setReorgOpen] = useState(false);
 
-  const load = useCallback(async () => {
-    if (!decodedName) return;
-    setLoading(true);
-    try {
-      const res = await api.getPool(decodedName);
-      setDetail(res);
-      setError(null);
-    } catch (err: unknown) {
-      setError(errorMessage(err));
-    } finally {
-      setLoading(false);
-    }
-  }, [decodedName]);
-
-  useEffect(() => {
-    void load();
-  }, [load]);
-
   const handleTaskFinished = useCallback(
     (task: Task) => {
       if (task.pool_name === decodedName || task.type === 'scan_tape') {
-        void load();
+        reload();
       }
     },
-    [decodedName, load],
+    [decodedName, reload],
   );
   useOnTaskFinished(handleTaskFinished);
 
@@ -176,7 +166,7 @@ export function PoolDetailPage() {
   const handleReorgStarted = (task: Task) => {
     trackTask(task, decodedName);
     handleNotify(t('reorg.started', { taskId: task.id }), true);
-    void load();
+    reload();
   };
 
   const pool = detail?.pool;
@@ -191,14 +181,7 @@ export function PoolDetailPage() {
         backLink={{ to: '/pools', label: t('common.back') }}
         actions={
           <>
-            <Button
-              variant="outlined"
-              startIcon={<RefreshIcon />}
-              onClick={() => void load()}
-              disabled={loading}
-            >
-              {t('common.refresh')}
-            </Button>
+            <RefreshButton onClick={reload} disabled={loading} />
             {isFullAccess && pool && (
               <Button
                 variant="outlined"
@@ -216,7 +199,7 @@ export function PoolDetailPage() {
         error={error}
         success={notice?.message}
         successAction={notice?.showTaskLink ? { label: t('tasks.viewQueue'), to: '/tasks' } : null}
-        onClearError={() => setError(null)}
+        onClearError={clearError}
         onClearSuccess={() => setNotice(null)}
       />
 
@@ -255,34 +238,35 @@ export function PoolDetailPage() {
               value={tab}
               onChange={(_, next: 'files' | 'tapes') => {
                 if (next !== tab) {
-                  confirmNavigation(() => setTab(next));
+                  setTab(next);
                 }
               }}
             >
               <Tab value="files" label={t('poolDetail.tab.files')} />
               <Tab
                 value="tapes"
-                label={
-                  <Stack direction="row" spacing={0.5} alignItems="center">
-                    <span>{t('poolDetail.tab.tapes')}</span>
-                    <Chip size="small" variant="outlined" label={detail?.tapes.length ?? 0} />
-                  </Stack>
+                label={t('poolDetail.tab.tapes')}
+                icon={
+                  <Chip
+                    component="span"
+                    size="small"
+                    variant="outlined"
+                    label={detail?.tapes.length ?? 0}
+                  />
                 }
+                iconPosition="end"
+                sx={{ minHeight: 48, '& .MuiTab-iconWrapper': { ml: 0.75, mr: 0 } }}
               />
             </Tabs>
           </Box>
 
           {tab === 'files' ? (
-            <PoolFileBrowser
-              poolName={decodedName}
-              onChanged={() => void load()}
-              onNotify={handleNotify}
-            />
+            <PoolFileBrowser poolName={decodedName} onChanged={reload} onNotify={handleNotify} />
           ) : (
             <PoolTapeSet
               poolName={decodedName}
               tapes={detail?.tapes ?? []}
-              onChanged={() => void load()}
+              onChanged={reload}
               onNotify={handleNotify}
             />
           )}
@@ -294,7 +278,7 @@ export function PoolDetailPage() {
           open={editOpen}
           editing={pool}
           onClose={() => setEditOpen(false)}
-          onSaved={() => void load()}
+          onSaved={reload}
         />
       )}
 

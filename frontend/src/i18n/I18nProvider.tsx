@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { writeStorage } from '../utils/storage';
 import type { TranslationKey } from './en';
 import {
   I18nContext,
@@ -13,11 +14,7 @@ export function I18nProvider({ children }: { children: ReactNode }) {
 
   const setLocale = useCallback((next: Locale) => {
     setLocaleState(next);
-    try {
-      window.localStorage.setItem(LOCALE_STORAGE_KEY, next);
-    } catch {
-      // Ignore storage access errors
-    }
+    writeStorage(LOCALE_STORAGE_KEY, next);
   }, []);
 
   useEffect(() => {

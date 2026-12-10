@@ -1,8 +1,7 @@
-import { useEffect, useState, type ReactNode } from 'react';
+import { useCallback, type ReactNode } from 'react';
 import Alert from '@mui/material/Alert';
 import Box from '@mui/material/Box';
 import Chip from '@mui/material/Chip';
-import CircularProgress from '@mui/material/CircularProgress';
 import Divider from '@mui/material/Divider';
 import Drawer from '@mui/material/Drawer';
 import IconButton from '@mui/material/IconButton';
@@ -16,11 +15,17 @@ import TableRow from '@mui/material/TableRow';
 import Typography from '@mui/material/Typography';
 import CloseIcon from '@mui/icons-material/Close';
 import { api } from '../../api/client';
-import type { FileRecord } from '../../api/types';
+import { LoadingSpinner } from '../../components/FeedbackAlert';
 import { MonoBadge } from '../../components/MonoBadge';
 import { AvailabilityBadge } from '../../components/StatusChip';
 import { useI18n } from '../../i18n/context';
-import { errorMessage, formatBytes, isEffectivelyCompressed, shortHash } from '../../utils/format';
+import {
+  formatBytes,
+  formatCompressionSummary,
+  isEffectivelyCompressed,
+  shortHash,
+} from '../../utils/format';
+import { useAsyncQuery } from '../../utils/usePollingQuery';
 
 interface FragmentDrawerProps {
   poolName: string;
@@ -41,33 +46,15 @@ function MetaField({ label, children }: { label: string; children: ReactNode }) 
 
 export function FragmentDrawer({ poolName, fileId, onClose }: FragmentDrawerProps) {
   const { t } = useI18n();
-  const [detail, setDetail] = useState<FileRecord | null>(null);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-
-  useEffect(() => {
-    if (!fileId) {
-      return;
-    }
-    let active = true;
-    setLoading(true);
-    setDetail(null);
-    setError(null);
-    api
-      .getFileDetail(poolName, fileId)
-      .then((res) => {
-        if (active) setDetail(res);
-      })
-      .catch((err: unknown) => {
-        if (active) setError(errorMessage(err));
-      })
-      .finally(() => {
-        if (active) setLoading(false);
-      });
-    return () => {
-      active = false;
-    };
-  }, [poolName, fileId]);
+  const fetchDetail = useCallback(
+    (signal: AbortSignal) => api.getFileDetail(poolName, fileId ?? '', signal),
+    [poolName, fileId],
+  );
+  const {
+    data: detail,
+    loading,
+    error,
+  } = useAsyncQuery(fetchDetail, { enabled: Boolean(fileId), clearDataOnFetch: true });
 
   const unavailableWarning = (() => {
     if (!detail || detail.available) return null;
@@ -100,12 +87,7 @@ export function FragmentDrawer({ poolName, fileId, onClose }: FragmentDrawerProp
           {error}
         </Alert>
       )}
-      {loading && (
-        <Stack direction="row" spacing={1.5} alignItems="center" sx={{ py: 3 }}>
-          <CircularProgress size={20} />
-          <Typography variant="body2">{t('common.loading')}</Typography>
-        </Stack>
-      )}
+      {loading && <LoadingSpinner label={t('common.loading')} />}
 
       {!loading && detail && (
         <Stack spacing={2.5}>
@@ -125,10 +107,12 @@ export function FragmentDrawer({ poolName, fileId, onClose }: FragmentDrawerProp
             {detail.compression && detail.status === 'stored' && (
               <MetaField label={t('fragments.storedSize')}>
                 <Typography variant="body2">
-                  {isEffectivelyCompressed(detail.size_bytes, detail.stored_size_bytes) &&
-                  detail.stored_size_bytes !== undefined
-                    ? `${formatBytes(detail.stored_size_bytes)} · ${(detail.size_bytes / detail.stored_size_bytes).toFixed(2)}x`
-                    : t('files.uncompressed')}
+                  {formatCompressionSummary(
+                    detail.size_bytes,
+                    detail.stored_size_bytes,
+                    (value) => value,
+                    t('files.uncompressed'),
+                  )}
                 </Typography>
               </MetaField>
             )}

@@ -1,5 +1,6 @@
+import type { ChipProps } from '@mui/material/Chip';
 import { ApiError } from '../api/client';
-import type { TapeLocationType } from '../api/types';
+import type { TapeLocationType, TaskStatus } from '../api/types';
 import type { TranslationKey } from '../i18n/en';
 import { errorMessage } from './format';
 
@@ -65,20 +66,17 @@ const LOG_ACTION_KEYS: Record<string, TranslationKey> = {
   'key.delete': 'logAction.key.delete',
 };
 
+function lookupLabel(t: TranslateFn, table: Record<string, TranslationKey>, value: string): string {
+  const key = table[value];
+  return key ? t(key) : value || '—';
+}
+
 export function formatStrategyLabel(t: TranslateFn, strategy: string): string {
-  const key = STRATEGY_KEYS[strategy];
-  if (key) {
-    return t(key);
-  }
-  return strategy || '—';
+  return lookupLabel(t, STRATEGY_KEYS, strategy);
 }
 
 export function formatStageLabel(t: TranslateFn, stage: string): string {
-  const key = STAGE_KEYS[stage];
-  if (key) {
-    return t(key);
-  }
-  return stage || '—';
+  return lookupLabel(t, STAGE_KEYS, stage);
 }
 
 export function formatLocationLabel(
@@ -115,11 +113,28 @@ export function formatMediaType(mediaType: string): string {
 }
 
 export function formatLogAction(t: TranslateFn, action: string): string {
-  const key = LOG_ACTION_KEYS[action];
-  if (key) {
-    return t(key);
+  return lookupLabel(t, LOG_ACTION_KEYS, action);
+}
+
+const STATUS_COLORS: Record<string, ChipProps['color']> = {
+  queued: 'default',
+  enqueued: 'info',
+  running: 'info',
+  succeeded: 'success',
+  failed: 'error',
+  cancelled: 'warning',
+};
+
+export function statusChipColor(status: string): ChipProps['color'] {
+  return STATUS_COLORS[status] ?? 'default';
+}
+
+export function statusPaletteColor(status: TaskStatus): string {
+  const color = STATUS_COLORS[status];
+  if (!color || color === 'default') {
+    return 'divider';
   }
-  return action || '—';
+  return `${color}.main`;
 }
 
 export function isAbortedError(err: unknown): boolean {

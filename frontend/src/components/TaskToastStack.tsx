@@ -18,13 +18,14 @@ import ExpandLessIcon from '@mui/icons-material/ExpandLess';
 import ExpandMoreIcon from '@mui/icons-material/ExpandMore';
 import ScheduleOutlinedIcon from '@mui/icons-material/ScheduleOutlined';
 import SyncIcon from '@mui/icons-material/Sync';
-import { api, triggerTaskDownload } from '../api/client';
+import { api } from '../api/client';
 import type { TaskStatus } from '../api/types';
 import { useAuth } from '../auth/context';
 import { useI18n } from '../i18n/context';
 import { useTaskTracker, type TrackedTaskItem } from '../tasks/context';
-import { errorMessage, formatBytes, formatPercent, formatSpeed } from '../utils/format';
-import { formatStageLabel } from '../utils/labels';
+import { formatBytes, formatPercent, formatSpeed, isActiveTaskStatus } from '../utils/format';
+import { formatStageLabel, statusPaletteColor } from '../utils/labels';
+import { useTaskDownload } from '../utils/useTaskDownload';
 import { TaskTypeChip } from './StatusChip';
 
 const DARK_TOAST_SURFACE = '#211b33';
@@ -68,21 +69,6 @@ function TaskStatusIcon({ status }: { status: TaskStatus }) {
   );
 }
 
-function borderColorForStatus(status: TaskStatus): string {
-  switch (status) {
-    case 'succeeded':
-      return 'success.main';
-    case 'failed':
-      return 'error.main';
-    case 'cancelled':
-      return 'warning.main';
-    case 'running':
-      return 'info.main';
-    default:
-      return 'divider';
-  }
-}
-
 function TaskToastCard({
   item,
   isFullAccess,
@@ -98,7 +84,7 @@ function TaskToastCard({
 }) {
   const { t } = useI18n();
   const { task } = item;
-  const active = task.status === 'queued' || task.status === 'running';
+  const active = isActiveTaskStatus(task.status);
   const hasBytes = task.total_bytes > 0;
   const pct =
     task.status === 'succeeded' ? 100 : formatPercent(task.progress_bytes, task.total_bytes);
@@ -117,7 +103,7 @@ function TaskToastCard({
       sx={(theme) => ({
         p: 1.5,
         border: 1,
-        borderColor: borderColorForStatus(task.status),
+        borderColor: statusPaletteColor(task.status),
         borderLeftWidth: 4,
         borderRadius: 1.5,
         bgcolor:
@@ -224,7 +210,7 @@ export function TaskToastStack() {
   const { isFullAccess } = useAuth();
   const { items, dismissTask, clearCompleted, trackTask, setAutoDismissPaused } = useTaskTracker();
   const [collapsed, setCollapsed] = useState(false);
-  const [downloadError, setDownloadError] = useState<string | null>(null);
+  const { downloadError, clearDownloadError, downloadTask } = useTaskDownload();
 
   useEffect(() => {
     if (items.length === 0) {
@@ -237,9 +223,7 @@ export function TaskToastStack() {
     return null;
   }
 
-  const hasFinished = items.some(
-    (item) => item.task.status !== 'queued' && item.task.status !== 'running',
-  );
+  const hasFinished = items.some((item) => !isActiveTaskStatus(item.task.status));
 
   const handleCancel = async (item: TrackedTaskItem) => {
     try {
@@ -247,15 +231,6 @@ export function TaskToastStack() {
       trackTask(updated, item.label);
     } catch {
       // Polling will reconcile final status if already finished.
-    }
-  };
-
-  const handleDownload = async (taskId: string) => {
-    setDownloadError(null);
-    try {
-      await triggerTaskDownload(taskId);
-    } catch (err: unknown) {
-      setDownloadError(errorMessage(err));
     }
   };
 
@@ -274,11 +249,11 @@ export function TaskToastStack() {
       onMouseLeave={() => setAutoDismissPaused(false)}
       onFocus={() => setAutoDismissPaused(true)}
       onBlur={handleBlur}
-      sx={{
+      sx={(theme) => ({
         position: 'fixed',
         right: { xs: 12, sm: 20 },
         bottom: { xs: 12, sm: 20 },
-        zIndex: 1300,
+        zIndex: theme.zIndex.modal,
         width: 340,
         maxWidth: 'calc(100vw - 24px)',
         maxHeight: '70vh',
@@ -286,7 +261,7 @@ export function TaskToastStack() {
         flexDirection: 'column',
         gap: 1,
         pointerEvents: 'none',
-      }}
+      })}
     >
       <Paper
         elevation={0}
@@ -333,7 +308,7 @@ export function TaskToastStack() {
       {!collapsed && (
         <Stack spacing={1} sx={{ overflowY: 'auto', minHeight: 0, pointerEvents: 'auto' }}>
           {downloadError && (
-            <Alert severity="error" onClose={() => setDownloadError(null)} sx={{ py: 0.5 }}>
+            <Alert severity="error" onClose={clearDownloadError} sx={{ py: 0.5 }}>
               {downloadError}
             </Alert>
           )}
@@ -344,7 +319,7 @@ export function TaskToastStack() {
               isFullAccess={isFullAccess}
               onDismiss={() => dismissTask(item.id)}
               onCancel={() => void handleCancel(item)}
-              onDownload={() => void handleDownload(item.id)}
+              onDownload={() => downloadTask(item.id)}
             />
           ))}
         </Stack>
