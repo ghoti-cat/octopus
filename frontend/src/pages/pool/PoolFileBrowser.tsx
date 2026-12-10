@@ -6,7 +6,6 @@ import Breadcrumbs from '@mui/material/Breadcrumbs';
 import Button from '@mui/material/Button';
 import Checkbox from '@mui/material/Checkbox';
 import Chip from '@mui/material/Chip';
-import IconButton from '@mui/material/IconButton';
 import LinearProgress from '@mui/material/LinearProgress';
 import Link from '@mui/material/Link';
 import Paper from '@mui/material/Paper';
@@ -19,7 +18,6 @@ import CloudDownloadOutlinedIcon from '@mui/icons-material/CloudDownloadOutlined
 import CloudUploadOutlinedIcon from '@mui/icons-material/CloudUploadOutlined';
 import DeleteOutlineIcon from '@mui/icons-material/DeleteOutline';
 import FolderOutlinedIcon from '@mui/icons-material/FolderOutlined';
-import InfoOutlinedIcon from '@mui/icons-material/InfoOutlined';
 import InsertDriveFileOutlinedIcon from '@mui/icons-material/InsertDriveFileOutlined';
 import { api, uploadPoolFile, type UploadHandle, type UploadProgress } from '../../api/client';
 import type { FileRecord, FolderEntry, Task } from '../../api/types';
@@ -215,23 +213,33 @@ function FileBrowserTable({
               </TableCell>
             )}
             <TableCell sx={{ minWidth: 220, maxWidth: 420 }}>
-              <Stack direction="row" spacing={0.5} alignItems="center">
-                <InsertDriveFileOutlinedIcon
-                  fontSize="small"
-                  color="action"
-                  sx={{ flexShrink: 0 }}
-                />
-                <Typography
-                  variant="body2"
+              <Tooltip title={t('files.inspect')}>
+                <Link
+                  component="button"
+                  type="button"
+                  underline="hover"
+                  color="text.primary"
+                  onClick={() => onInspect(file.id)}
                   sx={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 0.5,
                     fontWeight: 500,
+                    textAlign: 'left',
                     overflowWrap: 'anywhere',
                     wordBreak: 'break-word',
                   }}
                 >
-                  {search.trim() ? file.object_key : basenameOfKey(file.object_key, prefix)}
-                </Typography>
-              </Stack>
+                  <InsertDriveFileOutlinedIcon
+                    fontSize="small"
+                    color="action"
+                    sx={{ flexShrink: 0 }}
+                  />
+                  <span>
+                    {search.trim() ? file.object_key : basenameOfKey(file.object_key, prefix)}
+                  </span>
+                </Link>
+              </Tooltip>
             </TableCell>
             <TableCell sx={{ whiteSpace: 'nowrap' }}>
               <Typography variant="body2" sx={{ fontVariantNumeric: 'tabular-nums' }}>
@@ -262,15 +270,6 @@ function FileBrowserTable({
             </TableCell>
             <TableCell sx={{ whiteSpace: 'nowrap' }}>
               <Stack direction="row" spacing={0.5} justifyContent="flex-start">
-                <Tooltip title={t('files.inspect')}>
-                  <IconButton
-                    size="small"
-                    aria-label={`${t('files.inspect')} ${file.object_key}`}
-                    onClick={() => onInspect(file.id)}
-                  >
-                    <InfoOutlinedIcon fontSize="small" />
-                  </IconButton>
-                </Tooltip>
                 <Tooltip title={t('files.restoreTooltip')}>
                   <span tabIndex={!file.available || file.status !== 'stored' ? 0 : undefined}>
                     <Button

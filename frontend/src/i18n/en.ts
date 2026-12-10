@@ -39,7 +39,6 @@ export const enMessages = {
   'common.size': 'Size',
   'common.createdAt': 'Created',
   'common.all': 'All',
-  'common.back': 'Back',
   'common.enabled': 'Enabled',
   'common.disabled': 'Disabled',
 

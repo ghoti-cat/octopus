@@ -111,7 +111,7 @@ export function CapacityBar({
     <Stack
       direction="row"
       spacing={1.25}
-      sx={{ mt: inline ? 0 : 0.625, flexWrap: 'wrap', alignItems: 'center' }}
+      sx={{ flexWrap: 'wrap', alignItems: 'center' }}
       useFlexGap
     >
       <Stack direction="row" spacing={0.5} alignItems="center">
@@ -119,7 +119,7 @@ export function CapacityBar({
         <Typography
           variant="caption"
           color="text.secondary"
-          sx={{ fontVariantNumeric: 'tabular-nums' }}
+          sx={{ fontVariantNumeric: 'tabular-nums', lineHeight: 1.2 }}
         >
           {renderLiveLabel()}
         </Typography>
@@ -130,7 +130,7 @@ export function CapacityBar({
         <Typography
           variant="caption"
           color="text.secondary"
-          sx={{ fontVariantNumeric: 'tabular-nums' }}
+          sx={{ fontVariantNumeric: 'tabular-nums', lineHeight: 1.2 }}
         >
           {t('poolDetail.stat.free', { value: formatBytes(freeBytes) })}
         </Typography>
@@ -145,6 +145,7 @@ export function CapacityBar({
               color: accessibleToneColor(theme, 'warning'),
               fontWeight: 600,
               fontVariantNumeric: 'tabular-nums',
+              lineHeight: 1.2,
             })}
           >
             {t('poolDetail.stat.dead', { value: formatBytes(deadBytes) })}
@@ -171,7 +172,17 @@ export function CapacityBar({
   }
 
   return (
-    <Box sx={{ minWidth: compact ? 160 : 200, width: '100%' }}>
+    <Box
+      sx={{
+        display: 'flex',
+        flexDirection: 'column',
+        justifyContent: 'center',
+        gap: 0.625,
+        pt: compact ? '2px' : 0,
+        minWidth: compact ? 160 : 200,
+        width: '100%',
+      }}
+    >
       {track}
       {legend}
     </Box>

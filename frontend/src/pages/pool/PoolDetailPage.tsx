@@ -32,6 +32,30 @@ interface NoticeState {
   showTaskLink: boolean;
 }
 
+function PoolPolicyChips({ pool }: { pool: Pool }) {
+  const { t } = useI18n();
+  return (
+    <>
+      <Chip
+        size="small"
+        color={pool.compression ? 'primary' : 'default'}
+        variant={pool.compression ? 'filled' : 'outlined'}
+        label={t('pools.policy.compressionState', {
+          state: pool.compression ? t('common.enabled') : t('common.disabled'),
+        })}
+      />
+      <Chip
+        size="small"
+        color={pool.auto_evict_oldest ? 'warning' : 'default'}
+        variant={pool.auto_evict_oldest ? 'filled' : 'outlined'}
+        label={t('pools.policy.autoEvictState', {
+          state: pool.auto_evict_oldest ? t('common.enabled') : t('common.disabled'),
+        })}
+      />
+    </>
+  );
+}
+
 function PoolSummaryCard({
   pool,
   isFullAccess,
@@ -51,30 +75,12 @@ function PoolSummaryCard({
           alignItems={{ xs: 'flex-start', md: 'center' }}
           spacing={2}
         >
-          <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap alignItems="center">
-            <Typography variant="body2" color="text.secondary" sx={{ lineHeight: 1.4 }}>
-              {t('pools.countsSummary', {
-                tapes: pool.tape_count,
-                files: pool.file_count,
-              })}
-            </Typography>
-            <Chip
-              size="small"
-              color={pool.compression ? 'primary' : 'default'}
-              variant={pool.compression ? 'filled' : 'outlined'}
-              label={t('pools.policy.compressionState', {
-                state: pool.compression ? t('common.enabled') : t('common.disabled'),
-              })}
-            />
-            <Chip
-              size="small"
-              color={pool.auto_evict_oldest ? 'warning' : 'default'}
-              variant={pool.auto_evict_oldest ? 'filled' : 'outlined'}
-              label={t('pools.policy.autoEvictState', {
-                state: pool.auto_evict_oldest ? t('common.enabled') : t('common.disabled'),
-              })}
-            />
-          </Stack>
+          <Typography variant="body2" color="text.secondary" sx={{ lineHeight: 1.4 }}>
+            {t('pools.countsSummary', {
+              tapes: pool.tape_count,
+              files: pool.file_count,
+            })}
+          </Typography>
 
           <Stack
             direction={{ xs: 'column', sm: 'row' }}
@@ -176,9 +182,8 @@ export function PoolDetailPage() {
     <Box>
       <PageHeader
         title={pool?.name ?? decodedName}
-        subtitle={pool?.description || undefined}
-        subtitlePlacement="inline"
-        backLink={{ to: '/pools', label: t('common.back') }}
+        titleEnd={pool ? <PoolPolicyChips pool={pool} /> : undefined}
+        subtitle={pool?.description.trim() || undefined}
         actions={
           <>
             <RefreshButton onClick={reload} disabled={loading} />

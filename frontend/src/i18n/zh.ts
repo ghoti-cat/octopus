@@ -41,7 +41,6 @@ export const zhMessages: Record<TranslationKey, string> = {
   'common.size': '大小',
   'common.createdAt': '创建时间',
   'common.all': '全部',
-  'common.back': '返回',
   'common.enabled': '已启用',
   'common.disabled': '已禁用',
 
