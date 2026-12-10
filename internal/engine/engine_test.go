@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"math/rand/v2"
 	"os"
 	"path/filepath"
 	"slices"
@@ -19,6 +18,7 @@ import (
 
 	"github.com/ghoti-cat/octopus/internal/store"
 	"github.com/ghoti-cat/octopus/internal/tape"
+	"github.com/ghoti-cat/octopus/internal/testutil"
 )
 
 const (
@@ -93,33 +93,15 @@ func (r *rig) pool(name string, autoEvict bool, tags ...string) store.Pool {
 }
 
 func testData(n int, seed uint64) []byte {
-	rng := rand.New(rand.NewPCG(seed, seed^0x9e3779b97f4a7c15))
-	b := make([]byte, n)
-	for i := range b {
-		b[i] = byte(rng.Uint32())
-	}
-	return b
+	return testutil.Payload(n, seed)
 }
 
 func (r *rig) wait(id, want string) store.Task {
 	r.t.Helper()
-	deadline := time.Now().Add(30 * time.Second)
-	for time.Now().Before(deadline) {
+	return testutil.WaitTask(r.t, id, want, func() (store.Task, string, string, error) {
 		task, err := r.st.GetTask(r.ctx, id)
-		if err != nil {
-			r.t.Fatalf("get task: %v", err)
-		}
-		switch task.Status {
-		case store.TaskStatusSucceeded, store.TaskStatusFailed, store.TaskStatusCancelled:
-			if task.Status != want {
-				r.t.Fatalf("task %s (%s) ended %s, want %s: %s", id, task.Type, task.Status, want, task.ErrorMessage)
-			}
-			return task
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	r.t.Fatalf("task %s did not finish", id)
-	return store.Task{}
+		return task, task.Status, task.ErrorMessage, err
+	})
 }
 
 func (r *rig) archive(pool store.Pool, key string, data []byte) store.FileRecord {

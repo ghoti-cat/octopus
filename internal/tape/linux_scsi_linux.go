@@ -7,7 +7,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"unsafe"
 
 	"golang.org/x/sys/unix"
@@ -63,13 +62,9 @@ func resolveSGDevice(tapePath string) (string, error) {
 			return sg, nil
 		}
 	}
-	fi, err := os.Stat(resolved)
-	if err != nil {
+	var st unix.Stat_t
+	if err := unix.Stat(resolved, &st); err != nil {
 		return "", err
-	}
-	st, ok := fi.Sys().(*syscall.Stat_t)
-	if !ok {
-		return "", fmt.Errorf("tape: cannot inspect device numbers for %q", tapePath)
 	}
 	devID := fmt.Sprintf("%d:%d", unix.Major(uint64(st.Rdev)), unix.Minor(uint64(st.Rdev))) //nolint:unconvert // Rdev width differs across arches
 	sgDir := filepath.Join("/sys/dev/char", devID, "device", "scsi_generic")

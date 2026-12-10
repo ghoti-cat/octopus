@@ -2,6 +2,7 @@
 package config
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"os"
@@ -145,13 +146,7 @@ func Default() Config {
 // ResolvePath returns explicit when set, otherwise OCTOPUS_CONFIG, otherwise
 // DefaultPath.
 func ResolvePath(explicit string) string {
-	if explicit != "" {
-		return explicit
-	}
-	if env := os.Getenv(EnvConfigPath); env != "" {
-		return env
-	}
-	return DefaultPath
+	return cmp.Or(explicit, os.Getenv(EnvConfigPath), DefaultPath)
 }
 
 // Load reads, parses, and validates the configuration file at path.
@@ -171,9 +166,58 @@ func Load(path string) (*Config, error) {
 // overrides, and validates the result.
 func Parse(data []byte) (*Config, error) {
 	cfg := Default()
-	md, err := toml.Decode(string(data), &cfg)
+	raw := struct {
+		Server   ServerConfig  `toml:"server"`
+		Storage  StorageConfig `toml:"storage"`
+		Auth     AuthConfig    `toml:"auth"`
+		Hardware struct {
+			Driver                   string           `toml:"driver"`
+			MtxBinary                string           `toml:"mtx_binary"`
+			MtBinary                 string           `toml:"mt_binary"`
+			ChangerDevice            string           `toml:"changer_device"`
+			DefaultTapeCapacityBytes int64            `toml:"default_tape_capacity_bytes"`
+			BlockSizeBytes           int              `toml:"block_size_bytes"`
+			CommandTimeoutSec        int              `toml:"command_timeout_sec"`
+			Mock                     MockConfig       `toml:"mock"`
+			Drives                   []toml.Primitive `toml:"drives"`
+		} `toml:"hardware"`
+	}{
+		Server:  cfg.Server,
+		Storage: cfg.Storage,
+		Auth:    cfg.Auth,
+	}
+	raw.Hardware.Driver = cfg.Hardware.Driver
+	raw.Hardware.MtxBinary = cfg.Hardware.MtxBinary
+	raw.Hardware.MtBinary = cfg.Hardware.MtBinary
+	raw.Hardware.ChangerDevice = cfg.Hardware.ChangerDevice
+	raw.Hardware.DefaultTapeCapacityBytes = cfg.Hardware.DefaultTapeCapacityBytes
+	raw.Hardware.BlockSizeBytes = cfg.Hardware.BlockSizeBytes
+	raw.Hardware.CommandTimeoutSec = cfg.Hardware.CommandTimeoutSec
+	raw.Hardware.Mock = cfg.Hardware.Mock
+
+	md, err := toml.Decode(string(data), &raw)
 	if err != nil {
 		return nil, fmt.Errorf("parse toml: %w", err)
+	}
+	cfg.Server = raw.Server
+	cfg.Storage = raw.Storage
+	cfg.Auth = raw.Auth
+	cfg.Hardware = HardwareConfig{
+		Driver:                   raw.Hardware.Driver,
+		MtxBinary:                raw.Hardware.MtxBinary,
+		MtBinary:                 raw.Hardware.MtBinary,
+		ChangerDevice:            raw.Hardware.ChangerDevice,
+		DefaultTapeCapacityBytes: raw.Hardware.DefaultTapeCapacityBytes,
+		BlockSizeBytes:           raw.Hardware.BlockSizeBytes,
+		CommandTimeoutSec:        raw.Hardware.CommandTimeoutSec,
+		Mock:                     raw.Hardware.Mock,
+	}
+	for _, prim := range raw.Hardware.Drives {
+		d := DriveConfig{Enabled: true}
+		if err := md.PrimitiveDecode(prim, &d); err != nil {
+			return nil, fmt.Errorf("parse toml: %w", err)
+		}
+		cfg.Hardware.Drives = append(cfg.Hardware.Drives, d)
 	}
 	if undecoded := md.Undecoded(); len(undecoded) > 0 {
 		keys := make([]string, len(undecoded))
@@ -181,22 +225,6 @@ func Parse(data []byte) (*Config, error) {
 			keys[i] = k.String()
 		}
 		return nil, fmt.Errorf("parse toml: unknown configuration key(s): %s", strings.Join(keys, ", "))
-	}
-	// Decode the drive enabled flags separately to default omitted ones to true.
-	var flags struct {
-		Hardware struct {
-			Drives []struct {
-				Enabled *bool `toml:"enabled"`
-			} `toml:"drives"`
-		} `toml:"hardware"`
-	}
-	if _, err := toml.Decode(string(data), &flags); err != nil {
-		return nil, fmt.Errorf("parse toml: %w", err)
-	}
-	for i, f := range flags.Hardware.Drives {
-		if i < len(cfg.Hardware.Drives) && f.Enabled == nil {
-			cfg.Hardware.Drives[i].Enabled = true
-		}
 	}
 	if key := os.Getenv(EnvBootstrapAPIKey); key != "" {
 		cfg.Auth.BootstrapAPIKey = key

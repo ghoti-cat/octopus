@@ -1,7 +1,6 @@
 package api
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -11,6 +10,7 @@ import (
 	"strconv"
 
 	"github.com/ghoti-cat/octopus/internal/engine"
+	"github.com/ghoti-cat/octopus/internal/store"
 )
 
 // errorBody is the JSON envelope returned for every API error.
@@ -61,6 +61,14 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 	}
 }
 
+func writeAcceptedTask(w http.ResponseWriter, task store.Task) {
+	writeJSON(w, http.StatusAccepted, map[string]any{"task": task})
+}
+
+func writeDeletedCount(w http.ResponseWriter, n int) {
+	writeJSON(w, http.StatusOK, map[string]int{"deleted_count": n})
+}
+
 func writeError(w http.ResponseWriter, status int, code, message string) {
 	writeJSON(w, status, errorBody{Error: errorDetail{Code: code, Message: message}})
 }
@@ -92,28 +100,29 @@ func writeErr(w http.ResponseWriter, err error) {
 
 const maxJSONBodyBytes = 1 << 20
 
-// decodeJSON decodes an optional JSON request body (up to 1 MiB) into v. An
-// empty body is accepted and leaves v untouched; oversized bodies and trailing
-// non-whitespace data are rejected.
-func decodeJSON(r *http.Request, v any) error {
+// decodeJSON streams an optional JSON request body (up to 1 MiB) into v via
+// http.MaxBytesReader. An empty body is accepted and leaves v untouched;
+// unknown fields, oversized bodies, and trailing tokens are rejected.
+func decodeJSON(w http.ResponseWriter, r *http.Request, v any) error {
 	if r.Body == nil {
 		return nil
 	}
-	data, err := io.ReadAll(io.LimitReader(r.Body, maxJSONBodyBytes+1))
-	if err != nil {
-		return badRequest("read request body: " + err.Error())
-	}
-	if len(data) > maxJSONBodyBytes {
-		return badRequest("JSON body exceeds 1 MiB limit")
-	}
-	dec := json.NewDecoder(bytes.NewReader(data))
+	body := http.MaxBytesReader(w, r.Body, maxJSONBodyBytes)
+	dec := json.NewDecoder(body)
+	dec.DisallowUnknownFields()
 	if err := dec.Decode(v); err != nil {
 		if errors.Is(err, io.EOF) {
 			return nil
 		}
+		if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
+			return newError(http.StatusBadRequest, "invalid_json", "request body exceeds 1 MiB")
+		}
 		return badRequest("invalid JSON body: " + err.Error())
 	}
 	if err := dec.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
+		if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
+			return newError(http.StatusBadRequest, "invalid_json", "request body exceeds 1 MiB")
+		}
 		return badRequest("invalid JSON body: unexpected trailing data")
 	}
 	return nil

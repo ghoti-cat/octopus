@@ -32,7 +32,7 @@ func (s *Server) handleListPools(w http.ResponseWriter, r *http.Request, key sto
 
 func (s *Server) handleCreatePool(w http.ResponseWriter, r *http.Request, key store.APIKey) error {
 	var in store.PoolInput
-	if err := decodeJSON(r, &in); err != nil {
+	if err := decodeJSON(w, r, &in); err != nil {
 		return err
 	}
 	p, err := s.store.CreatePool(r.Context(), in)
@@ -57,9 +57,6 @@ func (s *Server) handleGetPool(w http.ResponseWriter, r *http.Request, key store
 	if err != nil {
 		return err
 	}
-	if tapes == nil {
-		tapes = []store.Tape{}
-	}
 	writeJSON(w, http.StatusOK, map[string]any{"pool": p, "tapes": tapes})
 	return nil
 }
@@ -70,7 +67,7 @@ func (s *Server) handleUpdatePool(w http.ResponseWriter, r *http.Request, key st
 		return err
 	}
 	var upd store.PoolUpdate
-	if err := decodeJSON(r, &upd); err != nil {
+	if err := decodeJSON(w, r, &upd); err != nil {
 		return err
 	}
 	p, err = s.store.UpdatePool(r.Context(), p.ID, upd)
@@ -103,7 +100,7 @@ func (s *Server) handleAssignTapes(w http.ResponseWriter, r *http.Request, key s
 	var req struct {
 		VolumeTags []string `json:"volume_tags"`
 	}
-	if err := decodeJSON(r, &req); err != nil {
+	if err := decodeJSON(w, r, &req); err != nil {
 		return err
 	}
 	if len(req.VolumeTags) == 0 {
@@ -129,10 +126,16 @@ func (s *Server) impact(r *http.Request, tag string) (impactResponse, error) {
 	if err != nil {
 		return impactResponse{}, err
 	}
-	if files == nil {
-		files = []store.FileRecord{}
-	}
 	return impactResponse{VolumeTag: tag, AffectedFiles: files, RequiresConfirm: len(files) > 0}, nil
+}
+
+func (s *Server) writeTapeImpact(w http.ResponseWriter, r *http.Request, tag string) error {
+	resp, err := s.impact(r, tag)
+	if err != nil {
+		return err
+	}
+	writeJSON(w, http.StatusOK, resp)
+	return nil
 }
 
 // poolTape resolves {pool} and {volumeTag}, requiring the tape to be a member.
@@ -156,17 +159,18 @@ func (s *Server) handleRemovalImpact(w http.ResponseWriter, r *http.Request, key
 	if err != nil {
 		return err
 	}
-	resp, err := s.impact(r, t.VolumeTag)
-	if err != nil {
-		return err
-	}
-	writeJSON(w, http.StatusOK, resp)
-	return nil
+	return s.writeTapeImpact(w, r, t.VolumeTag)
 }
 
-// confirmImpact rejects destructive tape operations that would delete files
-// unless confirm=true is given.
-func (s *Server) confirmImpact(r *http.Request, tag string) error {
+// confirmAndRemoveTape checks destructive tape removal impact, enforces
+// confirm=true when files are affected, executes remove, and writes 204 + audit.
+func (s *Server) confirmAndRemoveTape(
+	w http.ResponseWriter,
+	r *http.Request,
+	key store.APIKey,
+	tag, action, detail string,
+	remove func() error,
+) error {
 	resp, err := s.impact(r, tag)
 	if err != nil {
 		return err
@@ -174,6 +178,11 @@ func (s *Server) confirmImpact(r *http.Request, tag string) error {
 	if resp.RequiresConfirm && !queryBool(r, "confirm") {
 		return conflict("confirmation_required", "removing this tape permanently deletes affected files; repeat with confirm=true")
 	}
+	if err := remove(); err != nil {
+		return err
+	}
+	s.audit(r, key, action, "tape", tag, "succeeded", detail)
+	w.WriteHeader(http.StatusNoContent)
 	return nil
 }
 
@@ -182,24 +191,19 @@ func (s *Server) handleRemovePoolTape(w http.ResponseWriter, r *http.Request, ke
 	if err != nil {
 		return err
 	}
-	if err := s.confirmImpact(r, t.VolumeTag); err != nil {
+	return s.confirmAndRemoveTape(w, r, key, t.VolumeTag, "pool.remove_tape", "pool="+p.Name, func() error {
+		_, err := s.engine.RemoveTapeFromPoolConfirmed(r.Context(), p.ID, t.VolumeTag)
 		return err
-	}
-	if _, err := s.engine.RemoveTapeFromPoolConfirmed(r.Context(), p.ID, t.VolumeTag); err != nil {
-		return err
-	}
-	s.audit(r, key, "pool.remove_tape", "tape", t.VolumeTag, "succeeded", "pool="+p.Name)
-	w.WriteHeader(http.StatusNoContent)
-	return nil
+	})
 }
 
 // forceParam reads force from the query string or an optional JSON body.
-func forceParam(r *http.Request) (bool, error) {
+func forceParam(w http.ResponseWriter, r *http.Request) (bool, error) {
 	var body struct {
 		Force bool `json:"force"`
 	}
 	if r.Method != http.MethodGet {
-		if err := decodeJSON(r, &body); err != nil {
+		if err := decodeJSON(w, r, &body); err != nil {
 			return false, err
 		}
 	}
@@ -211,7 +215,7 @@ func (s *Server) handleReorganizePlan(w http.ResponseWriter, r *http.Request, ke
 	if err != nil {
 		return err
 	}
-	force, err := forceParam(r)
+	force, err := forceParam(w, r)
 	if err != nil {
 		return err
 	}
@@ -228,7 +232,7 @@ func (s *Server) handleReorganize(w http.ResponseWriter, r *http.Request, key st
 	if err != nil {
 		return err
 	}
-	force, err := forceParam(r)
+	force, err := forceParam(w, r)
 	if err != nil {
 		return err
 	}

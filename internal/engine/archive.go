@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -81,9 +82,7 @@ func (e *Engine) CommitArchive(ctx context.Context, poolID, objectKey, contentTy
 	if err != nil {
 		return store.Task{}, store.FileRecord{}, err
 	}
-	if contentType == "" {
-		contentType = "application/octet-stream"
-	}
+	contentType = cmp.Or(contentType, "application/octet-stream")
 	file, err := e.store.CreateFile(ctx, store.FileRecord{
 		PoolID: pool.ID, ObjectKey: key, SizeBytes: staged.sizeBytes, SHA256: staged.sha256,
 		ContentType: contentType, Compression: pool.Compression,
@@ -112,18 +111,9 @@ func (e *Engine) CommitArchive(ctx context.Context, poolID, objectKey, contentTy
 // SubmitArchive streams body into the staging directory, registers the file
 // in the catalog, and queues an archive task.
 func (e *Engine) SubmitArchive(ctx context.Context, poolID, objectKey, contentType string, body io.Reader) (store.Task, store.FileRecord, error) {
-	pool, err := e.store.GetPool(ctx, poolID)
+	pool, key, err := e.store.CheckUploadTarget(ctx, poolID, objectKey)
 	if err != nil {
 		return store.Task{}, store.FileRecord{}, err
-	}
-	key, err := store.NormalizeObjectKey(objectKey)
-	if err != nil {
-		return store.Task{}, store.FileRecord{}, err
-	}
-	if exists, err := e.store.HasActiveFile(ctx, pool.ID, key); err != nil {
-		return store.Task{}, store.FileRecord{}, err
-	} else if exists {
-		return store.Task{}, store.FileRecord{}, fmt.Errorf("%w: file %q already exists in pool %q; delete it before uploading again", store.ErrConflict, key, pool.Name)
 	}
 	staged, err := e.StageUpload(ctx, body)
 	if err != nil {
@@ -429,6 +419,10 @@ func (w *spanWriter) nextTape(ctx context.Context) (store.Tape, error) {
 	return t, nil
 }
 
+func tapeHasWritableRoom(t store.Tape, compression bool) bool {
+	return compression || t.CapacityBytes-t.UsedBytes > store.FragmentOverheadBytes
+}
+
 // selectWritableTape picks the first online writable tape with free space in
 // pool_seq order, else the first blank tape, else evicts the oldest files when
 // auto_evict_oldest is enabled.
@@ -444,7 +438,7 @@ func (e *Engine) selectWritableTape(ctx context.Context, pool store.Pool, taskID
 		if t.Status != store.TapeStatusWritable || !usable(t) {
 			continue
 		}
-		if pool.Compression || t.CapacityBytes-t.UsedBytes > store.FragmentOverheadBytes {
+		if tapeHasWritableRoom(t, pool.Compression) {
 			return t, nil
 		}
 		// No room for another fragment: mark full so FIFO eviction can recycle it.

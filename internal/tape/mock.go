@@ -123,16 +123,34 @@ func (l *MockLibrary) loadState() error {
 	return nil
 }
 
-func (l *MockLibrary) saveLocked() error {
-	data, err := json.MarshalIndent(l.state, "", "  ")
+// WriteJSONFile marshals v as indented JSON and writes it atomically to path
+// via a sibling temporary file, fsync, close, and rename.
+func WriteJSONFile(path string, v any, perm os.FileMode) error {
+	data, err := json.MarshalIndent(v, "", "  ")
 	if err != nil {
-		return fmt.Errorf("tape: encode mock state: %w", err)
+		return err
 	}
-	tmp := l.statePath() + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o640); err != nil {
-		return fmt.Errorf("tape: write mock state: %w", err)
+	tmp := path + ".tmp"
+	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, perm)
+	if err != nil {
+		return err
 	}
-	if err := os.Rename(tmp, l.statePath()); err != nil {
+	_, werr := f.Write(data)
+	serr := f.Sync()
+	cerr := f.Close()
+	if err := errors.Join(werr, serr, cerr); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	return nil
+}
+
+func (l *MockLibrary) saveLocked() error {
+	if err := WriteJSONFile(l.statePath(), l.state, 0o640); err != nil {
 		return fmt.Errorf("tape: write mock state: %w", err)
 	}
 	return nil

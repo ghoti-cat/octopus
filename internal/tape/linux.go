@@ -2,6 +2,7 @@ package tape
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"encoding/binary"
 	"errors"
@@ -214,9 +215,7 @@ func NewLinuxChanger(cfg LinuxChangerConfig) (*LinuxChanger, error) {
 	if cfg.Device == "" {
 		return nil, errors.New("tape: empty changer device")
 	}
-	if cfg.MtxBinary == "" {
-		cfg.MtxBinary = "mtx"
-	}
+	cfg.MtxBinary = cmp.Or(cfg.MtxBinary, "mtx")
 	return &LinuxChanger{cfg: cfg}, nil
 }
 
@@ -301,9 +300,7 @@ func NewLinuxDrive(cfg LinuxDriveConfig) (*LinuxDrive, error) {
 	if err := ValidateNonRewindingDevice(cfg.Device); err != nil {
 		return nil, err
 	}
-	if cfg.MtBinary == "" {
-		cfg.MtBinary = "mt"
-	}
+	cfg.MtBinary = cmp.Or(cfg.MtBinary, "mt")
 	return &LinuxDrive{cfg: cfg}, nil
 }
 

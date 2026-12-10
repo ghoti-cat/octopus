@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"strings"
 	"time"
@@ -66,22 +67,15 @@ func (s *Store) ListLogs(ctx context.Context, f LogFilter) ([]OperationLog, erro
 		limit = defaultLogLimit
 	}
 	query += ` ORDER BY created_at DESC, id DESC LIMIT ?`
-	rows, err := s.db.QueryContext(ctx, query, append(args, min(limit, maxLogLimit))...)
-	if err != nil {
-		return nil, err
-	}
-	defer closeQuietly(rows)
-	logs := []OperationLog{}
-	for rows.Next() {
+	return queryAll(ctx, s.db, func(rows *sql.Rows) (OperationLog, error) {
 		var l OperationLog
 		var created int64
 		if err := rows.Scan(&l.ID, &l.ActorID, &l.ActorName, &l.Action, &l.TargetType, &l.TargetID, &l.Status, &l.Detail, &created); err != nil {
-			return nil, err
+			return OperationLog{}, err
 		}
 		l.CreatedAt = fromNanos(created)
-		logs = append(logs, l)
-	}
-	return logs, rows.Err()
+		return l, nil
+	}, query, append(args, min(limit, maxLogLimit))...)
 }
 
 // PruneOldLogs deletes operation_logs created strictly before cutoff and

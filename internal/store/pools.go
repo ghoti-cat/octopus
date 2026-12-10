@@ -40,7 +40,7 @@ func scanPool(row interface{ Scan(...any) error }) (Pool, error) {
 	}
 	p.CreatedAt = fromNanos(created)
 	p.UpdatedAt = fromNanos(updated)
-	p.DeadBytes = max(0, p.UsedBytes-p.LiveBytes-int64(liveFrags)*FragmentOverheadBytes)
+	p.DeadBytes = deadBytes(p.UsedBytes, p.LiveBytes, liveFrags)
 	return p, nil
 }
 
@@ -101,20 +101,9 @@ func getPool(ctx context.Context, q querier, idOrName string) (Pool, error) {
 
 // ListPools returns all pools ordered by name.
 func (s *Store) ListPools(ctx context.Context) ([]Pool, error) {
-	rows, err := s.db.QueryContext(ctx, poolSelect+` ORDER BY p.name`)
-	if err != nil {
-		return nil, err
-	}
-	defer closeQuietly(rows)
-	pools := []Pool{}
-	for rows.Next() {
-		p, err := scanPool(rows)
-		if err != nil {
-			return nil, err
-		}
-		pools = append(pools, p)
-	}
-	return pools, rows.Err()
+	return queryAll(ctx, s.db, func(rows *sql.Rows) (Pool, error) {
+		return scanPool(rows)
+	}, poolSelect+` ORDER BY p.name`)
 }
 
 // UpdatePool applies the non-nil fields of upd.

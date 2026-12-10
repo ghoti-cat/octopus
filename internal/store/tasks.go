@@ -115,8 +115,9 @@ func (s *Store) ListTasks(ctx context.Context, f TaskFilter) ([]Task, error) {
 		}
 	}
 	if len(f.PoolIDs) > 0 {
-		conds = append(conds, "pool_id IN ("+placeholders(len(f.PoolIDs))+")")
-		args = append(args, stringArgs(f.PoolIDs)...)
+		clause, inArgs := inClause("pool_id", f.PoolIDs)
+		conds = append(conds, clause)
+		args = append(args, inArgs...)
 	}
 	query := `SELECT ` + taskColumns + ` FROM tasks`
 	if len(conds) > 0 {
@@ -131,20 +132,9 @@ func (s *Store) ListTasks(ctx context.Context, f TaskFilter) ([]Task, error) {
 }
 
 func (s *Store) queryTasks(ctx context.Context, query string, args ...any) ([]Task, error) {
-	rows, err := s.db.QueryContext(ctx, query, args...)
-	if err != nil {
-		return nil, err
-	}
-	defer closeQuietly(rows)
-	tasks := []Task{}
-	for rows.Next() {
-		t, err := s.scanTask(rows)
-		if err != nil {
-			return nil, err
-		}
-		tasks = append(tasks, t)
-	}
-	return tasks, rows.Err()
+	return queryAll(ctx, s.db, func(rows *sql.Rows) (Task, error) {
+		return s.scanTask(rows)
+	}, query, args...)
 }
 
 // UpdateTask applies fn to the stored task inside a transaction and saves

@@ -1,7 +1,7 @@
 package api
 
 import (
-	"fmt"
+	"mime"
 	"net/http"
 	"net/url"
 	"os"
@@ -182,18 +182,7 @@ func (s *Server) serveDownload(w http.ResponseWriter, r *http.Request, taskID st
 	w.Header().Set("Cache-Control", "private, no-store")
 	w.Header().Set("Referrer-Policy", "no-referrer")
 	w.Header().Set("Content-Type", contentType)
-	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q; filename*=UTF-8''%s", asciiName(name), url.PathEscape(name)))
+	w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": name}))
 	http.ServeContent(w, r, name, info.ModTime(), f)
 	return nil
-}
-
-// asciiName replaces non-printable-ASCII bytes for the legacy filename param.
-func asciiName(name string) string {
-	b := []byte(name)
-	for i, c := range b {
-		if c < 0x20 || c > 0x7e || c == '"' || c == '\\' {
-			b[i] = '_'
-		}
-	}
-	return string(b)
 }

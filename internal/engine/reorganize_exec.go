@@ -254,23 +254,7 @@ func writeReorgManifest(dir, taskID string, pool store.Pool, volumeTag string, f
 			FileName: filepath.Base(paths[i]),
 		})
 	}
-	data, err := json.MarshalIndent(m, "", "  ")
-	if err != nil {
-		return err
-	}
-	tmp := filepath.Join(dir, reorgManifestName+".tmp")
-	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o640)
-	if err != nil {
-		return err
-	}
-	_, werr := f.Write(data)
-	serr := f.Sync()
-	cerr := f.Close()
-	if err := errors.Join(werr, serr, cerr); err != nil {
-		_ = os.Remove(tmp)
-		return err
-	}
-	return os.Rename(tmp, filepath.Join(dir, reorgManifestName))
+	return tape.WriteJSONFile(filepath.Join(dir, reorgManifestName), m, 0o640)
 }
 
 // recoverReorganize inspects staging/reorganize on startup, removing abandoned
@@ -531,7 +515,7 @@ func (q *destQueue) current(ctx context.Context) (store.Tape, error) {
 			return store.Tape{}, err
 		}
 		writable := t.Status == store.TapeStatusBlank ||
-			(t.Status == store.TapeStatusWritable && (q.compression || t.CapacityBytes-t.UsedBytes > store.FragmentOverheadBytes))
+			(t.Status == store.TapeStatusWritable && tapeHasWritableRoom(t, q.compression))
 		if t.Available && writable {
 			return t, nil
 		}
@@ -550,9 +534,7 @@ func (q *destQueue) drop(tag string) {
 }
 
 func (q *destQueue) push(tag string) {
-	if !slices.Contains(q.tags, tag) {
-		q.tags = append(q.tags, tag)
-	}
+	q.tags = appendUnique(q.tags, tag)
 }
 
 // skipWriter discards the first skip bytes written to it.

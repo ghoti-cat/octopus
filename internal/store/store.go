@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -189,23 +190,7 @@ func Open(ctx context.Context, path string) (*Store, error) {
 		_ = db.Close()
 		return nil, fmt.Errorf("init sqlite (%s): %w", firstLine(schema), err)
 	}
-	if err := ensureColumn(ctx, db, "tasks", "target_slot", "INTEGER NOT NULL DEFAULT 0"); err != nil {
-		_ = db.Close()
-		return nil, err
-	}
-	if err := ensureColumn(ctx, db, "tasks", "reorg_force", "INTEGER NOT NULL DEFAULT 0"); err != nil {
-		_ = db.Close()
-		return nil, err
-	}
-	if err := ensureColumn(ctx, db, "file_fragments", "compressed_size_bytes", "INTEGER NOT NULL DEFAULT 0"); err != nil {
-		_ = db.Close()
-		return nil, err
-	}
-	if err := ensureUniqueAPIKeyNameIndex(ctx, db); err != nil {
-		_ = db.Close()
-		return nil, err
-	}
-	if err := ensureUniqueActiveFileKeyIndex(ctx, db); err != nil {
+	if err := migrate(ctx, db); err != nil {
 		_ = db.Close()
 		return nil, err
 	}
@@ -216,30 +201,69 @@ func Open(ctx context.Context, path string) (*Store, error) {
 	}, nil
 }
 
-func ensureUniqueAPIKeyNameIndex(ctx context.Context, db *sql.DB) error {
-	var dups int
-	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM (SELECT 1 FROM api_keys GROUP BY LOWER(name) HAVING COUNT(*) > 1)`).Scan(&dups); err != nil {
-		return fmt.Errorf("check duplicate api key names: %w", err)
+type schemaMigration struct {
+	version int
+	apply   func(context.Context, *sql.DB) error
+}
+
+var migrations = []schemaMigration{
+	{
+		version: 1,
+		apply: func(ctx context.Context, db *sql.DB) error {
+			for _, col := range []struct{ table, column, def string }{
+				{"tasks", "target_slot", "INTEGER NOT NULL DEFAULT 0"},
+				{"tasks", "reorg_force", "INTEGER NOT NULL DEFAULT 0"},
+				{"file_fragments", "compressed_size_bytes", "INTEGER NOT NULL DEFAULT 0"},
+			} {
+				if err := ensureColumn(ctx, db, col.table, col.column, col.def); err != nil {
+					return err
+				}
+			}
+			if err := ensureUniqueIndexIfClean(ctx, db,
+				`SELECT COUNT(*) FROM (SELECT 1 FROM api_keys GROUP BY LOWER(name) HAVING COUNT(*) > 1)`,
+				`CREATE UNIQUE INDEX IF NOT EXISTS api_keys_name_unique ON api_keys(LOWER(name))`,
+				"api_keys_name_unique",
+			); err != nil {
+				return err
+			}
+			return ensureUniqueIndexIfClean(ctx, db,
+				`SELECT COUNT(*) FROM (SELECT 1 FROM files WHERE status IN `+activeStatuses+` GROUP BY pool_id, object_key HAVING COUNT(*) > 1)`,
+				`CREATE UNIQUE INDEX IF NOT EXISTS files_pool_active_key ON files(pool_id, object_key) WHERE status IN `+activeStatuses,
+				"files_pool_active_key",
+			)
+		},
+	},
+}
+
+func migrate(ctx context.Context, db *sql.DB) error {
+	var current int
+	if err := db.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&current); err != nil {
+		return fmt.Errorf("read sqlite user_version: %w", err)
 	}
-	if dups > 0 {
-		return nil
-	}
-	if _, err := db.ExecContext(ctx, `CREATE UNIQUE INDEX IF NOT EXISTS api_keys_name_unique ON api_keys(LOWER(name))`); err != nil {
-		return fmt.Errorf("create api_keys_name_unique index: %w", err)
+	for _, m := range migrations {
+		if m.version <= current {
+			continue
+		}
+		if err := m.apply(ctx, db); err != nil {
+			return err
+		}
+		if _, err := db.ExecContext(ctx, fmt.Sprintf(`PRAGMA user_version = %d`, m.version)); err != nil {
+			return fmt.Errorf("set sqlite user_version=%d: %w", m.version, err)
+		}
 	}
 	return nil
 }
 
-func ensureUniqueActiveFileKeyIndex(ctx context.Context, db *sql.DB) error {
+func ensureUniqueIndexIfClean(ctx context.Context, db *sql.DB, dupCheckSQL, createIndexSQL, label string) error {
 	var dups int
-	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM (SELECT 1 FROM files WHERE status IN `+activeStatuses+` GROUP BY pool_id, object_key HAVING COUNT(*) > 1)`).Scan(&dups); err != nil {
-		return fmt.Errorf("check duplicate active file keys: %w", err)
+	if err := db.QueryRowContext(ctx, dupCheckSQL).Scan(&dups); err != nil {
+		return fmt.Errorf("check duplicates for %s: %w", label, err)
 	}
 	if dups > 0 {
 		return nil
 	}
-	if _, err := db.ExecContext(ctx, `CREATE UNIQUE INDEX IF NOT EXISTS files_pool_active_key ON files(pool_id, object_key) WHERE status IN `+activeStatuses); err != nil {
-		return fmt.Errorf("create files_pool_active_key index: %w", err)
+	if _, err := db.ExecContext(ctx, createIndexSQL); err != nil {
+		return fmt.Errorf("create %s index: %w", label, err)
 	}
 	return nil
 }
@@ -356,20 +380,38 @@ func notFound(err error, what string) error {
 	return err
 }
 
-// placeholders returns "?,?,..." with n markers.
-func placeholders(n int) string {
-	if n <= 0 {
-		return ""
-	}
-	return strings.Repeat("?,", n-1) + "?"
-}
-
-func stringArgs(values []string) []any {
-	args := make([]any, len(values))
-	for i, v := range values {
+// inClause builds "<expr> IN (?, ?, ...)" together with its bound argument slice.
+func inClause(expr string, vals []string) (string, []any) {
+	args := make([]any, len(vals))
+	for i, v := range vals {
 		args[i] = v
 	}
-	return args
+	return expr + " IN (" + strings.Repeat("?,", len(vals)-1) + "?)", args
+}
+
+// deadBytes computes reclaimable space on a tape or pool after excluding live
+// data and live fragment header overhead.
+func deadBytes(used, live int64, liveFrags int) int64 {
+	return max(0, used-live-int64(liveFrags)*FragmentOverheadBytes)
+}
+
+// nextPoolSeqTx returns the next pool_seq value for a tape joining poolID.
+func nextPoolSeqTx(ctx context.Context, q querier, poolID string) (int, error) {
+	var seq int
+	if err := q.QueryRowContext(ctx, `SELECT COALESCE(MAX(pool_seq), 0) + 1 FROM tapes WHERE pool_id = ?`, poolID).Scan(&seq); err != nil {
+		return 0, err
+	}
+	return seq, nil
+}
+
+// appendUnique appends each value in vals not already present in s.
+func appendUnique[T comparable](s []T, vals ...T) []T {
+	for _, v := range vals {
+		if !slices.Contains(s, v) {
+			s = append(s, v)
+		}
+	}
+	return s
 }
 
 // closeQuietly closes c, ignoring the error (used for read-only rows).
@@ -377,20 +419,36 @@ func closeQuietly(c io.Closer) {
 	_ = c.Close()
 }
 
-// queryStrings runs a query returning a single text column.
-func queryStrings(ctx context.Context, q querier, query string, args ...any) ([]string, error) {
+// queryAll runs query, scans every row via scan into a non-nil slice, and
+// closes rows before returning so follow-up queries on the single SQLite
+// connection remain safe.
+func queryAll[T any](ctx context.Context, q querier, scan func(*sql.Rows) (T, error), query string, args ...any) ([]T, error) {
 	rows, err := q.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
-	defer closeQuietly(rows)
-	var out []string
+	out := []T{}
 	for rows.Next() {
-		var v string
-		if err := rows.Scan(&v); err != nil {
+		v, err := scan(rows)
+		if err != nil {
+			_ = rows.Close()
 			return nil, err
 		}
 		out = append(out, v)
 	}
-	return out, rows.Err()
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// queryStrings runs a query returning a single text column.
+func queryStrings(ctx context.Context, q querier, query string, args ...any) ([]string, error) {
+	return queryAll(ctx, q, func(rows *sql.Rows) (string, error) {
+		var v string
+		return v, rows.Scan(&v)
+	}, query, args...)
 }

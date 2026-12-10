@@ -19,6 +19,7 @@ import (
 	"github.com/ghoti-cat/octopus/internal/engine"
 	"github.com/ghoti-cat/octopus/internal/store"
 	"github.com/ghoti-cat/octopus/internal/tape"
+	"github.com/ghoti-cat/octopus/internal/testutil"
 )
 
 const (
@@ -161,21 +162,11 @@ type submitted struct {
 
 func (e *env) waitTask(id, want string) store.Task {
 	e.t.Helper()
-	deadline := time.Now().Add(30 * time.Second)
-	for time.Now().Before(deadline) {
+	return testutil.WaitTask(e.t, id, want, func() (store.Task, string, string, error) {
 		var task store.Task
 		e.expect(http.StatusOK, adminKey, "GET", "/api/v1/tasks/"+id, nil).decode(e.t, &task)
-		switch task.Status {
-		case store.TaskStatusSucceeded, store.TaskStatusFailed, store.TaskStatusCancelled:
-			if task.Status != want {
-				e.t.Fatalf("task %s ended %s, want %s: %s", id, task.Status, want, task.ErrorMessage)
-			}
-			return task
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	e.t.Fatalf("task %s did not finish", id)
-	return store.Task{}
+		return task, task.Status, task.ErrorMessage, nil
+	})
 }
 
 func (e *env) upload(key, pool, objectKey string, data []byte) store.FileRecord {
@@ -187,11 +178,7 @@ func (e *env) upload(key, pool, objectKey string, data []byte) store.FileRecord 
 }
 
 func payload(n int, seed byte) []byte {
-	b := make([]byte, n)
-	for i := range b {
-		b[i] = byte(i*31) ^ seed
-	}
-	return b
+	return testutil.Payload(n, uint64(seed))
 }
 
 func (e *env) unloadAll() {
@@ -580,6 +567,7 @@ func TestTaskCancelAndDownloadNotReady(t *testing.T) {
 	}
 	e.expect(http.StatusBadRequest, adminKey, "POST", "/api/v1/pools/vm/files", []byte("x"))
 	e.expect(http.StatusBadRequest, adminKey, "POST", "/api/v1/pools", []byte(`{"name":"x"}{"extra":1}`))
+	e.expect(http.StatusBadRequest, adminKey, "POST", "/api/v1/pools", []byte(`{"name":"x","unknown_field":true}`))
 	e.expect(http.StatusBadRequest, adminKey, "POST", "/api/v1/pools", bytes.Repeat([]byte(" "), (1<<20)+2))
 	e.expect(http.StatusNotFound, adminKey, "GET", "/api/v1/tasks/does-not-exist", nil)
 	e.expect(http.StatusNoContent, adminKey, "DELETE", "/api/v1/pools/vm", nil)

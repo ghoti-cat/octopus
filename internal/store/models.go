@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"slices"
 	"time"
+
+	"github.com/ghoti-cat/octopus/internal/tape"
 )
 
 // Sentinel errors returned (wrapped) by Store methods.
@@ -19,7 +21,7 @@ var (
 
 // FragmentOverheadBytes is the on-tape header block written before each
 // fragment payload; it is added to tapes.used_bytes for every written fragment.
-const FragmentOverheadBytes = 4096
+const FragmentOverheadBytes = tape.HeaderSize
 
 // Tape lifecycle statuses. TapeStatusOffline is never stored: it is reported
 // in Tape.Status while the cartridge is absent from the library and not damaged.

@@ -243,10 +243,7 @@ type destSlot struct {
 }
 
 func tapeStoredStatus(t store.Tape) string {
-	if t.StoredStatus != "" {
-		return t.StoredStatus
-	}
-	return t.Status
+	return cmp.Or(t.StoredStatus, t.Status)
 }
 
 // simulatePacking predicts destination usage at byte granularity: sources

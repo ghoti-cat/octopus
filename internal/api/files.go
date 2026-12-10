@@ -1,6 +1,7 @@
 package api
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"io"
@@ -35,12 +36,6 @@ func (s *Server) handleListFiles(w http.ResponseWriter, r *http.Request, key sto
 	if err != nil {
 		return err
 	}
-	if res.Folders == nil {
-		res.Folders = []store.FolderEntry{}
-	}
-	if res.Files == nil {
-		res.Files = []store.FileRecord{}
-	}
 	writeJSON(w, http.StatusOK, res)
 	return nil
 }
@@ -56,14 +51,8 @@ func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request, key store.
 	objectKey := r.URL.Query().Get("key")
 	contentType := r.URL.Query().Get("content_type")
 	if strings.TrimSpace(objectKey) != "" {
-		normKey, err := store.NormalizeObjectKey(objectKey)
-		if err != nil {
+		if _, _, err := s.store.CheckUploadTarget(r.Context(), p.ID, objectKey); err != nil {
 			return err
-		}
-		if exists, err := s.store.HasActiveFile(r.Context(), p.ID, normKey); err != nil {
-			return err
-		} else if exists {
-			return fmt.Errorf("%w: file %q already exists in pool %q; delete it before uploading again", store.ErrConflict, normKey, p.Name)
 		}
 	}
 	mediaType, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
@@ -77,15 +66,8 @@ func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request, key store.
 			return err
 		}
 		defer staged.Discard()
-		if objectKey == "" {
-			objectKey = fieldKey
-		}
-		if objectKey == "" {
-			objectKey = fileName
-		}
-		if contentType == "" {
-			contentType = partCT
-		}
+		objectKey = cmp.Or(objectKey, fieldKey, fileName)
+		contentType = cmp.Or(contentType, partCT)
 		if strings.TrimSpace(objectKey) == "" {
 			return badRequest("object key is required (?key=...)")
 		}
@@ -94,9 +76,7 @@ func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request, key store.
 			return err
 		}
 	} else {
-		if contentType == "" {
-			contentType = r.Header.Get("Content-Type")
-		}
+		contentType = cmp.Or(contentType, r.Header.Get("Content-Type"))
 		if strings.TrimSpace(objectKey) == "" {
 			return badRequest("object key is required (?key=...)")
 		}
@@ -210,7 +190,7 @@ func (s *Server) handleRestore(w http.ResponseWriter, r *http.Request, key store
 		return err
 	}
 	s.audit(r, key, "file.restore", "file", p.Name+"/"+f.ObjectKey, "enqueued", "")
-	writeJSON(w, http.StatusAccepted, map[string]any{"task": task})
+	writeAcceptedTask(w, task)
 	return nil
 }
 
@@ -222,7 +202,7 @@ func (s *Server) handleDeleteFolder(w http.ResponseWriter, r *http.Request, key 
 	var req struct {
 		Prefix string `json:"prefix"`
 	}
-	if err := decodeJSON(r, &req); err != nil {
+	if err := decodeJSON(w, r, &req); err != nil {
 		return err
 	}
 	if strings.Trim(req.Prefix, "/ ") == "" {
@@ -233,7 +213,7 @@ func (s *Server) handleDeleteFolder(w http.ResponseWriter, r *http.Request, key 
 		return err
 	}
 	s.audit(r, key, "folder.delete", "folder", p.Name+"/"+req.Prefix, "succeeded", fmt.Sprintf("deleted=%d", n))
-	writeJSON(w, http.StatusOK, map[string]int{"deleted_count": n})
+	writeDeletedCount(w, n)
 	return nil
 }
 
@@ -246,7 +226,7 @@ func (s *Server) handleBatchDeleteFiles(w http.ResponseWriter, r *http.Request, 
 		FileIDs  []string `json:"file_ids"`
 		Prefixes []string `json:"prefixes"`
 	}
-	if err := decodeJSON(r, &req); err != nil {
+	if err := decodeJSON(w, r, &req); err != nil {
 		return err
 	}
 	if len(req.FileIDs) == 0 && len(req.Prefixes) == 0 {
@@ -257,6 +237,6 @@ func (s *Server) handleBatchDeleteFiles(w http.ResponseWriter, r *http.Request, 
 		return err
 	}
 	s.audit(r, key, "file.batch_delete", "pool", p.Name, "succeeded", fmt.Sprintf("deleted=%d", n))
-	writeJSON(w, http.StatusOK, map[string]int{"deleted_count": n})
+	writeDeletedCount(w, n)
 	return nil
 }

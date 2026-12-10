@@ -106,6 +106,12 @@ id = "d0"
 device = "mock-nst0"`, "block_size_bytes"},
 		{"unknown key", `[server]
 listen_address = "127.0.0.1:9999"`, "unknown configuration key"},
+		{"unknown drive key", `[hardware]
+driver = "mock"
+[[hardware.drives]]
+id = "d0"
+device = "mock-nst0"
+bogus = true`, "unknown configuration key"},
 		{"no enabled drives", `[hardware]
 driver = "mock"
 [[hardware.drives]]

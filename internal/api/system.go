@@ -1,6 +1,7 @@
 package api
 
 import (
+	"cmp"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -46,28 +47,16 @@ func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request, key stor
 	if err != nil {
 		return err
 	}
+	isAdmin := key.Role == store.RoleFullAccess
 	staging := s.engine.StagingUsage()
-	resp := overviewResponse{Pools: pools, RecentTasks: tasks, Staging: staging, Drives: []engine.DriveState{}}
-	if key.Role != store.RoleFullAccess {
-		resp.Staging.Path = ""
-		for _, t := range tapes {
-			if t.PoolID == "" || !key.CanRead(t.PoolID) {
-				continue
-			}
-			if t.LocationType == store.LocationOffline {
-				resp.TapeCounts.Offline++
-				continue
-			}
-			resp.TapeCounts.Total++
-			if t.Available {
-				resp.TapeCounts.Usable++
-				resp.TapeCounts.Assigned++
-			}
-		}
-		writeJSON(w, http.StatusOK, resp)
-		return nil
+	if !isAdmin {
+		staging.Path = ""
 	}
+	resp := overviewResponse{Pools: pools, RecentTasks: tasks, Staging: staging, Drives: []engine.DriveState{}}
 	for _, t := range tapes {
+		if !isAdmin && (t.PoolID == "" || !key.CanRead(t.PoolID)) {
+			continue
+		}
 		if t.LocationType == store.LocationOffline {
 			resp.TapeCounts.Offline++
 			continue
@@ -77,18 +66,20 @@ func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request, key stor
 			resp.TapeCounts.Usable++
 			if t.PoolID != "" {
 				resp.TapeCounts.Assigned++
-			} else {
+			} else if isAdmin {
 				resp.TapeCounts.Idle++
 			}
 		}
 	}
-	if hw, err := s.engine.Hardware(ctx); err != nil {
-		slog.Warn("overview hardware status", "error", err)
-	} else {
-		resp.Drives = hw.Drives
-		unsupported := countUnsupported(hw.Changer)
-		resp.TapeCounts.Unsupported = unsupported
-		resp.TapeCounts.Total += unsupported
+	if isAdmin {
+		if hw, err := s.engine.Hardware(ctx); err != nil {
+			slog.Warn("overview hardware status", "error", err)
+		} else {
+			resp.Drives = hw.Drives
+			unsupported := countUnsupported(hw.Changer)
+			resp.TapeCounts.Unsupported = unsupported
+			resp.TapeCounts.Total += unsupported
+		}
 	}
 	writeJSON(w, http.StatusOK, resp)
 	return nil
@@ -123,17 +114,11 @@ func (s *Server) writeHardware(w http.ResponseWriter, r *http.Request, hw *engin
 		return err
 	}
 	resp := hardwareResponse{
-		Driver: s.opts.Driver, ChangerDevice: s.opts.ChangerDevice,
+		Driver: s.opts.Driver, ChangerDevice: cmp.Or(s.opts.ChangerDevice, hw.Changer.Device),
 		Drives: hw.Drives, Slots: hw.Changer.Slots, Tapes: tapes,
-	}
-	if resp.ChangerDevice == "" {
-		resp.ChangerDevice = hw.Changer.Device
 	}
 	if resp.Slots == nil {
 		resp.Slots = []tape.SlotStatus{}
-	}
-	if resp.Tapes == nil {
-		resp.Tapes = []store.Tape{}
 	}
 	writeJSON(w, http.StatusOK, resp)
 	return nil
@@ -152,12 +137,8 @@ func (s *Server) handleHardwareSync(w http.ResponseWriter, r *http.Request, key 
 	if err != nil {
 		return err
 	}
-	target := s.opts.ChangerDevice
-	if target == "" {
-		target = "hardware"
-	}
-	s.audit(r, key, "hardware.sync", "hardware", target, "enqueued", "")
-	writeJSON(w, http.StatusAccepted, map[string]any{"task": task})
+	s.audit(r, key, "hardware.sync", "hardware", cmp.Or(s.opts.ChangerDevice, "hardware"), "enqueued", "")
+	writeAcceptedTask(w, task)
 	return nil
 }
 
@@ -167,7 +148,7 @@ type slotRequest struct {
 
 func (s *Server) handleLoad(w http.ResponseWriter, r *http.Request, key store.APIKey) error {
 	var req slotRequest
-	if err := decodeJSON(r, &req); err != nil {
+	if err := decodeJSON(w, r, &req); err != nil {
 		return err
 	}
 	if req.Slot <= 0 {
@@ -180,13 +161,13 @@ func (s *Server) handleLoad(w http.ResponseWriter, r *http.Request, key store.AP
 	}
 	s.audit(r, key, "hardware.load", "drive", driveID, "enqueued",
 		fmt.Sprintf("slot=%d tape=%s", req.Slot, task.VolumeTag))
-	writeJSON(w, http.StatusAccepted, map[string]any{"task": task})
+	writeAcceptedTask(w, task)
 	return nil
 }
 
 func (s *Server) handleUnload(w http.ResponseWriter, r *http.Request, key store.APIKey) error {
 	var req slotRequest
-	if err := decodeJSON(r, &req); err != nil {
+	if err := decodeJSON(w, r, &req); err != nil {
 		return err
 	}
 	driveID := r.PathValue("driveId")
@@ -199,6 +180,6 @@ func (s *Server) handleUnload(w http.ResponseWriter, r *http.Request, key store.
 		detail = "tape=" + task.VolumeTag
 	}
 	s.audit(r, key, "hardware.unload", "drive", driveID, "enqueued", detail)
-	writeJSON(w, http.StatusAccepted, map[string]any{"task": task})
+	writeAcceptedTask(w, task)
 	return nil
 }

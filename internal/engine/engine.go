@@ -3,6 +3,7 @@
 package engine
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -10,6 +11,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -95,24 +97,12 @@ type Engine struct {
 
 // New constructs an Engine and prepares the staging directories.
 func New(st *store.Store, changer tape.Changer, drives []tape.Drive, opts Options) (*Engine, error) {
-	if opts.BlockSize <= 0 {
-		opts.BlockSize = tape.DefaultBlockSize
-	}
-	if opts.RestoreRetention <= 0 {
-		opts.RestoreRetention = 60 * time.Minute
-	}
-	if opts.LogRetention <= 0 {
-		opts.LogRetention = 365 * 24 * time.Hour
-	}
-	if opts.ProgressInterval <= 0 {
-		opts.ProgressInterval = 500 * time.Millisecond
-	}
-	if opts.PollInterval <= 0 {
-		opts.PollInterval = 2 * time.Second
-	}
-	if opts.StartupSyncRetryDelay <= 0 {
-		opts.StartupSyncRetryDelay = time.Second
-	}
+	opts.BlockSize = cmp.Or(max(0, opts.BlockSize), tape.DefaultBlockSize)
+	opts.RestoreRetention = cmp.Or(max(0, opts.RestoreRetention), 60*time.Minute)
+	opts.LogRetention = cmp.Or(max(0, opts.LogRetention), 365*24*time.Hour)
+	opts.ProgressInterval = cmp.Or(max(0, opts.ProgressInterval), 500*time.Millisecond)
+	opts.PollInterval = cmp.Or(max(0, opts.PollInterval), 2*time.Second)
+	opts.StartupSyncRetryDelay = cmp.Or(max(0, opts.StartupSyncRetryDelay), time.Second)
 	for _, dir := range []string{uploadsDir, restoresDir, reorgDir} {
 		if err := os.MkdirAll(filepath.Join(opts.StagingDir, dir), 0o750); err != nil {
 			return nil, fmt.Errorf("engine: create staging dir: %w", err)
@@ -287,6 +277,26 @@ func (e *Engine) sweepOrphanedStaging(ctx context.Context) {
 	}
 }
 
+// appendUnique appends each value in vals not already present in s.
+func appendUnique[T comparable](s []T, vals ...T) []T {
+	for _, v := range vals {
+		if !slices.Contains(s, v) {
+			s = append(s, v)
+		}
+	}
+	return s
+}
+
+func withTapeGuardValue[T any](s *scheduler, tag string, fn func() (T, error)) (T, error) {
+	var out T
+	err := s.withTapeGuard(tag, func() error {
+		var ferr error
+		out, ferr = fn()
+		return ferr
+	})
+	return out, err
+}
+
 // SetTapeStatus updates a tape's status after verifying no active task holds
 // or pins the cartridge.
 func (e *Engine) SetTapeStatus(ctx context.Context, tag, status string) error {
@@ -298,25 +308,17 @@ func (e *Engine) SetTapeStatus(ctx context.Context, tag, status string) error {
 // RemoveTapeFromPoolConfirmed removes a tape from its pool after verifying no
 // active task holds or pins the cartridge.
 func (e *Engine) RemoveTapeFromPoolConfirmed(ctx context.Context, poolID, tag string) ([]store.FileRecord, error) {
-	var affected []store.FileRecord
-	err := e.sched.withTapeGuard(tag, func() error {
-		var rerr error
-		affected, rerr = e.store.RemoveTapeFromPoolConfirmed(ctx, poolID, tag)
-		return rerr
+	return withTapeGuardValue(e.sched, tag, func() ([]store.FileRecord, error) {
+		return e.store.RemoveTapeFromPoolConfirmed(ctx, poolID, tag)
 	})
-	return affected, err
 }
 
 // DeleteTapeConfirmed deletes a tape from the catalog after verifying no
 // active task holds or pins the cartridge.
 func (e *Engine) DeleteTapeConfirmed(ctx context.Context, tag string) ([]store.FileRecord, error) {
-	var affected []store.FileRecord
-	err := e.sched.withTapeGuard(tag, func() error {
-		var derr error
-		affected, derr = e.store.DeleteTapeConfirmed(ctx, tag)
-		return derr
+	return withTapeGuardValue(e.sched, tag, func() ([]store.FileRecord, error) {
+		return e.store.DeleteTapeConfirmed(ctx, tag)
 	})
-	return affected, err
 }
 
 // Wake nudges the dispatcher to look for queued tasks.
@@ -373,11 +375,7 @@ func (e *Engine) dispatch(ctx context.Context) {
 			e.mu.Unlock()
 			continue
 		}
-		parentCtx := e.taskCtx
-		if parentCtx == nil {
-			parentCtx = ctx
-		}
-		taskCtx, cancel := context.WithCancel(parentCtx)
+		taskCtx, cancel := context.WithCancel(cmp.Or(e.taskCtx, ctx))
 		e.running[t.ID] = cancel
 		if poolSerialized {
 			e.poolTask[t.PoolID] = t.ID
@@ -540,16 +538,7 @@ func (e *Engine) recordTaskLog(ctx context.Context, t store.Task) {
 	if t.Status != store.TaskStatusFailed {
 		return
 	}
-	target := t.ObjectKey
-	if target == "" {
-		target = t.TargetVolumeTag
-	}
-	if target == "" {
-		target = t.PoolName
-	}
-	if target == "" {
-		target = t.DriveID
-	}
+	target := cmp.Or(t.ObjectKey, t.TargetVolumeTag, t.PoolName, t.DriveID)
 	if err := e.store.RecordLog(ctx, store.OperationLog{
 		ActorName:  "system",
 		Action:     "task." + t.Type,

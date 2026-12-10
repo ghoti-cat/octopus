@@ -219,20 +219,20 @@ func scanAPIKey(row interface{ Scan(...any) error }) (APIKey, error) {
 	return k, nil
 }
 
-func getAPIKey(ctx context.Context, q querier, id string) (APIKey, error) {
-	k, err := scanAPIKey(q.QueryRowContext(ctx, `SELECT id, name, key_prefix, role, last_used_at, created_at FROM api_keys WHERE id = ?`, id))
+func getAPIKeyWhere(ctx context.Context, q querier, column string, arg any, label string) (APIKey, error) {
+	k, err := scanAPIKey(q.QueryRowContext(ctx, `SELECT id, name, key_prefix, role, last_used_at, created_at FROM api_keys WHERE `+column+` = ?`, arg))
 	if err != nil {
-		return APIKey{}, notFound(err, "api key "+id)
+		return APIKey{}, notFound(err, label)
 	}
 	return loadAPIKeyPermissions(ctx, q, k)
 }
 
+func getAPIKey(ctx context.Context, q querier, id string) (APIKey, error) {
+	return getAPIKeyWhere(ctx, q, "id", id, "api key "+id)
+}
+
 func getAPIKeyByHash(ctx context.Context, q querier, keyHash string) (APIKey, error) {
-	k, err := scanAPIKey(q.QueryRowContext(ctx, `SELECT id, name, key_prefix, role, last_used_at, created_at FROM api_keys WHERE key_hash = ?`, keyHash))
-	if err != nil {
-		return APIKey{}, notFound(err, "api key")
-	}
-	return loadAPIKeyPermissions(ctx, q, k)
+	return getAPIKeyWhere(ctx, q, "key_hash", keyHash, "api key")
 }
 
 func loadAPIKeyPermissions(ctx context.Context, q querier, k APIKey) (APIKey, error) {

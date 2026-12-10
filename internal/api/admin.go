@@ -11,19 +11,14 @@ func (s *Server) handleDeleteImpact(w http.ResponseWriter, r *http.Request, _ st
 	if err != nil {
 		return err
 	}
-	resp, err := s.impact(r, t.VolumeTag)
-	if err != nil {
-		return err
-	}
-	writeJSON(w, http.StatusOK, resp)
-	return nil
+	return s.writeTapeImpact(w, r, t.VolumeTag)
 }
 
 func (s *Server) handleUpdateTape(w http.ResponseWriter, r *http.Request, key store.APIKey) error {
 	var req struct {
 		Status string `json:"status"`
 	}
-	if err := decodeJSON(r, &req); err != nil {
+	if err := decodeJSON(w, r, &req); err != nil {
 		return err
 	}
 	tag := r.PathValue("volumeTag")
@@ -44,15 +39,10 @@ func (s *Server) handleDeleteTape(w http.ResponseWriter, r *http.Request, key st
 	if err != nil {
 		return err
 	}
-	if err := s.confirmImpact(r, t.VolumeTag); err != nil {
+	return s.confirmAndRemoveTape(w, r, key, t.VolumeTag, "tape.delete", "", func() error {
+		_, err := s.engine.DeleteTapeConfirmed(r.Context(), t.VolumeTag)
 		return err
-	}
-	if _, err := s.engine.DeleteTapeConfirmed(r.Context(), t.VolumeTag); err != nil {
-		return err
-	}
-	s.audit(r, key, "tape.delete", "tape", t.VolumeTag, "succeeded", "")
-	w.WriteHeader(http.StatusNoContent)
-	return nil
+	})
 }
 
 func (s *Server) handleScanTape(w http.ResponseWriter, r *http.Request, key store.APIKey) error {
@@ -62,7 +52,7 @@ func (s *Server) handleScanTape(w http.ResponseWriter, r *http.Request, key stor
 		return err
 	}
 	s.audit(r, key, "tape.scan", "tape", tag, "enqueued", "")
-	writeJSON(w, http.StatusAccepted, map[string]any{"task": task})
+	writeAcceptedTask(w, task)
 	return nil
 }
 
@@ -70,9 +60,6 @@ func (s *Server) handleListKeys(w http.ResponseWriter, r *http.Request, _ store.
 	keys, err := s.store.ListAPIKeys(r.Context())
 	if err != nil {
 		return err
-	}
-	if keys == nil {
-		keys = []store.APIKey{}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"keys": keys})
 	return nil
@@ -84,7 +71,7 @@ func (s *Server) handleCreateKey(w http.ResponseWriter, r *http.Request, actor s
 		Role        string                   `json:"role"`
 		Permissions []store.APIKeyPermission `json:"permissions"`
 	}
-	if err := decodeJSON(r, &req); err != nil {
+	if err := decodeJSON(w, r, &req); err != nil {
 		return err
 	}
 	key, raw, err := s.store.CreateAPIKey(r.Context(), req.Name, req.Role, req.Permissions)

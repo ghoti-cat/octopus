@@ -20,7 +20,7 @@ type frag struct {
 
 func newStore(t *testing.T) *Store {
 	t.Helper()
-	s, err := Open(context.Background(), filepath.Join(t.TempDir(), "catalog.db"))
+	s, err := Open(t.Context(), filepath.Join(t.TempDir(), "catalog.db"))
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
@@ -56,13 +56,13 @@ func syncSlots(t *testing.T, s *Store, tags ...string) {
 	for i, tag := range tags {
 		d = append(d, DiscoveredTape{VolumeTag: tag, MediaType: "L6", CapacityBytes: 10_000, LocationType: LocationSlot, LocationAddress: i + 1})
 	}
-	check(t, s.SyncDiscoveredTapes(context.Background(), d))
+	check(t, s.SyncDiscoveredTapes(t.Context(), d))
 }
 
 // setupPool creates a pool and assigns the given (already synced) tapes.
 func setupPool(t *testing.T, s *Store, name string, tags ...string) Pool {
 	t.Helper()
-	ctx := context.Background()
+	ctx := t.Context()
 	p := must(s.CreatePool(ctx, PoolInput{Name: name, Compression: true}))
 	if len(tags) > 0 {
 		must(s.AssignTapesToPool(ctx, p.ID, tags))
@@ -74,7 +74,7 @@ func setupPool(t *testing.T, s *Store, name string, tags ...string) Pool {
 // next file number.
 func archive(t *testing.T, s *Store, poolID, key string, created time.Time, frags ...frag) FileRecord {
 	t.Helper()
-	ctx := context.Background()
+	ctx := t.Context()
 	var size int64
 	for _, f := range frags {
 		size += f.size
@@ -108,7 +108,7 @@ func sortedIDs(v ...string) []string {
 
 func TestOpenAppliesPragmas(t *testing.T) {
 	s := newStore(t)
-	ctx := context.Background()
+	ctx := t.Context()
 	var mode string
 	var fk, timeout int
 	check(t, s.db.QueryRowContext(ctx, "PRAGMA journal_mode").Scan(&mode))
@@ -129,7 +129,7 @@ func TestOpenAppliesPragmas(t *testing.T) {
 
 func TestPoolLifecycle(t *testing.T) {
 	s := newStore(t)
-	ctx := context.Background()
+	ctx := t.Context()
 	syncSlots(t, s, "AAA001L6")
 	p := setupPool(t, s, "vm-backups", "AAA001L6")
 	_, err := s.CreatePool(ctx, PoolInput{Name: "vm-backups"})
@@ -166,7 +166,7 @@ func TestPoolLifecycle(t *testing.T) {
 
 func TestAssignTapesAppendAndReorder(t *testing.T) {
 	s := newStore(t)
-	ctx := context.Background()
+	ctx := t.Context()
 	syncSlots(t, s, "AAA001L6", "AAA002L6", "AAA003L6", "CLNU00L1", "", "BBB001L6")
 	if all := must(s.ListTapes(ctx)); len(all) != 4 {
 		t.Fatalf("cleaning/unlabeled tapes must not be cataloged, got %d", len(all))
@@ -210,7 +210,7 @@ func TestAssignTapesAppendAndReorder(t *testing.T) {
 
 func TestSyncOfflineAndDamagedAvailability(t *testing.T) {
 	s := newStore(t)
-	ctx := context.Background()
+	ctx := t.Context()
 	syncSlots(t, s, "AAA001L6", "AAA002L6")
 	p := setupPool(t, s, "vm", "AAA001L6", "AAA002L6")
 	f := archive(t, s, p.ID, "vm-101.vma", t0, frag{"AAA001L6", 300}, frag{"AAA002L6", 200})
@@ -256,7 +256,7 @@ func TestSyncOfflineAndDamagedAvailability(t *testing.T) {
 
 func TestAddFragmentCounters(t *testing.T) {
 	s := newStore(t)
-	ctx := context.Background()
+	ctx := t.Context()
 	syncSlots(t, s, "AAA001L6", "BBB001L6")
 	p := setupPool(t, s, "vm", "AAA001L6")
 	f := must(s.CreateFile(ctx, FileRecord{PoolID: "vm", ObjectKey: "/x//y.bin", SizeBytes: 500}))
@@ -312,7 +312,7 @@ func TestNormalizeObjectKey(t *testing.T) {
 
 func TestListPoolFilesPseudoFolders(t *testing.T) {
 	s := newStore(t)
-	ctx := context.Background()
+	ctx := t.Context()
 	syncSlots(t, s, "AAA001L6")
 	p := setupPool(t, s, "vm", "AAA001L6")
 	for i, key := range []string{"/pve//node1/vm-101.vma", "pve/node1/vm-102.vma", "pve/node2/a.log", "pve/top.txt", "root.txt", "pve/old.txt"} {
@@ -363,7 +363,7 @@ func TestListPoolFilesPseudoFolders(t *testing.T) {
 
 func TestSoftDeleteKeepsTapeCounters(t *testing.T) {
 	s := newStore(t)
-	ctx := context.Background()
+	ctx := t.Context()
 	syncSlots(t, s, "AAA001L6")
 	p := setupPool(t, s, "vm", "AAA001L6")
 	a := archive(t, s, p.ID, "dir/a", t0, frag{"AAA001L6", 100})
@@ -396,7 +396,7 @@ func TestSoftDeleteKeepsTapeCounters(t *testing.T) {
 
 func TestDuplicateActiveObjectKeyRejectedUntilDeleted(t *testing.T) {
 	s := newStore(t)
-	ctx := context.Background()
+	ctx := t.Context()
 	syncSlots(t, s, "AAA001L6")
 	p := setupPool(t, s, "vm", "AAA001L6")
 	first := archive(t, s, p.ID, "same.bin", t0, frag{"AAA001L6", 10})
@@ -431,7 +431,7 @@ func TestDuplicateActiveObjectKeyRejectedUntilDeleted(t *testing.T) {
 
 func TestSoftDeleteBatch(t *testing.T) {
 	s := newStore(t)
-	ctx := context.Background()
+	ctx := t.Context()
 	syncSlots(t, s, "AAA001L6")
 	p := setupPool(t, s, "vm", "AAA001L6")
 	other := setupPool(t, s, "other")
@@ -483,7 +483,7 @@ func TestSoftDeleteBatch(t *testing.T) {
 
 func TestTapeImpactRemovalAndDeletion(t *testing.T) {
 	s := newStore(t)
-	ctx := context.Background()
+	ctx := t.Context()
 	syncSlots(t, s, "AAA001L6", "AAA002L6")
 	p := setupPool(t, s, "vm", "AAA001L6", "AAA002L6")
 	spanned := archive(t, s, p.ID, "spanned", t0, frag{"AAA001L6", 100}, frag{"AAA002L6", 60})
@@ -532,7 +532,7 @@ func TestTapeImpactRemovalAndDeletion(t *testing.T) {
 
 func TestEvictOldestFilesUntilTapeEmpty(t *testing.T) {
 	s := newStore(t)
-	ctx := context.Background()
+	ctx := t.Context()
 	syncSlots(t, s, "AAA001L6", "AAA002L6", "AAA003L6")
 	p := setupPool(t, s, "cctv", "AAA001L6", "AAA002L6", "AAA003L6")
 
@@ -568,7 +568,7 @@ func TestEvictOldestFilesUntilTapeEmpty(t *testing.T) {
 
 func TestEvictSkipsTapesWithInFlightArchives(t *testing.T) {
 	s := newStore(t)
-	ctx := context.Background()
+	ctx := t.Context()
 	syncSlots(t, s, "AAA001L6")
 	p := setupPool(t, s, "cctv", "AAA001L6")
 	old := archive(t, s, p.ID, "old", t0, frag{"AAA001L6", 10})
@@ -585,7 +585,7 @@ func TestEvictSkipsTapesWithInFlightArchives(t *testing.T) {
 
 func TestResetBlankAndPurgeDeadRecords(t *testing.T) {
 	s := newStore(t)
-	ctx := context.Background()
+	ctx := t.Context()
 	syncSlots(t, s, "AAA001L6", "AAA002L6")
 	p := setupPool(t, s, "vm", "AAA001L6", "AAA002L6")
 	f := archive(t, s, p.ID, "span", t0, frag{"AAA001L6", 10}, frag{"AAA002L6", 10})
@@ -618,7 +618,7 @@ func TestResetBlankAndPurgeDeadRecords(t *testing.T) {
 
 func TestRelocateFragmentAndStageForRewrite(t *testing.T) {
 	s := newStore(t)
-	ctx := context.Background()
+	ctx := t.Context()
 	syncSlots(t, s, "AAA001L6", "AAA002L6", "AAA003L6")
 	p := setupPool(t, s, "vm", "AAA001L6", "AAA002L6", "AAA003L6")
 	f := archive(t, s, p.ID, "big", t0, frag{"AAA001L6", 100}, frag{"AAA002L6", 50})
@@ -676,7 +676,7 @@ func TestRelocateFragmentAndStageForRewrite(t *testing.T) {
 
 func TestUpsertScannedFragmentRebuildsCatalog(t *testing.T) {
 	s := newStore(t)
-	ctx := context.Background()
+	ctx := t.Context()
 	syncSlots(t, s, "AAA001L6", "AAA002L6")
 	base := ScannedFragment{PoolName: "vm-backups", FileID: "f-1", ObjectKey: "pve/vm-101.vma", ContentType: "application/zstd",
 		TotalFileSize: 150, FileSHA256: "abc", Compression: true, CreatedAt: t0}
@@ -720,7 +720,7 @@ func TestUpsertScannedFragmentRebuildsCatalog(t *testing.T) {
 
 func TestTasks(t *testing.T) {
 	s := newStore(t)
-	ctx := context.Background()
+	ctx := t.Context()
 	p := setupPool(t, s, "vm")
 	_, err := s.CreateTask(ctx, Task{Type: "copy"})
 	wantErr(t, err, ErrInvalid)
@@ -773,7 +773,7 @@ func TestTasks(t *testing.T) {
 
 func TestAPIKeys(t *testing.T) {
 	s := newStore(t)
-	ctx := context.Background()
+	ctx := t.Context()
 	genStore := newStore(t)
 	gen := must(genStore.EnsureBootstrapKey(ctx, ""))
 	if len(gen) < 20 {
@@ -856,7 +856,7 @@ func TestAPIKeys(t *testing.T) {
 
 func TestCreatePoolWithTapesAndOperationLogs(t *testing.T) {
 	s := newStore(t)
-	ctx := context.Background()
+	ctx := t.Context()
 	syncSlots(t, s, "OCT001L6", "OCT002L6")
 
 	// Atomic rollback if any tape in the initial set is unknown.
@@ -949,7 +949,7 @@ func TestCreatePoolWithTapesAndOperationLogs(t *testing.T) {
 
 func TestAuthenticateAPIKeyLastUsedThrottle(t *testing.T) {
 	s := newStore(t)
-	ctx := context.Background()
+	ctx := t.Context()
 	now := t0
 	s.now = func() time.Time { return now }
 
@@ -990,7 +990,7 @@ func TestAuthenticateAPIKeyLastUsedThrottle(t *testing.T) {
 
 func TestConcurrentCanceledContextsDoNotPoisonDB(t *testing.T) {
 	s := newStore(t)
-	ctx := context.Background()
+	ctx := t.Context()
 	must(s.EnsureBootstrapKey(ctx, "oct_stress_key"))
 	p := setupPool(t, s, "stress")
 
@@ -1054,7 +1054,7 @@ func TestConcurrentCanceledContextsDoNotPoisonDB(t *testing.T) {
 
 func TestAuditStoreHardening(t *testing.T) {
 	s := newStore(t)
-	ctx := context.Background()
+	ctx := t.Context()
 	syncSlots(t, s, "AAA001L6", "AAA002L5", "AAA003L6")
 	p := setupPool(t, s, "vm", "AAA001L6", "AAA002L5", "AAA003L6")
 

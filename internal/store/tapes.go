@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+
+	"github.com/ghoti-cat/octopus/internal/tape"
 )
 
 const effectiveFragBytes = `CASE WHEN ff.compressed_size_bytes > 0 THEN ff.compressed_size_bytes ELSE ff.size_bytes END`
@@ -46,7 +48,7 @@ func scanTape(row interface{ Scan(...any) error }) (Tape, error) {
 	}
 	t.LastSeenAt = fromNullNanos(lastSeen)
 	t.UpdatedAt = fromNanos(updated)
-	t.DeadBytes = max(0, t.UsedBytes-t.LiveBytes-int64(liveFrags)*FragmentOverheadBytes)
+	t.DeadBytes = deadBytes(t.UsedBytes, t.LiveBytes, liveFrags)
 	t.Status = t.StoredStatus
 	online := t.LocationType != LocationOffline
 	if !online && t.StoredStatus != TapeStatusDamaged {
@@ -57,23 +59,10 @@ func scanTape(row interface{ Scan(...any) error }) (Tape, error) {
 }
 
 func queryTapes(ctx context.Context, q querier, where string, args ...any) ([]Tape, error) {
-	rows, err := q.QueryContext(ctx, tapeSelect+" "+where, args...)
+	tapes, err := queryAll(ctx, q, func(rows *sql.Rows) (Tape, error) {
+		return scanTape(rows)
+	}, tapeSelect+" "+where, args...)
 	if err != nil {
-		return nil, err
-	}
-	tapes := []Tape{}
-	for rows.Next() {
-		t, err := scanTape(rows)
-		if err != nil {
-			_ = rows.Close()
-			return nil, err
-		}
-		tapes = append(tapes, t)
-	}
-	if err := rows.Close(); err != nil {
-		return nil, err
-	}
-	if err := rows.Err(); err != nil {
 		return nil, err
 	}
 	if err := attachTapeSegments(ctx, q, tapes); err != nil {
@@ -94,10 +83,11 @@ func appendSegment(segs []TapeSegment, kind string, bytes int64) []TapeSegment {
 }
 
 func loadTapeSegmentChunk(ctx context.Context, q querier, tags []string, byTag map[string][]TapeSegment) error {
+	clause, args := inClause("ff.volume_tag", tags)
 	rows, err := q.QueryContext(ctx, `SELECT ff.volume_tag, `+effectiveFragBytes+`, f.status
 		FROM file_fragments ff JOIN files f ON f.id = ff.file_id
-		WHERE ff.volume_tag IN (`+placeholders(len(tags))+`)
-		ORDER BY ff.volume_tag, ff.tape_file_number, ff.id`, stringArgs(tags)...)
+		WHERE `+clause+`
+		ORDER BY ff.volume_tag, ff.tape_file_number, ff.id`, args...)
 	if err != nil {
 		return fmt.Errorf("query tape segments: %w", err)
 	}
@@ -157,11 +147,6 @@ func getTape(ctx context.Context, q querier, tag string) (Tape, error) {
 	return tapes[0], nil
 }
 
-// isDataTag reports whether tag is a labeled, non-cleaning volume tag.
-func isDataTag(tag string) bool {
-	return tag != "" && !strings.HasPrefix(strings.ToUpper(tag), "CLN")
-}
-
 // GetTape returns one tape by volume tag.
 func (s *Store) GetTape(ctx context.Context, tag string) (Tape, error) {
 	return getTape(ctx, s.db, tag)
@@ -187,7 +172,7 @@ func (s *Store) SyncDiscoveredTapes(ctx context.Context, discovered []Discovered
 		seen := []string{}
 		for _, d := range discovered {
 			tag := strings.TrimSpace(d.VolumeTag)
-			if !isDataTag(tag) || slices.Contains(seen, tag) {
+			if !tape.IsDataVolumeTag(tag) || slices.Contains(seen, tag) {
 				continue
 			}
 			loc := d.LocationType
@@ -207,13 +192,14 @@ func (s *Store) SyncDiscoveredTapes(ctx context.Context, discovered []Discovered
 			if err != nil {
 				return fmt.Errorf("upsert tape %s: %w", tag, err)
 			}
-			seen = append(seen, tag)
+			seen = appendUnique(seen, tag)
 		}
 		query := `UPDATE tapes SET location_type = 'offline', location_address = 0, updated_at = ? WHERE location_type != 'offline'`
 		args := []any{now}
 		if len(seen) > 0 {
-			query += ` AND volume_tag NOT IN (` + placeholders(len(seen)) + `)`
-			args = append(args, stringArgs(seen)...)
+			clause, inArgs := inClause("volume_tag NOT", seen)
+			query += ` AND ` + clause
+			args = append(args, inArgs...)
 		}
 		if _, err := tx.ExecContext(ctx, query, args...); err != nil {
 			return fmt.Errorf("mark missing tapes offline: %w", err)
@@ -244,7 +230,7 @@ func (s *Store) AssignTapesToPool(ctx context.Context, poolID string, tags []str
 func assignTapesInTx(ctx context.Context, tx *sql.Tx, poolID string, tags []string, now int64) error {
 	for _, raw := range tags {
 		tag := strings.TrimSpace(raw)
-		if !isDataTag(tag) {
+		if !tape.IsDataVolumeTag(tag) {
 			return fmt.Errorf("%w: volume tag %q is unlabeled or a cleaning cartridge", ErrInvalid, raw)
 		}
 		t, err := getTape(ctx, tx, tag)
@@ -257,9 +243,11 @@ func assignTapesInTx(ctx context.Context, tx *sql.Tx, poolID string, tags []stri
 		if t.PoolID != "" {
 			return fmt.Errorf("%w: tape %s belongs to pool %q", ErrConflict, tag, t.PoolName)
 		}
-		_, err = tx.ExecContext(ctx, `UPDATE tapes SET pool_id = ?,
-			pool_seq = (SELECT COALESCE(MAX(pool_seq), 0) + 1 FROM tapes WHERE pool_id = ?), updated_at = ?
-			WHERE volume_tag = ?`, poolID, poolID, now, tag)
+		seq, err := nextPoolSeqTx(ctx, tx, poolID)
+		if err != nil {
+			return fmt.Errorf("assign tape %s: %w", tag, err)
+		}
+		_, err = tx.ExecContext(ctx, `UPDATE tapes SET pool_id = ?, pool_seq = ?, updated_at = ? WHERE volume_tag = ?`, poolID, seq, now, tag)
 		if err != nil {
 			return fmt.Errorf("assign tape %s: %w", tag, err)
 		}
@@ -383,10 +371,11 @@ func recomputeLive(ctx context.Context, q querier, tags []string) error {
 	if len(tags) == 0 {
 		return nil
 	}
+	clause, args := inClause("volume_tag", tags)
 	_, err := q.ExecContext(ctx, `UPDATE tapes SET live_bytes = (
 			SELECT COALESCE(SUM(`+effectiveFragBytes+`), 0) FROM file_fragments ff JOIN files f ON f.id = ff.file_id
 			WHERE ff.volume_tag = tapes.volume_tag AND f.status IN `+liveStatuses+`)
-		WHERE volume_tag IN (`+placeholders(len(tags))+`)`, stringArgs(tags)...)
+		WHERE `+clause, args...)
 	if err != nil {
 		return fmt.Errorf("recompute live bytes: %w", err)
 	}
@@ -428,8 +417,7 @@ func resetTapeBlank(ctx context.Context, tx *sql.Tx, tag string, moveToEnd bool,
 	}
 	seq := t.PoolSeq
 	if moveToEnd && t.PoolID != "" {
-		err = tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(pool_seq), 0) + 1 FROM tapes WHERE pool_id = ?`, t.PoolID).Scan(&seq)
-		if err != nil {
+		if seq, err = nextPoolSeqTx(ctx, tx, t.PoolID); err != nil {
 			return err
 		}
 	}

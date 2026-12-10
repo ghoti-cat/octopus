@@ -202,19 +202,15 @@ func (e *Engine) driveStates(st *tape.ChangerStatus) []DriveState {
 }
 
 func (e *Engine) driveByAddress(addr int) tape.Drive {
-	for _, d := range e.drives {
-		if d.ChangerAddress() == addr {
-			return d
-		}
+	if i := slices.IndexFunc(e.drives, func(d tape.Drive) bool { return d.ChangerAddress() == addr }); i >= 0 {
+		return e.drives[i]
 	}
 	return nil
 }
 
 func (e *Engine) driveByID(id string) tape.Drive {
-	for _, d := range e.drives {
-		if d.ID() == id {
-			return d
-		}
+	if i := slices.IndexFunc(e.drives, func(d tape.Drive) bool { return d.ID() == id }); i >= 0 {
+		return e.drives[i]
 	}
 	return nil
 }
@@ -542,11 +538,10 @@ func (e *Engine) execLoadTape(ctx context.Context, task store.Task, drive tape.D
 		if !e.sched.tryLockTape(task.ID, tag) {
 			// Another task holds this cartridge; release changerMu & retry atomically.
 			retry := slices.Clone(*locked)
-			if s.VolumeTag != "" && !slices.Contains(retry, s.VolumeTag) {
-				retry = append(retry, s.VolumeTag)
-			}
-			if displaced != "" && !slices.Contains(retry, displaced) {
-				retry = append(retry, displaced)
+			for _, need := range []string{s.VolumeTag, displaced} {
+				if need != "" {
+					retry = appendUnique(retry, need)
+				}
 			}
 			return retry, nil
 		}

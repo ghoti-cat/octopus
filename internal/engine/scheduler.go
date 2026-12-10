@@ -242,10 +242,8 @@ func (s *scheduler) release(driveID, volumeTag string) {
 }
 
 func (s *scheduler) findDrive(driveID string) tape.Drive {
-	for _, d := range s.drives {
-		if d.ID() == driveID {
-			return d
-		}
+	if i := slices.IndexFunc(s.drives, func(d tape.Drive) bool { return d.ID() == driveID }); i >= 0 {
+		return s.drives[i]
 	}
 	return nil
 }
@@ -253,12 +251,12 @@ func (s *scheduler) findDrive(driveID string) tape.Drive {
 func (s *scheduler) collectWantedTagsLocked(driveID string, tags []string) []string {
 	want := make([]string, 0, len(tags)+1)
 	for _, tag := range tags {
-		if tag != "" && !slices.Contains(want, tag) {
-			want = append(want, tag)
+		if tag != "" {
+			want = appendUnique(want, tag)
 		}
 	}
-	if cur := s.loaded[driveID]; cur != "" && !slices.Contains(want, cur) {
-		want = append(want, cur)
+	if cur := s.loaded[driveID]; cur != "" {
+		want = appendUnique(want, cur)
 	}
 	return want
 }
@@ -357,8 +355,8 @@ func (s *scheduler) pinnedTapes() []string {
 	var out []string
 	for _, tags := range s.pins {
 		for _, tag := range tags {
-			if tag != "" && !slices.Contains(out, tag) {
-				out = append(out, tag)
+			if tag != "" {
+				out = appendUnique(out, tag)
 			}
 		}
 	}

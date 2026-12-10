@@ -74,6 +74,11 @@ func ClassifyVolumeTag(raw string, defaultCap int64) MediaInfo {
 	return info
 }
 
+// IsDataVolumeTag reports whether raw is a labeled, non-cleaning volume tag.
+func IsDataVolumeTag(raw string) bool {
+	return !ClassifyVolumeTag(raw, 0).Unsupported
+}
+
 // IsMediaCompatible reports whether a drive supporting the given media types
 // accepts mediaType. An empty list accepts every non-cleaning media type.
 func IsMediaCompatible(supported []string, mediaType string) bool {

@@ -7,7 +7,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"io"
-	"math/rand/v2"
 	"os"
 	"path/filepath"
 	"slices"
@@ -15,6 +14,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/ghoti-cat/octopus/internal/testutil"
 )
 
 func sha(b []byte) string {
@@ -23,12 +24,7 @@ func sha(b []byte) string {
 }
 
 func testPayload(n int) []byte {
-	r := rand.New(rand.NewChaCha8([32]byte{7}))
-	b := make([]byte, n)
-	for i := range b {
-		b[i] = byte(r.Uint32())
-	}
-	return b
+	return testutil.Payload(n, 7)
 }
 
 func sampleHeader() FragmentHeader {
