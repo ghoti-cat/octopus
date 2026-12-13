@@ -110,6 +110,16 @@ SQLite is the authoritative index. Physical tape is append-only: Octopus never w
 - **Hardware Compression (`pool.compression`)**: Before writing a fragment, the worker configures drive hardware compression (`MTCOMPRESSION` / `mt compression 0|1`) to match the pool setting.
 - **FIFO Oldest-File Eviction (`pool.auto_evict_oldest`)**: When an archive needs space and no `writable`/`blank` tape is usable, the worker evicts the pool's oldest `stored` files (`created_at ASC, id ASC`, `status = "evicted"`) until a `full`, present, healthy tape without in-flight archive fragments reaches `live_bytes == 0`. That tape is reset to blank at the `pool_seq` tail (zero I/O) and written from BOT. If nothing can be freed the eviction transaction rolls back.
 
+### Task dispatch and tape positioning
+
+SQLite lists queued tasks by `created_at`, then `id`. The dispatcher starts with the oldest eligible job in each pool. It groups archives in submission order and sorts pending restores starting on one cartridge by `tape_file_number` with FIFO ties. Each turn admits up to four tasks. Longer restore batches keep their sorted order when yielding to another pool. A spanned restore is scheduled by its offset-zero fragment and still reads all fragments in logical offset order.
+
+Among new turns, a cartridge already mounted on a compatible drive gets preference. Existing turns keep their place. New submissions cannot extend a turn or repeatedly overtake an older restore. A blocked turn can be skipped while another drive works. Fairness is measured in task starts. Running operations, including multi-tape jobs, are never preempted. A restart rebuilds the in-memory order from queued jobs.
+
+The dispatcher predicts archive targets from online pool tapes without changing the catalog. Workers select and lease the actual media at execution time. Archives and reorganizations remain serialized within each pool. Explicit load and unload requests retain their order per drive. Hardware sync does not need a drive lease.
+
+On an open Linux tape session, `SeekFile` checks `MTIOCGET` for a known file boundary before a forward seek. It skips only the intervening filemarks or continues at the current boundary. File zero, backward seeks and uncertain positions use the absolute rewind path.
+
 ---
 
 ## 5. Pool Reorganization (`reorganize_pool`)

@@ -444,7 +444,7 @@ func (d *LinuxDrive) Status(ctx context.Context) (*DriveStatus, error) {
 			return nil, err
 		}
 		return parseMtStatus(out), nil
-	case errors.Is(err, syscall.ENOMEDIUM):
+	case isNoMedium(err):
 		return &DriveStatus{DoorOpen: true}, nil
 	case err != nil:
 		return nil, fmt.Errorf("tape: %s status: %w", d.cfg.Device, err)
@@ -509,7 +509,7 @@ func (d *LinuxDrive) Offline(ctx context.Context) error {
 	if f == nil {
 		var err error
 		f, err = os.OpenFile(d.cfg.Device, os.O_RDONLY|syscall.O_NONBLOCK, 0)
-		if errors.Is(err, syscall.ENOMEDIUM) {
+		if isNoMedium(err) {
 			return nil
 		}
 		if err != nil {
@@ -524,12 +524,12 @@ func (d *LinuxDrive) Offline(ctx context.Context) error {
 	if errors.Is(err, syscall.ENOTTY) {
 		_ = d.closeLocked()
 		_, err = runTool(ctx, d.cfg.CommandTimeout, d.cfg.MtBinary, "-f", d.cfg.Device, "offline")
-		if errors.Is(err, syscall.ENOMEDIUM) {
+		if isNoMedium(err) {
 			return nil
 		}
 		return err
 	}
-	if errors.Is(err, syscall.ENOMEDIUM) {
+	if isNoMedium(err) {
 		err = nil
 	} else if err != nil {
 		err = fmt.Errorf("tape: %s offline: %w", d.cfg.Device, err)
@@ -548,10 +548,33 @@ func (d *LinuxDrive) ForwardSpaceFiles(ctx context.Context, count int) error {
 // SpaceToEOD positions at end of recorded data for appending.
 func (d *LinuxDrive) SpaceToEOD(ctx context.Context) error { return d.op(ctx, mtEOM, 1) }
 
-// SeekFile rewinds and skips fileNumber filemarks.
+// forwardFileCount trusts only an unambiguous position just past a filemark.
+// Linux st reports this both after reading to EOF and after writing a filemark.
+func (s mtStatus) forwardFileCount(target int) (int, bool) {
+	const positionBits = gmtOnline | gmtEOF | gmtBOT | gmtEOT | gmtEOD | gmtDrOpen
+	if s.gstat&positionBits != gmtOnline|gmtEOF || s.blkNo != 0 || s.fileNo <= 0 || s.fileNo > target {
+		return 0, false
+	}
+	return target - s.fileNo, true
+}
+
+// SeekFile reuses a confirmed file boundary on the same open session.
+// Unknown positions, backward seeks and file zero always start from BOT.
 func (d *LinuxDrive) SeekFile(ctx context.Context, fileNumber int) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if fileNumber > 0 && d.f != nil && !d.dirtyWrite.Load() {
+		st, err := mtIoctlGet(d.f)
+		if count, ok := st.forwardFileCount(fileNumber); err == nil && ok {
+			if count == 0 {
+				return ctx.Err()
+			}
+			return d.opLocked(ctx, mtFSF, count)
+		}
+	}
 	if err := d.opLocked(ctx, mtREW, 1); err != nil || fileNumber == 0 {
 		return err
 	}

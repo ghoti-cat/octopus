@@ -28,14 +28,14 @@ var (
 	taskStatuses = []string{TaskStatusQueued, TaskStatusRunning, TaskStatusSucceeded, TaskStatusFailed, TaskStatusCancelled}
 )
 
-func (s *Store) scanTask(row interface{ Scan(...any) error }) (Task, error) {
+func (s *Store) scanTask(row interface{ Scan(...any) error }, extra ...any) (Task, error) {
 	var t Task
 	var expires, started, finished sql.NullInt64
 	var created, updated int64
-	err := row.Scan(&t.ID, &t.Type, &t.PoolID, &t.PoolName, &t.FileID, &t.ObjectKey, &t.TargetVolumeTag, &t.TargetSlot, &t.Status,
+	dest := []any{&t.ID, &t.Type, &t.PoolID, &t.PoolName, &t.FileID, &t.ObjectKey, &t.TargetVolumeTag, &t.TargetSlot, &t.Status,
 		&t.Stage, &t.ProgressBytes, &t.TotalBytes, &t.SpeedBps, &t.DriveID, &t.VolumeTag, &t.StagingPath, &expires,
-		&t.ReorgForce, &t.ErrorMessage, &created, &started, &finished, &updated)
-	if err != nil {
+		&t.ReorgForce, &t.ErrorMessage, &created, &started, &finished, &updated}
+	if err := row.Scan(append(dest, extra...)...); err != nil {
 		return Task{}, err
 	}
 	t.DownloadExpiresAt = fromNullNanos(expires)
@@ -188,10 +188,26 @@ func (s *Store) FailInterruptedTasks(ctx context.Context) (int, error) {
 	return int(n), err
 }
 
-// ListQueuedTasks returns all queued tasks in strict FIFO order (oldest first)
-// without truncation.
-func (s *Store) ListQueuedTasks(ctx context.Context) ([]Task, error) {
-	return s.queryTasks(ctx, `SELECT `+taskColumns+` FROM tasks WHERE status = ? ORDER BY created_at ASC, id ASC`, TaskStatusQueued)
+// QueuedTask includes the current physical starting position of a restore.
+// An empty RestoreVolumeTag means the task has no known read position.
+type QueuedTask struct {
+	Task
+	RestoreVolumeTag  string
+	RestoreFileNumber int
+}
+
+// ListQueuedTasks returns every queued task in FIFO order. Use offset zero
+// because a split fragment may have several placements with the same index.
+func (s *Store) ListQueuedTasks(ctx context.Context) ([]QueuedTask, error) {
+	return queryAll(ctx, s.db, func(rows *sql.Rows) (QueuedTask, error) {
+		var q QueuedTask
+		var err error
+		q.Task, err = s.scanTask(rows, &q.RestoreVolumeTag, &q.RestoreFileNumber)
+		return q, err
+	}, `SELECT q.*, COALESCE(ff.volume_tag, ''), COALESCE(ff.tape_file_number, 0)
+		FROM (SELECT `+taskColumns+` FROM tasks WHERE status = ?) q
+		LEFT JOIN file_fragments ff ON q.type = ? AND ff.file_id = q.file_id AND ff.fragment_offset = 0
+		ORDER BY q.created_at, q.id`, TaskStatusQueued, TaskTypeRestore)
 }
 
 // ListExpiredDownloads returns tasks whose staged download expired at or

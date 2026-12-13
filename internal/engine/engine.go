@@ -78,8 +78,8 @@ type Engine struct {
 	lastChanger *tape.ChangerStatus
 
 	mu             sync.Mutex
-	running        map[string]context.CancelFunc
-	poolTask       map[string]string // poolID -> active archive/reorganize taskID
+	running        map[string]activeTask
+	queue          dispatchQueue
 	lastLogPrune   time.Time
 	multipartMu    sync.Mutex
 	multipartLocks map[string]*uploadLock
@@ -118,8 +118,7 @@ func New(st *store.Store, changer tape.Changer, drives []tape.Drive, opts Option
 		drives:         drives,
 		opts:           opts,
 		sched:          newScheduler(drives),
-		running:        make(map[string]context.CancelFunc),
-		poolTask:       make(map[string]string),
+		running:        make(map[string]activeTask),
 		multipartLocks: make(map[string]*uploadLock),
 		wake:           make(chan struct{}, 1),
 	}, nil
@@ -382,60 +381,6 @@ func (e *Engine) loop(ctx context.Context) {
 	}
 }
 
-func isPoolSerializedTask(t store.Task) bool {
-	return t.PoolID != "" && (t.Type == store.TaskTypeArchive || t.Type == store.TaskTypeReorganizePool)
-}
-
-func (e *Engine) dispatch(ctx context.Context) {
-	if e.shuttingDown.Load() {
-		return
-	}
-	tasks, err := e.store.ListQueuedTasks(ctx)
-	if err != nil {
-		if ctx.Err() == nil {
-			slog.Error("list queued tasks", "error", err)
-		}
-		return
-	}
-	for _, t := range tasks {
-		poolSerialized := isPoolSerializedTask(t)
-		e.mu.Lock()
-		if e.shuttingDown.Load() {
-			e.mu.Unlock()
-			return
-		}
-		if _, running := e.running[t.ID]; running {
-			e.mu.Unlock()
-			continue
-		}
-		if poolSerialized && e.poolTask[t.PoolID] != "" {
-			e.mu.Unlock()
-			continue
-		}
-		taskCtx, cancel := context.WithCancel(cmp.Or(e.taskCtx, ctx))
-		e.running[t.ID] = cancel
-		if poolSerialized {
-			e.poolTask[t.PoolID] = t.ID
-		}
-		e.mu.Unlock()
-		e.taskWg.Go(func() {
-			defer cancel()
-			defer func() {
-				e.mu.Lock()
-				delete(e.running, t.ID)
-				if poolSerialized && e.poolTask[t.PoolID] == t.ID {
-					delete(e.poolTask, t.PoolID)
-				}
-				e.mu.Unlock()
-				if !e.shuttingDown.Load() {
-					e.Wake()
-				}
-			}()
-			e.run(taskCtx, t)
-		})
-	}
-}
-
 var (
 	errNotQueued         = errors.New("engine: task is no longer queued")
 	errRequeueOnShutdown = errors.New("engine: requeue task on shutdown")
@@ -564,9 +509,6 @@ func (e *Engine) finish(ctx context.Context, task store.Task, runErr error) {
 	} else {
 		slog.Info("task succeeded", "task", task.ID, "type", task.Type)
 	}
-	if !e.shuttingDown.Load() {
-		e.Wake()
-	}
 }
 
 // recordTaskLog records a system operation log entry only when a background
@@ -607,10 +549,10 @@ func (e *Engine) Cancel(ctx context.Context, taskID string) (store.Task, error) 
 		return store.Task{}, err
 	}
 	e.mu.Lock()
-	cancel, ok := e.running[taskID]
+	active, ok := e.running[taskID]
 	e.mu.Unlock()
 	if ok {
-		cancel()
+		active.cancel()
 	}
 	if task.Status == store.TaskStatusCancelled && task.Type == store.TaskTypeArchive {
 		e.abandonArchive(ctx, task)

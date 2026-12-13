@@ -3,11 +3,14 @@
 package tape
 
 import (
+	"errors"
 	"os"
 	"unsafe"
 
 	"golang.org/x/sys/unix"
 )
+
+func isNoMedium(err error) bool { return errors.Is(err, unix.ENOMEDIUM) }
 
 // mtop mirrors struct mtop from <linux/mtio.h>.
 type mtop struct {

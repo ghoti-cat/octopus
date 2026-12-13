@@ -718,6 +718,67 @@ func TestUpsertScannedFragmentRebuildsCatalog(t *testing.T) {
 	wantErr(t, s.FinishTapeScan(ctx, "NOPE01L6", 0, 0), ErrNotFound)
 }
 
+func TestListQueuedTasksRestorePositions(t *testing.T) {
+	s := newStore(t)
+	ctx := t.Context()
+	syncSlots(t, s, "AAA001L6", "AAA002L6")
+	p := setupPool(t, s, "vm", "AAA001L6", "AAA002L6")
+	archive(t, s, p.ID, "first", t0, frag{"AAA001L6", 10})
+	f := archive(t, s, p.ID, "next", t0, frag{"AAA001L6", 100})
+	s.now = func() time.Time { return t0 }
+	restore := must(s.CreateTask(ctx, Task{Type: TaskTypeRestore, PoolID: p.ID, FileID: f.ID}))
+	s.now = func() time.Time { return t0.Add(time.Second) }
+	missing := must(s.CreateTask(ctx, Task{Type: TaskTypeRestore, PoolID: p.ID, FileID: "missing"}))
+	write := must(s.CreateTask(ctx, Task{Type: TaskTypeArchive, PoolID: p.ID, FileID: f.ID}))
+	want := []QueuedTask{
+		{Task: restore, RestoreVolumeTag: "AAA001L6", RestoreFileNumber: 1},
+		{Task: missing}, {Task: write},
+	}
+	if write.ID < missing.ID {
+		want[1], want[2] = want[2], want[1]
+	}
+	if got := must(s.ListQueuedTasks(ctx)); !slices.Equal(got, want) {
+		t.Fatalf("queued tasks = %+v, want %+v", got, want)
+	}
+
+	check(t, s.RelocateFragment(ctx, f.Fragments[0].ID, []FragmentPlacement{
+		{VolumeTag: "AAA002L6", TapeFileNumber: 0, SizeBytes: 60},
+		{VolumeTag: "AAA001L6", TapeFileNumber: 2, SizeBytes: 40},
+	}))
+	want[0] = QueuedTask{Task: restore, RestoreVolumeTag: "AAA002L6"}
+	if got := must(s.ListQueuedTasks(ctx)); !slices.Equal(got, want) {
+		t.Fatalf("queued tasks after split = %+v, want %+v", got, want)
+	}
+}
+
+func TestListArchiveTapes(t *testing.T) {
+	s := newStore(t)
+	ctx := t.Context()
+	syncSlots(t, s, "AAA001L6", "AAA002L6", "AAA003L6", "AAA004L6", "AAA005L6", "AAA006L6", "BBB001L6", "FREE01L6")
+	p := setupPool(t, s, "vm", "AAA003L6", "AAA002L6", "AAA001L6", "AAA004L6", "AAA005L6", "AAA006L6")
+	other := must(s.CreatePool(ctx, PoolInput{Name: "other", VolumeTags: []string{"BBB001L6"}}))
+	archive(t, s, p.ID, "first", t0, frag{"AAA001L6", 100})
+	check(t, s.SetTapeStatus(ctx, "AAA004L6", TapeStatusDamaged))
+	check(t, s.SetTapeStatus(ctx, "AAA005L6", TapeStatusFull))
+	syncSlots(t, s, "AAA001L6", "AAA002L6", "AAA003L6", "AAA004L6", "AAA005L6", "BBB001L6", "FREE01L6")
+
+	got := must(s.ListArchiveTapes(ctx))
+	var tags []string
+	for _, tp := range got {
+		tags = append(tags, tp.VolumeTag)
+	}
+	if want := []string{"AAA001L6", "AAA003L6", "BBB001L6", "AAA002L6"}; !slices.Equal(tags, want) {
+		t.Fatalf("archive candidates = %v, want %v", tags, want)
+	}
+	if a := got[0]; a.PoolID != p.ID || !a.Compression || a.Status != TapeStatusWritable ||
+		a.MediaType != "L6" || a.CapacityBytes != 10_000 || a.UsedBytes != 100+FragmentOverheadBytes {
+		t.Fatalf("writable candidate = %+v", a)
+	}
+	if b := got[2]; b.PoolID != other.ID || b.Compression || b.Status != TapeStatusBlank {
+		t.Fatalf("blank candidate = %+v", b)
+	}
+}
+
 func TestTasks(t *testing.T) {
 	s := newStore(t)
 	ctx := t.Context()

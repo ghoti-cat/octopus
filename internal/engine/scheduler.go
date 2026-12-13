@@ -24,13 +24,19 @@ type waiter struct {
 type scheduler struct {
 	mu      sync.Mutex
 	waiters []*waiter
+	driveSet
+	pools map[string]string   // pool ID -> task ID
+	pins  map[string][]string // task ID -> pinned volume tags (protected from eviction)
+}
+
+// driveSet is shared by the scheduler (under its lock) and the dispatcher's
+// private snapshot for predicting which tasks can start together.
+type driveSet struct {
 	drives  []tape.Drive
-	busy    map[string]string   // drive ID -> task ID
-	tapes   map[string]string   // volume tag -> task ID
-	loaded  map[string]string   // drive ID -> volume tag (hint, updated on mounts)
-	pools   map[string]string   // pool ID -> task ID
-	pins    map[string][]string // task ID -> pinned volume tags (protected from eviction)
-	present map[string]bool     // nil until changer refresh; false excludes drives absent from changer
+	busy    map[string]string // drive ID -> task ID
+	tapes   map[string]string // volume tag -> task ID
+	loaded  map[string]string // drive ID -> volume tag (hint, updated on mounts)
+	present map[string]bool   // nil until changer refresh; false excludes drives absent from changer
 }
 
 func newScheduler(drives []tape.Drive) *scheduler {
@@ -116,7 +122,16 @@ func (s *scheduler) lockPool(ctx context.Context, poolID, taskID string) (func()
 	}, nil
 }
 
-func (s *scheduler) isPresentLocked(driveID string) bool {
+func (s *scheduler) dispatchSnapshot() driveSet {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return driveSet{
+		drives: s.drives, present: s.present, // replaced, never mutated
+		loaded: maps.Clone(s.loaded), busy: maps.Clone(s.busy), tapes: maps.Clone(s.tapes),
+	}
+}
+
+func (s *driveSet) isPresent(driveID string) bool {
 	return s.present == nil || s.present[driveID]
 }
 
@@ -127,36 +142,48 @@ func (s *scheduler) setPresent(present map[string]bool) {
 	s.mu.Unlock()
 }
 
-// pickDriveLocked selects a free drive compatible with mediaType, preferring
-// the drive that already holds volumeTag, then an empty drive.
-func (s *scheduler) pickDriveLocked(volumeTag, mediaType string) tape.Drive {
-	var free []tape.Drive
+// pickDrive prefers the requested cartridge, then an empty drive. An empty
+// tag is a dispatch estimate for a task with no known initial cartridge.
+// The second result distinguishes a busy drive from unsupported media.
+func (s *driveSet) pickDrive(tag, media string) (tape.Drive, bool) {
+	var free tape.Drive
+	var compatible bool
 	for _, d := range s.drives {
-		if !s.isPresentLocked(d.ID()) {
+		id := d.ID()
+		if !s.isPresent(id) {
 			continue
 		}
-		if _, held := s.busy[d.ID()]; held || !tape.IsMediaCompatible(d.SupportedMedia(), mediaType) {
+		// A robotic swap may still be moving this cartridge out of the
+		// busy drive. Trying to fetch it on another drive would race it.
+		if tag != "" && s.loaded[id] == tag && s.busy[id] != "" {
+			return nil, true
+		}
+		if tag != "" && !tape.IsMediaCompatible(d.SupportedMedia(), media) {
 			continue
 		}
-		if s.loaded[d.ID()] == volumeTag {
-			return d
+		compatible = true
+		if s.busy[id] != "" {
+			continue
 		}
-		free = append(free, d)
+		if s.loaded[id] == tag {
+			return d, true
+		}
+		if free == nil || (s.loaded[free.ID()] != "" && s.loaded[id] == "") {
+			free = d
+		}
 	}
-	if len(free) == 0 {
-		return nil
-	}
-	if i := slices.IndexFunc(free, func(d tape.Drive) bool { return s.loaded[d.ID()] == "" }); i >= 0 {
-		return free[i]
-	}
-	return free[0]
+	return free, compatible
 }
 
 func (s *scheduler) hasCompatibleDrive(mediaType string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.supports(mediaType)
+}
+
+func (s *driveSet) supports(mediaType string) bool {
 	return slices.ContainsFunc(s.drives, func(d tape.Drive) bool {
-		return s.isPresentLocked(d.ID()) && tape.IsMediaCompatible(d.SupportedMedia(), mediaType)
+		return s.isPresent(d.ID()) && tape.IsMediaCompatible(d.SupportedMedia(), mediaType)
 	})
 }
 
@@ -168,7 +195,7 @@ func (s *scheduler) compatibleMediaTypes() (media []string, restrict bool) {
 	defer s.mu.Unlock()
 	seen := map[string]bool{}
 	for _, d := range s.drives {
-		if !s.isPresentLocked(d.ID()) {
+		if !s.isPresent(d.ID()) {
 			continue
 		}
 		sup := d.SupportedMedia()
@@ -197,7 +224,7 @@ func (s *scheduler) claim(ctx context.Context, taskID, volumeTag, mediaType stri
 		if owner, held := s.tapes[volumeTag]; held && owner != taskID {
 			return false
 		}
-		drive = s.pickDriveLocked(volumeTag, mediaType)
+		drive, _ = s.pickDrive(volumeTag, mediaType)
 		if drive == nil {
 			return false
 		}

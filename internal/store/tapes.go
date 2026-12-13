@@ -162,6 +162,26 @@ func (s *Store) ListPoolTapes(ctx context.Context, poolID string) ([]Tape, error
 	return queryTapes(ctx, s.db, `WHERE t.pool_id = ? ORDER BY t.pool_seq, t.volume_tag`, poolID)
 }
 
+// ArchiveTape holds just the pool, media, status and capacity information
+// used to predict the next archive destination before dispatch.
+type ArchiveTape struct {
+	Tape
+	Compression bool
+}
+
+// ListArchiveTapes returns online archive candidates in write order without
+// computing fragment statistics or changing tape state.
+func (s *Store) ListArchiveTapes(ctx context.Context) ([]ArchiveTape, error) {
+	return queryAll(ctx, s.db, func(rows *sql.Rows) (ArchiveTape, error) {
+		var t ArchiveTape
+		err := rows.Scan(&t.PoolID, &t.VolumeTag, &t.MediaType, &t.Status, &t.CapacityBytes, &t.UsedBytes, &t.Compression)
+		return t, err
+	}, `SELECT t.pool_id, t.volume_tag, t.media_type, t.status, t.capacity_bytes, t.used_bytes, p.compression
+		FROM tapes t JOIN pools p ON p.id = t.pool_id
+		WHERE t.location_type != 'offline' AND t.status IN ('writable', 'blank')
+		ORDER BY t.status = 'blank', t.pool_seq, t.volume_tag`)
+}
+
 // SyncDiscoveredTapes reconciles the catalog with a full hardware snapshot.
 // Labeled non-cleaning cartridges are upserted with their current location;
 // known cartridges absent from the snapshot become location_type "offline"

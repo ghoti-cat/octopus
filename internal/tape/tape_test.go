@@ -450,6 +450,36 @@ func TestLinuxChanger(t *testing.T) {
 	}
 }
 
+func TestForwardFileCount(t *testing.T) {
+	const boundary = gmtOnline | gmtEOF
+	for _, tt := range []struct {
+		name   string
+		status mtStatus
+		target int
+		count  int
+		ok     bool
+	}{
+		{"next file", mtStatus{3, 0, boundary}, 3, 0, true},
+		{"skip gap", mtStatus{3, 0, boundary | gmtWrProt}, 7, 4, true},
+		{"earlier file", mtStatus{3, 0, boundary}, 2, 0, false},
+		{"scan from BOT", mtStatus{3, 0, boundary}, 0, 0, false},
+		{"unknown file", mtStatus{-1, 0, boundary}, 5, 0, false},
+		{"zero file", mtStatus{0, 0, boundary}, 5, 0, false},
+		{"unknown block", mtStatus{3, -1, boundary}, 3, 0, false},
+		{"partial read", mtStatus{3, 1, boundary}, 3, 0, false},
+		{"offline", mtStatus{3, 0, gmtEOF}, 3, 0, false},
+		{"missing EOF", mtStatus{3, 0, gmtOnline}, 3, 0, false},
+		{"BOT", mtStatus{3, 0, boundary | gmtBOT}, 3, 0, false},
+		{"EOD", mtStatus{3, 0, boundary | gmtEOD}, 3, 0, false},
+		{"EOT", mtStatus{3, 0, boundary | gmtEOT}, 3, 0, false},
+		{"door open", mtStatus{3, 0, boundary | gmtDrOpen}, 3, 0, false},
+	} {
+		if count, ok := tt.status.forwardFileCount(tt.target); count != tt.count || ok != tt.ok {
+			t.Errorf("%s: got (%d, %t), want (%d, %t)", tt.name, count, ok, tt.count, tt.ok)
+		}
+	}
+}
+
 func TestLinuxDriveMtFallback(t *testing.T) {
 	bin, logPath := fakeTool(t, "SCSI 2 tape drive:\nFile number=2, block number=0, partition=0.\nGeneral status bits on (81010000):\n EOF ONLINE IM_REP_EN\n")
 	dev := filepath.Join(t.TempDir(), "nst0")
@@ -490,7 +520,17 @@ func TestLinuxDriveMtFallback(t *testing.T) {
 	if err != nil || n != 5000 || sum != sha(payload) {
 		t.Fatalf("read back n=%d err=%v", n, err)
 	}
-	if err := errors.Join(r.Close(), d.Offline(ctx), d.Close()); err != nil {
+	if err := r.Close(); err != nil {
+		t.Fatal(err)
+	}
+	canceled, cancel := context.WithCancel(ctx)
+	cancel()
+	if err := d.SeekFile(canceled, 2); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled seek: got %v", err)
+	}
+	// MTIOCGET is unavailable on the open session. The old mt status from
+	// before the write must not suppress an absolute seek to the same number.
+	if err := errors.Join(d.SeekFile(ctx, 2), d.Offline(ctx), d.Close()); err != nil {
 		t.Fatal(err)
 	}
 	want := []string{
@@ -501,6 +541,8 @@ func TestLinuxDriveMtFallback(t *testing.T) {
 		"-f " + dev + " fsf 2",
 		"-f " + dev + " eod",
 		"-f " + dev + " rewind",
+		"-f " + dev + " rewind",
+		"-f " + dev + " fsf 2",
 		"-f " + dev + " offline",
 	}
 	if got := readCalls(t, logPath); !slices.Equal(got, want) {
