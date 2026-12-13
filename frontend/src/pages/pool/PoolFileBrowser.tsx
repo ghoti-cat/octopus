@@ -11,6 +11,7 @@ import Link from '@mui/material/Link';
 import Paper from '@mui/material/Paper';
 import Stack from '@mui/material/Stack';
 import TableCell from '@mui/material/TableCell';
+import TablePagination from '@mui/material/TablePagination';
 import TableRow from '@mui/material/TableRow';
 import Tooltip from '@mui/material/Tooltip';
 import Typography from '@mui/material/Typography';
@@ -311,6 +312,41 @@ function normalizeFolderPrefix(raw: string | null): string {
   return segments.length > 0 ? `${segments.join('/')}/` : '';
 }
 
+const filesPerPage = 50;
+
+function useFileListing(poolName: string, prefix: string, search: string) {
+  const [position, setPosition] = useState({ poolName, prefix, search, page: 0 });
+  const { page } = position;
+  const setPage = (next: number) => setPosition({ poolName, prefix, search, page: next });
+
+  const fetchFiles = useCallback(
+    (signal: AbortSignal) =>
+      api.listPoolFiles(
+        poolName,
+        {
+          prefix,
+          delimiter: search ? '' : '/',
+          q: search || undefined,
+          limit: filesPerPage,
+          offset: page * filesPerPage,
+        },
+        signal,
+      ),
+    [poolName, prefix, search, page],
+  );
+  const query = useAsyncQuery(fetchFiles, { clearDataOnFetch: true });
+
+  // Reset before fetching so a new folder or search never requests the previous offset.
+  if (position.poolName !== poolName || position.prefix !== prefix || position.search !== search) {
+    setPage(0);
+  } else if (query.data && page > 0 && page * filesPerPage >= query.data.total) {
+    // Deleting the last file on a page can shrink the result set.
+    setPage(Math.max(0, Math.ceil(query.data.total / filesPerPage) - 1));
+  }
+
+  return { ...query, page, setPage };
+}
+
 export function PoolFileBrowser({ poolName, onChanged, onNotify }: PoolFileBrowserProps) {
   const { t } = useI18n();
   const { canWritePool } = useAuth();
@@ -345,11 +381,6 @@ export function PoolFileBrowser({ poolName, onChanged, onNotify }: PoolFileBrows
   const [batchDeleteOpen, setBatchDeleteOpen] = useState(false);
   const [batchDeleting, setBatchDeleting] = useState(false);
 
-  useEffect(() => {
-    setSelectedFileIds([]);
-    setSelectedPrefixes([]);
-  }, [poolName, prefix, search]);
-
   const [draggingOver, setDraggingOver] = useState(false);
   const [dropUpload, setDropUpload] = useState<DropUploadState | null>(null);
   const dragDepthRef = useRef(0);
@@ -366,31 +397,21 @@ export function PoolFileBrowser({ poolName, onChanged, onNotify }: PoolFileBrows
     [],
   );
 
-  const fetchFiles = useCallback(
-    (signal: AbortSignal) => {
-      const trimmedQuery = search.trim();
-      return api.listPoolFiles(
-        poolName,
-        {
-          prefix,
-          delimiter: trimmedQuery ? '' : '/',
-          q: trimmedQuery || undefined,
-          limit: 200,
-        },
-        signal,
-      );
-    },
-    [poolName, prefix, search],
-  );
-
   const {
     data: listing,
     loading,
     error: queryError,
     clearError,
     reload,
-  } = useAsyncQuery(fetchFiles);
+    page,
+    setPage,
+  } = useFileListing(poolName, prefix, search.trim());
   const error = actionError ?? queryError;
+
+  useEffect(() => {
+    setSelectedFileIds([]);
+    setSelectedPrefixes([]);
+  }, [poolName, prefix, search, page]);
 
   const handleTaskFinished = useCallback(
     (task: Task) => {
@@ -507,8 +528,10 @@ export function PoolFileBrowser({ poolName, onChanged, onNotify }: PoolFileBrows
     try {
       if (deleteTarget.kind === 'file') {
         await api.deleteFile(poolName, deleteTarget.file.id);
+        setSelectedFileIds((ids) => ids.filter((id) => id !== deleteTarget.file.id));
       } else {
         const res = await api.deleteFolderPrefix(poolName, deleteTarget.folder.prefix);
+        setSelectedPrefixes((items) => items.filter((item) => item !== deleteTarget.folder.prefix));
         onNotify(
           renderWithCode(t('files.folderDeleted', { count: res.deleted_count }), {
             prefix: deleteTarget.folder.prefix,
@@ -526,12 +549,12 @@ export function PoolFileBrowser({ poolName, onChanged, onNotify }: PoolFileBrows
   };
 
   const handleConfirmBatchDelete = async () => {
-    if (selectedFileIds.length === 0 && selectedPrefixes.length === 0) return;
+    if (selectedCount === 0) return;
     setBatchDeleting(true);
     try {
       const res = await api.batchDeleteFiles(poolName, {
-        file_ids: selectedFileIds,
-        prefixes: selectedPrefixes,
+        file_ids: visibleFileIds,
+        prefixes: visiblePrefixes,
       });
       setSelectedFileIds([]);
       setSelectedPrefixes([]);
@@ -556,12 +579,11 @@ export function PoolFileBrowser({ poolName, onChanged, onNotify }: PoolFileBrows
   const totalSelectable = selectableFileIds.length + selectablePrefixes.length;
   const selectedFileSet = new Set(selectedFileIds);
   const selectedPrefixSet = new Set(selectedPrefixes);
-  const visibleSelectedCount =
-    selectableFileIds.filter((id) => selectedFileSet.has(id)).length +
-    selectablePrefixes.filter((p) => selectedPrefixSet.has(p)).length;
-  const allSelected = totalSelectable > 0 && visibleSelectedCount === totalSelectable;
-  const someSelected = visibleSelectedCount > 0 && visibleSelectedCount < totalSelectable;
-  const selectedCount = selectedFileIds.length + selectedPrefixes.length;
+  const visibleFileIds = selectableFileIds.filter((id) => selectedFileSet.has(id));
+  const visiblePrefixes = selectablePrefixes.filter((p) => selectedPrefixSet.has(p));
+  const selectedCount = visibleFileIds.length + visiblePrefixes.length;
+  const allSelected = totalSelectable > 0 && selectedCount === totalSelectable;
+  const someSelected = selectedCount > 0 && selectedCount < totalSelectable;
 
   const toggleAll = () => {
     if (allSelected) {
@@ -764,6 +786,21 @@ export function PoolFileBrowser({ poolName, onChanged, onNotify }: PoolFileBrows
           </Box>
         )}
 
+        {listing && listing.total > filesPerPage && (
+          <TablePagination
+            component="div"
+            count={listing.total}
+            page={page}
+            rowsPerPage={filesPerPage}
+            rowsPerPageOptions={[]}
+            showFirstButton
+            showLastButton
+            onPageChange={(_, next) => setPage(next)}
+            labelDisplayedRows={({ from, to, count }) => t('files.range', { from, to, count })}
+            getItemAriaLabel={(type) => t(`files.page.${type}`)}
+          />
+        )}
+
         <FileBrowserTable
           loading={listing === null && loading}
           folders={folders}
@@ -831,8 +868,8 @@ export function PoolFileBrowser({ poolName, onChanged, onNotify }: PoolFileBrows
         open={batchDeleteOpen}
         title={t('files.batchDeleteTitle', { count: selectedCount })}
         description={t('files.batchDeleteConfirm', {
-          files: selectedFileIds.length,
-          folders: selectedPrefixes.length,
+          files: visibleFileIds.length,
+          folders: visiblePrefixes.length,
         })}
         confirmLabel={t('common.delete')}
         loading={batchDeleting}

@@ -109,7 +109,8 @@ SQLite is the authoritative index. Physical tape is append-only: Octopus never w
 - **Confirmed Tape Removal / Deletion**: `PreviewTapeImpact` lists every non-deleted file with at least one fragment on the tape (including files spanning other tapes). After explicit confirmation, `RemoveTapeFromPoolConfirmed` / `DeleteTapeConfirmed` permanently delete those files and all their fragments, recompute `live_bytes` on sibling tapes (their `used_bytes` and `next_file_number` are untouched), and either unassign the tape (`pool_id = NULL`, reset to blank) or delete the tape row.
 - **Pseudo-Folders**: Object keys are normalized (leading `/` trimmed, repeated `/` collapsed, `.`/`..` segments and trailing `/` rejected). Listing with `delimiter=/` returns direct child folders (`prefix`, `name`, `file_count`, `total_bytes`) plus files directly under `prefix`; with `q` or no delimiter it returns matching files recursively. Deleted and evicted files are hidden unless `include_deleted=true`. Regular uploads require deleting the active file before reusing its key.
 - **Hardware Compression (`pool.compression`)**: Before writing a fragment, the worker configures drive hardware compression (`MTCOMPRESSION` / `mt compression 0|1`) to match the pool setting.
-- **FIFO Oldest-File Eviction (`pool.auto_evict_oldest`)**: When an archive needs space and no `writable`/`blank` tape is usable, the worker evicts the pool's oldest `stored` files (`created_at ASC, id ASC`, `status = "evicted"`) until a `full`, present, healthy tape without in-flight archive fragments reaches `live_bytes == 0`. That tape is reset to blank at the `pool_seq` tail (zero I/O) and written from BOT. If nothing can be freed the eviction transaction rolls back.
+- **FIFO Oldest-File Eviction (`pool.auto_evict_oldest`)**: Before the first write, the worker checks native capacity including fragment headers and whole streaming blocks. For uncompressed data, it skips a writable tail only when the archive needs that tape from the beginning. A file too large for the eligible tapes fails before any eviction. With hardware compression the worker tries the tails first. If they fill up and no tape can be recycled, it retries once from staging when the file fits at native capacity by reclaiming a tail.
+  - Recycling evicts the oldest `stored` files (`created_at ASC, id ASC`) until an eligible full or skipped writable tape has no live files. Offline, damaged, incompatible, pinned and in-progress tapes are excluded. The cleared tape moves to the end of `pool_seq` and the next write starts at BOT.
 
 ### Task dispatch and tape positioning
 
@@ -161,14 +162,14 @@ Errors return `{"error": {"code": "...", "message": "..."}}`. Auth uses `Authori
 ### System & Auth
 - `GET /api/v1/healthz` -> `{"status": "ok"}`
 - `GET /api/v1/auth/me` -> `{id, name, key_prefix, role, permissions: [{pool_id, pool_name, can_read, can_write}], created_at}`
-- `GET /api/v1/overview` -> `{pools: Pool[], drives: DriveState[], recent_tasks: Task[], staging: {path, free_bytes, total_bytes, staged_bytes}, tape_counts: {total, usable, unsupported, offline}}`
+- `GET /api/v1/overview` -> `{pools: Pool[], drives: DriveState[], recent_tasks: Task[], active_task_count, staging: {path, free_bytes, total_bytes, staged_bytes}, tape_counts: {total, usable, unsupported, offline}}`. The count includes all queued and running tasks visible to the key. The recent list contains up to ten tasks.
 
 ### Pools & Tapes
 - `GET /api/v1/pools` -> `{pools: Pool[]}` (`Pool` includes `tape_count`, `file_count`, `total_capacity_bytes`, `used_bytes`, `live_bytes`, `dead_bytes`)
 - `POST /api/v1/pools` -> `{name, description, compression, auto_evict_oldest}` -> `201` `Pool` [`full_access`]
 - `GET /api/v1/pools/{pool}` -> `{pool: Pool, tapes: Tape[]}` (tapes ordered by `pool_seq`)
 - `PATCH /api/v1/pools/{pool}` -> `{description?, compression?, auto_evict_oldest?}` -> `200` `Pool` [`full_access`]
-- `DELETE /api/v1/pools/{pool}` -> `204` (`409` while live files remain) [`full_access`]
+- `DELETE /api/v1/pools/{pool}` -> `204` (`409` while live files remain) [`full_access`]. After a successful deletion, the engine removes the pool's unfinished multipart uploads from staging.
 - `POST /api/v1/pools/{pool}/tapes` -> `{volume_tags: string[]}` -> `200` `{tapes: Tape[]}` (appended to the end of `pool_seq`) [`full_access`]
 - `GET /api/v1/pools/{pool}/tapes/{volumeTag}/removal-impact` -> `{volume_tag, affected_files: FileRecord[], requires_confirm}` [`full_access`]
 - `DELETE /api/v1/pools/{pool}/tapes/{volumeTag}?confirm=true` -> `204` (`409` when affected files exist without `confirm=true`) [`full_access`]
@@ -176,7 +177,7 @@ Errors return `{"error": {"code": "...", "message": "..."}}`. Auth uses `Authori
 - `POST /api/v1/pools/{pool}/reorganize` (`{force?}`) -> `202` `{task: Task, plan}` [`full_access`]
 
 ### Files & Async Tasks
-- `GET /api/v1/pools/{pool}/files?prefix=&delimiter=/&q=&include_deleted=false&limit=100&offset=0` -> `{prefix, folders: [{prefix, name, file_count, total_bytes}], files: FileRecord[], total}` [`can_read`]
+- `GET /api/v1/pools/{pool}/files?prefix=&delimiter=/&q=&include_deleted=false&limit=100&offset=0` -> `{prefix, folders: [{prefix, name, file_count, total_bytes}], files: FileRecord[], total}` [`can_read`]. Pagination and `total` apply to files only. Folders are returned separately on each page.
 - `POST /api/v1/pools/{pool}/files?key=<objectKey>&content_type=<mime>` (raw stream or `multipart/form-data` `file` + `key`) -> `202` `{task: Task, file: FileRecord}` [`can_write`]
 - `GET /api/v1/pools/{pool}/uploads` -> `{uploads: MultipartUpload[]}` (active multipart uploads) [`can_write`]
 - `POST /api/v1/pools/{pool}/uploads` -> `{object_key, content_type?}` -> `201` `MultipartUpload` [`can_write`]
@@ -199,7 +200,7 @@ Errors return `{"error": {"code": "...", "message": "..."}}`. Auth uses `Authori
 - `POST /api/v1/hardware/sync` -> refreshes `mtx status`, reconciles tape locations, returns the same shape
 - `POST /api/v1/hardware/drives/{driveId}/load` -> `{slot: number}`
 - `POST /api/v1/hardware/drives/{driveId}/unload` -> `{slot?: number}`
-- `PATCH /api/v1/tapes/{volumeTag}` -> `{status}` (`damaged` | `writable` | `full` | `blank`)
+- `PATCH /api/v1/tapes/{volumeTag}` -> `{status}` (`damaged` | `writable` | `full` | `blank`). Explicitly setting `blank` clears a damage flag if no live fragments remain. Automatic catalog resets preserve the flag.
 - `GET /api/v1/tapes/{volumeTag}/delete-impact` -> `{volume_tag, affected_files: FileRecord[], requires_confirm}`
 - `DELETE /api/v1/tapes/{volumeTag}?confirm=true` -> `204`
 - `POST /api/v1/tapes/{volumeTag}/scan` -> `202` `{task: Task}`

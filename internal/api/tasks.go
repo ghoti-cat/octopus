@@ -32,20 +32,18 @@ func canControlTask(key store.APIKey, t store.Task) bool {
 	return t.Type == store.TaskTypeArchive && key.CanWrite(t.PoolID)
 }
 
-func (s *Server) visibleTasks(r *http.Request, key store.APIKey, f store.TaskFilter) ([]store.Task, error) {
-	if key.Role != store.RoleFullAccess && f.PoolID == "" {
-		allowed := make([]string, 0, len(key.Permissions))
-		for _, p := range key.Permissions {
-			if p.CanRead || p.CanWrite {
-				allowed = append(allowed, p.PoolID)
-			}
-		}
-		if len(allowed) == 0 {
-			return []store.Task{}, nil
-		}
-		f.PoolIDs = allowed
+// visibleTaskPools returns nil for unrestricted access, including hardware tasks.
+func visibleTaskPools(key store.APIKey) []string {
+	if key.Role == store.RoleFullAccess {
+		return nil
 	}
-	return s.store.ListTasks(r.Context(), f)
+	allowed := make([]string, 0, len(key.Permissions))
+	for _, p := range key.Permissions {
+		if p.CanRead || p.CanWrite {
+			allowed = append(allowed, p.PoolID)
+		}
+	}
+	return allowed
 }
 
 func (s *Server) handleListTasks(w http.ResponseWriter, r *http.Request, key store.APIKey) error {
@@ -64,8 +62,10 @@ func (s *Server) handleListTasks(w http.ResponseWriter, r *http.Request, key sto
 			return notFound("pool not found")
 		}
 		f.PoolID = p.ID
+	} else {
+		f.PoolIDs = visibleTaskPools(key)
 	}
-	tasks, err := s.visibleTasks(r, key, f)
+	tasks, err := s.store.ListTasks(r.Context(), f)
 	if err != nil {
 		return err
 	}

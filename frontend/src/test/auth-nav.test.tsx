@@ -12,6 +12,7 @@ import { jsonResponse, renderApp } from './testUtils';
 const emptyOverview = {
   pools: [],
   drives: [],
+  active_task_count: 0,
   recent_tasks: [],
   staging: {
     path: '/var/lib/octopus/staging',
@@ -149,6 +150,7 @@ describe('role-based navigation', () => {
           task_id: '',
         },
       ],
+      active_task_count: 27,
       recent_tasks: [],
       staging: {
         path: '/var/lib/octopus/staging',
@@ -190,6 +192,7 @@ describe('role-based navigation', () => {
     ).toBe(true);
 
     expect(screen.getByText('15 files · 2.0 GiB')).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: '27' })).toBeInTheDocument();
     expect(screen.getByText('4 usable · 1 idle · 1 unsupported')).toBeInTheDocument();
     expect(screen.queryByText(/2 offline/i)).not.toBeInTheDocument();
 

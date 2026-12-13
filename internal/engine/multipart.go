@@ -87,15 +87,8 @@ func (e *Engine) InitiateMultipartUpload(ctx context.Context, poolID, objectKey,
 	if err := e.checkStagingSpace(0); err != nil {
 		return store.MultipartUpload{}, err
 	}
-	upload, err := e.store.CreateMultipartUpload(ctx, poolID, objectKey, contentType, e.opts.MultipartRetention)
-	if err != nil {
-		return store.MultipartUpload{}, err
-	}
-	if err := os.MkdirAll(e.multipartUploadDir(upload.ID), 0o750); err != nil {
-		_ = e.store.DeleteMultipartUpload(context.WithoutCancel(ctx), upload.ID)
-		return store.MultipartUpload{}, fmt.Errorf("engine: create multipart staging dir: %w", err)
-	}
-	return upload, nil
+	// The first part creates the directory under the upload lock.
+	return e.store.CreateMultipartUpload(ctx, poolID, objectKey, contentType, e.opts.MultipartRetention)
 }
 
 // ListMultipartUploads lists active multipart uploads for poolID.
@@ -370,10 +363,29 @@ func (e *Engine) AbortMultipartUpload(ctx context.Context, poolID, uploadID stri
 	if err := e.store.DeleteMultipartUpload(ctx, uploadID); err != nil {
 		return err
 	}
-	if err := os.RemoveAll(e.multipartUploadDir(uploadID)); err != nil && !errors.Is(err, os.ErrNotExist) {
-		slog.Warn("remove aborted multipart dir", "upload", uploadID, "error", err)
+	e.removeMultipartDir(uploadID)
+	return nil
+}
+
+// DeletePool removes the pool and any unfinished multipart uploads.
+func (e *Engine) DeletePool(ctx context.Context, poolID string) error {
+	uploads, err := e.store.DeletePool(ctx, poolID)
+	if err != nil {
+		return err
+	}
+	// Wait for in-flight part writers only after releasing the database transaction.
+	for _, id := range uploads {
+		unlock := e.lockMultipart(id, true)
+		e.removeMultipartDir(id)
+		unlock()
 	}
 	return nil
+}
+
+func (e *Engine) removeMultipartDir(uploadID string) {
+	if err := os.RemoveAll(e.multipartUploadDir(uploadID)); err != nil {
+		slog.Warn("remove multipart upload directory", "upload", uploadID, "error", err)
+	}
 }
 
 func (e *Engine) cleanupMultipartUploads(ctx context.Context) {

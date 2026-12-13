@@ -139,6 +139,7 @@ export interface Task {
 export interface OverviewResponse {
   pools: Pool[];
   drives: DriveState[];
+  active_task_count: number;
   recent_tasks: Task[];
   staging: StagingStats;
   tape_counts: TapeCounts;

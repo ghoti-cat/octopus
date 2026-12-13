@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"time"
 
 	"github.com/ghoti-cat/octopus/internal/store"
@@ -211,7 +212,7 @@ func (w *spanWriter) writeArchive(ctx context.Context, src payloadSource, file s
 	hdr := fragmentHeader(w.pool.Name, file)
 	var committedCount int
 	var fragmentSHA256 string
-	written, err := w.write(ctx, src, hdr, func(p store.FragmentPlacement, offset int64, index int) error {
+	commit := func(p store.FragmentPlacement, offset int64, index int) error {
 		_, err := w.e.store.AddFragment(ctx, store.FileFragment{
 			FileID: file.ID, FragmentIndex: index, VolumeTag: p.VolumeTag, TapeFileNumber: p.TapeFileNumber,
 			FragmentOffset: offset, SizeBytes: p.SizeBytes, CompressedSizeBytes: p.CompressedSizeBytes, FragmentSHA256: p.FragmentSHA256,
@@ -221,7 +222,18 @@ func (w *spanWriter) writeArchive(ctx context.Context, src payloadSource, file s
 			fragmentSHA256 = p.FragmentSHA256
 		}
 		return err
-	})
+	}
+	written, err := w.write(ctx, src, hdr, commit)
+	// Compression can make a tail large enough. Only retry from BOT if the
+	// drive actually ran out of room and the file fits at native capacity.
+	if w.retryFromBOT && committedCount > 0 && errors.Is(err, store.ErrNoEvictableTape) {
+		if err := w.e.store.DiscardArchiveFragments(ctx, file.ID); err != nil {
+			return committedCount, err
+		}
+		w.prog = nil
+		committedCount = 0
+		written, err = w.write(ctx, src, hdr, commit)
+	}
 	if err != nil {
 		return committedCount, err
 	}
@@ -315,13 +327,15 @@ func fragmentHeader(poolName string, f store.FileRecord) tape.FragmentHeader {
 // destination tapes (reorganize); otherwise the pool's writable or blank
 // tapes are used, evicting the oldest files when the pool allows it.
 type spanWriter struct {
-	e         *Engine
-	task      store.Task
-	pool      store.Pool
-	prog      *progress
-	lease     *lease
-	dests     *destQueue
-	onClaimed func() error
+	e            *Engine
+	task         store.Task
+	pool         store.Pool
+	prog         *progress
+	lease        *lease
+	dests        *destQueue
+	recycle      []string // Writable tapes needed from BOT for this archive.
+	retryFromBOT bool
+	onClaimed    func() error
 	// noWait makes destination mounts fail with errBusy instead of waiting
 	// (used while another drive is held for drive-to-drive streaming).
 	noWait bool
@@ -494,7 +508,7 @@ func (w *spanWriter) nextTape(ctx context.Context) (store.Tape, error) {
 	if w.dests != nil {
 		t, err = w.dests.current(ctx)
 	} else {
-		t, err = w.e.selectWritableTape(ctx, w.pool, w.task.ID)
+		t, err = w.selectWritableTape(ctx)
 	}
 	if err != nil {
 		return store.Tape{}, err
@@ -515,19 +529,70 @@ func tapeHasWritableRoom(t store.Tape, compression bool) bool {
 	return compression || t.CapacityBytes-t.UsedBytes > store.FragmentOverheadBytes
 }
 
-// selectWritableTape picks the first online writable tape with free space in
-// pool_seq order, else the first blank tape, else evicts the oldest files when
-// auto_evict_oldest is enabled.
-func (e *Engine) selectWritableTape(ctx context.Context, pool store.Pool, taskID string) (store.Tape, error) {
+// fifoRewrites reserves a writable tape for recycling only if using its tail
+// would strand the archive. Once a fragment lands on it, that tape cannot be
+// recycled until the file is complete. Only the final block may be short.
+func fifoRewrites(tapes []store.Tape, pinned []string, size, block int64) ([]string, error) {
+	remaining := size
+	consume := func(space int64) bool {
+		if remaining <= space {
+			return true
+		}
+		remaining -= space / block * block
+		return false
+	}
+	for _, t := range tapes {
+		if t.Status == store.TapeStatusWritable && consume(max(0, t.CapacityBytes-t.UsedBytes-store.FragmentOverheadBytes)) {
+			return nil, nil
+		}
+	}
+	for _, t := range tapes {
+		if t.Status == store.TapeStatusBlank || (t.Status == store.TapeStatusFull && !slices.Contains(pinned, t.VolumeTag)) {
+			if consume(max(0, t.CapacityBytes-store.FragmentOverheadBytes)) {
+				return nil, nil
+			}
+		}
+	}
+	var recycle []string
+	for _, t := range tapes {
+		if t.Status != store.TapeStatusWritable || slices.Contains(pinned, t.VolumeTag) {
+			continue
+		}
+		// Replace the whole blocks already counted at the tail with a fresh tape.
+		payload := max(0, t.CapacityBytes-store.FragmentOverheadBytes)
+		tail := max(0, payload-t.UsedBytes)
+		recycle = append(recycle, t.VolumeTag)
+		if consume(payload - tail/block*block) {
+			return recycle, nil
+		}
+	}
+	return nil, fmt.Errorf("%w: archive of %d bytes exceeds available FIFO capacity", ErrNoWritableTape, size)
+}
+
+// selectWritableTape tries writable tails in pool order, then blank tapes,
+// then the oldest eligible FIFO candidate.
+func (w *spanWriter) selectWritableTape(ctx context.Context) (store.Tape, error) {
+	e, pool := w.e, w.pool
 	tapes, err := e.store.ListTapeSummaries(ctx, pool.ID)
 	if err != nil {
 		return store.Tape{}, err
 	}
-	usable := func(t store.Tape) bool {
-		return t.Available && e.sched.hasCompatibleDrive(t.MediaType)
+	tapes = slices.DeleteFunc(tapes, func(t store.Tape) bool {
+		return !t.Available || !e.sched.hasCompatibleDrive(t.MediaType)
+	})
+	if w.lease == nil && pool.AutoEvictOldest {
+		recycle, planErr := fifoRewrites(tapes, e.sched.pinnedTapes(), w.task.TotalBytes, int64(e.opts.BlockSize))
+		if pool.Compression {
+			w.retryFromBOT = len(recycle) > 0
+		} else {
+			if planErr != nil {
+				return store.Tape{}, planErr
+			}
+			w.recycle = recycle
+		}
 	}
 	for _, t := range tapes {
-		if t.Status != store.TapeStatusWritable || !usable(t) {
+		if t.Status != store.TapeStatusWritable || slices.Contains(w.recycle, t.VolumeTag) {
 			continue
 		}
 		if tapeHasWritableRoom(t, pool.Compression) {
@@ -539,19 +604,20 @@ func (e *Engine) selectWritableTape(ctx context.Context, pool store.Pool, taskID
 		}
 	}
 	for _, t := range tapes {
-		if t.Status == store.TapeStatusBlank && usable(t) {
+		if t.Status == store.TapeStatusBlank {
 			return t, nil
 		}
 	}
 	if !pool.AutoEvictOldest {
 		return store.Tape{}, fmt.Errorf("%w: %s", ErrNoWritableTape, pool.Name)
 	}
-	e.setStage(ctx, taskID, "evicting_oldest")
+	e.setStage(ctx, w.task.ID, "evicting_oldest")
 	media, restrict := e.sched.compatibleMediaTypes()
 	t, evicted, err := e.store.EvictOldestFilesUntilTapeEmpty(ctx, pool.ID, store.EvictOptions{
 		RestrictMedia:   restrict,
 		CompatibleMedia: media,
 		ProtectedTapes:  e.sched.pinnedTapes(),
+		RecycleWritable: w.recycle,
 	})
 	if err != nil {
 		return store.Tape{}, fmt.Errorf("%w: %s: eviction failed: %w", ErrNoWritableTape, pool.Name, err)

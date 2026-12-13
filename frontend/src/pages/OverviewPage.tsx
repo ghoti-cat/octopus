@@ -129,11 +129,9 @@ export function OverviewPage() {
   } = usePollingQuery(fetchOverview, 4000);
   const error = downloadError ?? pollError;
 
-  const activeTasks = data?.recent_tasks.filter((tk) => isActiveTaskStatus(tk.status)) ?? [];
   const overviewTasks = (
     data?.recent_tasks.filter((tk) => isActiveTaskStatus(tk.status) || tk.download_ready) ?? []
   ).sort(compareTasksOldestFirst);
-  const activeTaskCount = activeTasks.length;
   const stagingUsed = data ? Math.max(0, data.staging.total_bytes - data.staging.free_bytes) : 0;
   const stagingPct = data ? formatPercent(stagingUsed, data.staging.total_bytes) : 0;
 
@@ -226,7 +224,7 @@ export function OverviewPage() {
             />
             <KpiCard
               label={t('overview.kpi.activeTasks')}
-              value={activeTaskCount}
+              value={data.active_task_count}
               footer={t('overview.kpi.activeHint')}
             />
           </Box>

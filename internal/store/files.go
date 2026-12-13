@@ -331,6 +331,24 @@ func (s *Store) SetFileStatus(ctx context.Context, id, status string) error {
 	})
 }
 
+// DiscardArchiveFragments releases the unfinished archive's tapes for FIFO
+// recycling. Their physical usage stays unchanged until the next BOT write.
+func (s *Store) DiscardArchiveFragments(ctx context.Context, id string) error {
+	return s.withTx(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		tags, err := fileTapes(ctx, tx, `SELECT id FROM files WHERE id = ? AND status = 'archiving'`, id)
+		if err != nil {
+			return err
+		}
+		if len(tags) == 0 {
+			return fmt.Errorf("%w: no in-progress fragments for file %s", ErrConflict, id)
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM file_fragments WHERE file_id = ?`, id); err != nil {
+			return fmt.Errorf("discard incomplete archive fragments: %w", err)
+		}
+		return recomputeLive(ctx, tx, tags)
+	})
+}
+
 // MarkFileStored keeps the live counters already recorded during archiving.
 func (s *Store) MarkFileStored(ctx context.Context, id string) error {
 	return s.withTx(ctx, func(ctx context.Context, tx *sql.Tx) error {
@@ -640,7 +658,7 @@ func (s *Store) SoftDeleteBatch(ctx context.Context, poolID string, fileIDs, pre
 }
 
 // EvictOldestFilesUntilTapeEmpty evicts the pool's oldest stored files
-// (created_at ASC, id ASC) until a full, present, healthy candidate tape has
+// (created_at ASC, id ASC) until an eligible, present, healthy tape has
 // no live files, then resets that tape to blank at the end of pool_seq without
 // any tape I/O. It returns the reset tape and the evicted files.
 func (s *Store) EvictOldestFilesUntilTapeEmpty(ctx context.Context, poolID string, opts ...EvictOptions) (Tape, []FileRecord, error) {
@@ -674,12 +692,18 @@ func evictUntilEmpty(ctx context.Context, tx *sql.Tx, poolID string, now int64, 
 	}
 	conds := []string{
 		`t.pool_id = ?`,
-		`t.status = 'full'`,
 		`t.location_type != 'offline'`,
 		`NOT EXISTS (SELECT 1 FROM file_fragments ff JOIN files f ON f.id = ff.file_id
 			WHERE ff.volume_tag = t.volume_tag AND f.status IN ('staging','archiving'))`,
 	}
 	args := []any{poolID}
+	status := `t.status = 'full'`
+	if len(opts.RecycleWritable) > 0 {
+		clause, inArgs := inClause("t.volume_tag", opts.RecycleWritable)
+		status = "(" + status + " OR (t.status = 'writable' AND " + clause + "))"
+		args = append(args, inArgs...)
+	}
+	conds = append(conds, status)
 	if opts.RestrictMedia {
 		upper := make([]string, len(opts.CompatibleMedia))
 		for i, m := range opts.CompatibleMedia {
@@ -712,7 +736,7 @@ func evictUntilEmpty(ctx context.Context, tx *sql.Tx, poolID string, now int64, 
 	var maxID sql.NullString
 	err := tx.QueryRowContext(ctx, query, append([]any{poolID}, args...)...).Scan(&tag, &maxCreated, &maxID)
 	if errors.Is(err, sql.ErrNoRows) {
-		return "", fmt.Errorf("%w: no full online healthy tape to recycle", ErrNoEvictableTape)
+		return "", fmt.Errorf("%w: no eligible online healthy tape to recycle", ErrNoEvictableTape)
 	}
 	if err != nil {
 		return "", fmt.Errorf("select evictable tape: %w", err)

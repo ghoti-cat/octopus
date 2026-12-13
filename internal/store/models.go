@@ -289,7 +289,8 @@ type Task struct {
 	UpdatedAt         time.Time  `json:"updated_at"`
 }
 
-// TaskFilter selects tasks for ListTasks; empty fields match everything.
+// TaskFilter selects tasks for ListTasks. A nil PoolIDs allows all pools,
+// while a non-nil empty list matches none.
 type TaskFilter struct {
 	PoolID  string
 	PoolIDs []string
@@ -298,7 +299,7 @@ type TaskFilter struct {
 	Limit   int
 }
 
-// EvictOptions constrains which full tapes may be recycled by
+// EvictOptions constrains which tapes may be recycled by
 // EvictOldestFilesUntilTapeEmpty.
 type EvictOptions struct {
 	// RestrictMedia, when true, restricts candidates to tapes whose media_type
@@ -308,6 +309,8 @@ type EvictOptions struct {
 	// ProtectedTapes lists volume tags that must not be recycled (e.g. tapes
 	// pinned by active restore tasks).
 	ProtectedTapes []string
+	// RecycleWritable also allows these partially used tapes to be recycled.
+	RecycleWritable []string
 }
 
 // OperationLog records an audited user or system action.

@@ -26,11 +26,12 @@ type tapeCounts struct {
 }
 
 type overviewResponse struct {
-	Pools       []store.Pool        `json:"pools"`
-	Drives      []engine.DriveState `json:"drives"`
-	RecentTasks []store.Task        `json:"recent_tasks"`
-	Staging     engine.StagingUsage `json:"staging"`
-	TapeCounts  tapeCounts          `json:"tape_counts"`
+	Pools           []store.Pool        `json:"pools"`
+	Drives          []engine.DriveState `json:"drives"`
+	RecentTasks     []store.Task        `json:"recent_tasks"`
+	ActiveTaskCount int                 `json:"active_task_count"`
+	Staging         engine.StagingUsage `json:"staging"`
+	TapeCounts      tapeCounts          `json:"tape_counts"`
 }
 
 func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request, key store.APIKey) error {
@@ -39,7 +40,12 @@ func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request, key stor
 	if err != nil {
 		return err
 	}
-	tasks, err := s.visibleTasks(r, key, store.TaskFilter{Limit: 10})
+	taskPools := visibleTaskPools(key)
+	tasks, err := s.store.ListTasks(ctx, store.TaskFilter{PoolIDs: taskPools, Limit: 10})
+	if err != nil {
+		return err
+	}
+	active, err := s.store.CountActiveTasks(ctx, taskPools)
 	if err != nil {
 		return err
 	}
@@ -52,7 +58,10 @@ func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request, key stor
 	if !isAdmin {
 		staging.Path = ""
 	}
-	resp := overviewResponse{Pools: pools, RecentTasks: tasks, Staging: staging, Drives: []engine.DriveState{}}
+	resp := overviewResponse{
+		Pools: pools, RecentTasks: tasks, ActiveTaskCount: active,
+		Staging: staging, Drives: []engine.DriveState{},
+	}
 	for _, t := range tapes {
 		if !isAdmin && (t.PoolID == "" || !key.CanRead(t.PoolID)) {
 			continue

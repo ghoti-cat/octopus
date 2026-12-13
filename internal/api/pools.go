@@ -84,7 +84,7 @@ func (s *Server) handleDeletePool(w http.ResponseWriter, r *http.Request, key st
 	if err != nil {
 		return err
 	}
-	if err := s.store.DeletePool(r.Context(), p.ID); err != nil {
+	if err := s.engine.DeletePool(r.Context(), p.ID); err != nil {
 		return err
 	}
 	s.audit(r, key, "pool.delete", "pool", p.Name, "succeeded", "")

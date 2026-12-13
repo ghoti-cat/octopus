@@ -227,6 +227,50 @@ func TestHealthAuthAndStaticFallback(t *testing.T) {
 	}
 }
 
+func TestOverviewCountsAllVisibleActiveTasks(t *testing.T) {
+	e := newEnv(t, "OCT001L6", "OCT002L6")
+	a := e.createPool("alpha", "OCT001L6")
+	b := e.createPool("beta", "OCT002L6")
+	_, writer, err := e.st.CreateAPIKey(e.ctx, "writer", store.RolePoolScoped, []store.APIKeyPermission{{PoolID: a.ID, CanWrite: true}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.eng.BeginDrain() // Keep the queue stable across both overview requests.
+	queue := func(task store.Task, status string) {
+		t.Helper()
+		created, err := e.st.CreateTask(e.ctx, task)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if status != store.TaskStatusQueued {
+			if _, err := e.st.UpdateTask(e.ctx, created.ID, func(t *store.Task) error {
+				t.Status = status
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	archive := store.Task{Type: store.TaskTypeArchive, PoolID: a.ID}
+	for range 11 {
+		queue(archive, store.TaskStatusQueued)
+	}
+	queue(archive, store.TaskStatusRunning)
+	queue(archive, store.TaskStatusSucceeded)
+	queue(store.Task{Type: store.TaskTypeRestore, PoolID: b.ID}, store.TaskStatusQueued)
+	queue(store.Task{Type: store.TaskTypeSyncHardware}, store.TaskStatusQueued)
+	for _, tc := range []struct {
+		key  string
+		want int
+	}{{adminKey, 14}, {writer, 12}} {
+		var ov overviewResponse
+		e.expect(http.StatusOK, tc.key, "GET", "/api/v1/overview", nil).decode(t, &ov)
+		if ov.ActiveTaskCount != tc.want || len(ov.RecentTasks) != 10 {
+			t.Fatalf("got %d active and %d recent tasks, want %d and 10", ov.ActiveTaskCount, len(ov.RecentTasks), tc.want)
+		}
+	}
+}
+
 func TestScopedAPIKeys(t *testing.T) {
 	e := newEnv(t, "OCT001L6", "OCT002L6")
 	a := e.createPool("alpha", "OCT001L6")

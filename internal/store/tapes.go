@@ -289,11 +289,17 @@ func assignTapesInTx(ctx context.Context, tx *sql.Tx, poolID string, tags []stri
 }
 
 // SetTapeStatus sets the lifecycle status to writable, full, damaged, or
-// blank. Setting blank performs ResetTapeBlankInCatalog without reordering.
+// blank. Only an explicit status change clears a damage flag during a reset.
 func (s *Store) SetTapeStatus(ctx context.Context, tag, status string) error {
 	switch status {
 	case TapeStatusBlank:
-		return s.ResetTapeBlankInCatalog(ctx, tag, false)
+		return s.withTx(ctx, func(ctx context.Context, tx *sql.Tx) error {
+			if err := resetTapeBlank(ctx, tx, tag, false, s.now().UnixNano()); err != nil {
+				return err
+			}
+			_, err := tx.ExecContext(ctx, `UPDATE tapes SET status = 'blank' WHERE volume_tag = ? AND status = 'damaged'`, tag)
+			return err
+		})
 	case TapeStatusWritable, TapeStatusFull, TapeStatusDamaged:
 	default:
 		return fmt.Errorf("%w: tape status %q", ErrInvalid, status)
@@ -432,6 +438,7 @@ func fileTapes(ctx context.Context, q querier, fileIDs string, args ...any) ([]s
 
 // ResetTapeBlankInCatalog marks a tape blank (used, live, and next file
 // number zeroed) without any tape I/O, purging dead file records on it.
+// A damaged tape retains its damage flag.
 // When moveToEnd is set the tape moves to the end of its pool's sequence.
 // It fails with ErrConflict while live fragments remain on the tape.
 func (s *Store) ResetTapeBlankInCatalog(ctx context.Context, tag string, moveToEnd bool) error {

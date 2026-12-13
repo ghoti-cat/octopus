@@ -100,6 +100,23 @@ func (s *Store) GetTask(ctx context.Context, id string) (Task, error) {
 	return s.getTask(ctx, s.db, id)
 }
 
+// CountActiveTasks counts queued and running tasks with the same pool scope as ListTasks.
+func (s *Store) CountActiveTasks(ctx context.Context, poolIDs []string) (int, error) {
+	query := `SELECT COUNT(*) FROM tasks WHERE status IN ('queued','running')`
+	var args []any
+	if poolIDs != nil {
+		if len(poolIDs) == 0 {
+			return 0, nil
+		}
+		clause, inArgs := inClause("pool_id", poolIDs)
+		query += " AND " + clause
+		args = inArgs
+	}
+	var count int
+	err := s.db.QueryRowContext(ctx, query, args...).Scan(&count)
+	return count, err
+}
+
 // ListTasks returns tasks matching f, newest first.
 func (s *Store) ListTasks(ctx context.Context, f TaskFilter) ([]Task, error) {
 	var conds []string
@@ -114,7 +131,10 @@ func (s *Store) ListTasks(ctx context.Context, f TaskFilter) ([]Task, error) {
 			args = append(args, kv.val)
 		}
 	}
-	if len(f.PoolIDs) > 0 {
+	if f.PoolIDs != nil {
+		if len(f.PoolIDs) == 0 {
+			return []Task{}, nil
+		}
 		clause, inArgs := inClause("pool_id", f.PoolIDs)
 		conds = append(conds, clause)
 		args = append(args, inArgs...)

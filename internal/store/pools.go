@@ -128,9 +128,11 @@ func (s *Store) UpdatePool(ctx context.Context, id string, upd PoolUpdate) (Pool
 
 // DeletePool deletes a pool that has no staging, archiving, or stored files.
 // Its tapes are unassigned and reset to blank in the catalog; dead file
-// records are purged.
-func (s *Store) DeletePool(ctx context.Context, id string) error {
-	return s.withTx(ctx, func(ctx context.Context, tx *sql.Tx) error {
+// records are purged. It returns the IDs of cascaded multipart uploads so
+// their staged parts can be removed after the transaction commits.
+func (s *Store) DeletePool(ctx context.Context, id string) ([]string, error) {
+	var uploads []string
+	err := s.withTx(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		p, err := getPool(ctx, tx, id)
 		if err != nil {
 			return err
@@ -143,6 +145,10 @@ func (s *Store) DeletePool(ctx context.Context, id string) error {
 		if live > 0 {
 			return fmt.Errorf("%w: pool %q still has %d live files", ErrConflict, p.Name, live)
 		}
+		uploads, err = queryStrings(ctx, tx, `SELECT id FROM multipart_uploads WHERE pool_id = ?`, p.ID)
+		if err != nil {
+			return fmt.Errorf("list pool uploads: %w", err)
+		}
 		_, err = tx.ExecContext(ctx, `UPDATE tapes SET pool_id = NULL, pool_seq = 0, `+blankReset+`, updated_at = ? WHERE pool_id = ?`, s.now().UnixNano(), p.ID)
 		if err != nil {
 			return fmt.Errorf("unassign pool tapes: %w", err)
@@ -152,4 +158,8 @@ func (s *Store) DeletePool(ctx context.Context, id string) error {
 		}
 		return nil
 	})
+	if err != nil {
+		return nil, err
+	}
+	return uploads, nil
 }

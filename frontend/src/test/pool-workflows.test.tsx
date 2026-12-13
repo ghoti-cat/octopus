@@ -1,4 +1,4 @@
-import { act, fireEvent, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import * as apiClient from '../api/client';
@@ -64,7 +64,111 @@ const poolDetailFixture = {
   ],
 };
 
+function renderFileCatalog(count: number) {
+  vi.spyOn(window.navigator, 'language', 'get').mockReturnValue('en-US');
+  window.localStorage.setItem(API_KEY_STORAGE_KEY, 'oct_admin');
+  const keys = new Set(
+    Array.from({ length: count }, (_, i) => `backup-${String(i + 1).padStart(3, '0')}`),
+  );
+  keys.add('pve/backup-old');
+  const requests: URLSearchParams[] = [];
+  vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+    const { pathname, searchParams } = new URL(String(input), 'http://localhost');
+    if (pathname.endsWith('/auth/me')) return jsonResponse(adminMe);
+    if (pathname.endsWith('/pools/vm-backups')) return jsonResponse(poolDetailFixture);
+    if (pathname.endsWith('/folders/delete')) {
+      keys.delete('pve/backup-old');
+      return jsonResponse({ deleted_count: 1 });
+    }
+    if (init?.method === 'DELETE') {
+      keys.delete(pathname.split('/').at(-1)!);
+      return new Response(null, { status: 204 });
+    }
+    requests.push(searchParams);
+    const prefix = searchParams.get('prefix') ?? '';
+    const q = searchParams.get('q') ?? '';
+    const offset = Number(searchParams.get('offset'));
+    const limit = Number(searchParams.get('limit'));
+    const matches = [...keys].filter((key) => key.startsWith(prefix) && key.includes(q));
+    const grouped = searchParams.get('delimiter') === '/' && !prefix;
+    const children = matches.filter((key) => !grouped || !key.includes('/'));
+    const folders =
+      children.length === matches.length
+        ? []
+        : [{ prefix: 'pve/', name: 'pve', file_count: 1, total_bytes: 1024 }];
+    const files = children.slice(offset, offset + limit).map((key) => ({
+      id: key,
+      object_key: key,
+      status: 'stored',
+      available: true,
+      size_bytes: 1024,
+      fragment_count: 1,
+      created_at: adminMe.created_at,
+    }));
+    return jsonResponse({ prefix, folders, files, total: children.length });
+  });
+  renderApp('/pools/vm-backups');
+  return { keys, requests };
+}
+
 describe('pool detail workflows', () => {
+  it('paginates files independently of folders and resets the page on search and navigation', async () => {
+    const { requests } = renderFileCatalog(201);
+    expect(await screen.findByText('Files 1–50 of 201')).toBeInTheDocument();
+    fireEvent.click(screen.getByLabelText('Select pve/'));
+    fireEvent.click(screen.getByLabelText('Last page'));
+    expect(await screen.findByText('backup-201')).toBeInTheDocument();
+    expect(screen.getByText('Files 201–201 of 201')).toBeInTheDocument();
+    expect(screen.getByLabelText('Select pve/')).not.toBeChecked();
+    expect(screen.queryByText(/Delete Selected/)).not.toBeInTheDocument();
+    expect(requests.at(-1)?.get('offset')).toBe('200');
+
+    const search = screen.getByLabelText('Search files by path');
+    fireEvent.change(search, { target: { value: 'backup' } });
+    expect(await screen.findByText('Files 1–50 of 202')).toBeInTheDocument();
+    fireEvent.click(screen.getByLabelText('Last page'));
+    expect(await screen.findByText('pve/backup-old')).toBeInTheDocument();
+    expect(requests.at(-1)?.get('q')).toBe('backup');
+    expect(requests.at(-1)?.get('offset')).toBe('200');
+
+    fireEvent.change(search, { target: { value: '' } });
+    await screen.findByText('Files 1–50 of 201');
+    fireEvent.click(screen.getByLabelText('Last page'));
+    fireEvent.click(await screen.findByText('pve/'));
+    expect(await screen.findByText('backup-old')).toBeInTheDocument();
+    expect(requests.at(-1)?.get('offset')).toBe('0');
+    expect(screen.queryByLabelText('Next page')).not.toBeInTheDocument();
+  });
+
+  it('returns to the previous page after deleting the final file on the last page', async () => {
+    renderFileCatalog(51);
+    fireEvent.click(await screen.findByLabelText('Next page'));
+    fireEvent.click(await screen.findByLabelText('Delete backup-051'));
+    fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
+    expect(await screen.findByText('backup-001')).toBeInTheDocument();
+    expect(screen.queryByLabelText('Next page')).not.toBeInTheDocument();
+  });
+
+  it('removes individually deleted files and folders from a mixed selection even after recreation', async () => {
+    const { keys } = renderFileCatalog(2);
+    const user = userEvent.setup();
+    await user.click(await screen.findByLabelText('Select all items on this page'));
+    expect(screen.getByText('Delete Selected (3)')).toBeInTheDocument();
+    for (const name of ['pve/', 'backup-001']) {
+      await user.click(await screen.findByRole('button', { name: `Delete ${name}` }));
+      await user.click(screen.getByRole('button', { name: 'Delete' }));
+      await waitFor(() =>
+        expect(screen.queryByLabelText(`Select ${name}`)).not.toBeInTheDocument(),
+      );
+    }
+    keys.add('pve/backup-new');
+    const browser = within(screen.getByTestId('file-browser-dropzone'));
+    await user.click(await browser.findByRole('button', { name: 'Refresh' }));
+    expect(await screen.findByLabelText('Select pve/')).not.toBeChecked();
+    expect(screen.getByLabelText('Select backup-002')).toBeChecked();
+    expect(screen.getByText('Delete Selected (1)')).toBeInTheDocument();
+  });
+
   it('navigates pseudo-folder breadcrumbs and disables Restore on unavailable files', async () => {
     vi.spyOn(window.navigator, 'language', 'get').mockReturnValue('en-US');
     window.localStorage.setItem(API_KEY_STORAGE_KEY, 'oct_admin');

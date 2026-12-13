@@ -153,9 +153,11 @@ func TestPoolLifecycle(t *testing.T) {
 	wantErr(t, err, ErrNotFound)
 
 	f := archive(t, s, p.ID, "a.bin", t0, frag{"AAA001L6", 100})
-	wantErr(t, s.DeletePool(ctx, p.ID), ErrConflict)
+	_, err = s.DeletePool(ctx, p.ID)
+	wantErr(t, err, ErrConflict)
 	check(t, s.SoftDeleteFile(ctx, p.ID, f.ID))
-	check(t, s.DeletePool(ctx, p.ID))
+	_, err = s.DeletePool(ctx, p.ID)
+	check(t, err)
 	tape := must(s.GetTape(ctx, "AAA001L6"))
 	if tape.PoolID != "" || tape.Status != TapeStatusBlank || tape.UsedBytes != 0 {
 		t.Fatalf("tape after pool delete = %+v", tape)

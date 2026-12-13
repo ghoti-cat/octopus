@@ -104,6 +104,7 @@ CREATE TABLE IF NOT EXISTS tasks (
 );
 CREATE INDEX IF NOT EXISTS tasks_created ON tasks(created_at);
 CREATE INDEX IF NOT EXISTS tasks_queued ON tasks(created_at, id) WHERE status = 'queued';
+CREATE INDEX IF NOT EXISTS tasks_active_pool ON tasks(pool_id) WHERE status IN ('queued','running');
 CREATE INDEX IF NOT EXISTS tasks_download_expiry ON tasks(download_expires_at) WHERE staging_path != '' AND download_expires_at IS NOT NULL;
 CREATE TABLE IF NOT EXISTS api_keys (
 	id           TEXT PRIMARY KEY,
