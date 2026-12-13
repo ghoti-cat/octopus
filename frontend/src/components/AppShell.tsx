@@ -28,7 +28,7 @@ import { useI18n } from '../i18n/context';
 import type { TranslationKey } from '../i18n/en';
 import { useNavigationGuard } from '../navigation/context';
 import { TaskToastStack } from './TaskToastStack';
-import { BrandHeader, TopBar } from './TopBar';
+import { BrandHeader, SIDEBAR_BRAND_INSET, TopBar } from './TopBar';
 
 interface NavEntry {
   to: string;
@@ -77,7 +77,15 @@ function SidebarNav({
     <Box sx={{ display: 'flex', flexDirection: 'column', height: '100%', width: 248 }}>
       {showBrand && (
         <>
-          <Box sx={{ pl: 1.5, pr: 2.5, height: 56, display: 'flex', alignItems: 'center' }}>
+          <Box
+            sx={{
+              pl: SIDEBAR_BRAND_INSET,
+              pr: 2.5,
+              height: 56,
+              display: 'flex',
+              alignItems: 'center',
+            }}
+          >
             <BrandHeader />
           </Box>
           <Divider />

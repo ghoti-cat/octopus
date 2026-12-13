@@ -7,6 +7,9 @@ import Typography from '@mui/material/Typography';
 import { useI18n } from '../i18n/context';
 import { ThemeLangControls } from './ThemeLangControls';
 
+// Center the 26px logo on the sidebar icons, 39px from the left edge.
+export const SIDEBAR_BRAND_INSET = '26px';
+
 export function BrandHeader({ compact = false }: { compact?: boolean }) {
   const { t } = useI18n();
   const iconSize = compact ? 24 : 26;
@@ -52,13 +55,13 @@ export function TopBar({ leading, trailing }: TopBarProps) {
         sx={{
           height: 56,
           minHeight: 56,
-          pl: 1.5,
+          pl: leading ? { xs: 1.5, md: SIDEBAR_BRAND_INSET } : 1.5,
           pr: { xs: 2, md: 2.5 },
           justifyContent: 'space-between',
           gap: 1.5,
         }}
       >
-        <Stack direction="row" spacing={1} alignItems="center">
+        <Stack direction="row" spacing={1} useFlexGap alignItems="center">
           {leading}
           <BrandHeader />
         </Stack>
