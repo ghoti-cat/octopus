@@ -533,9 +533,11 @@ func (e *Engine) recordTaskLog(ctx context.Context, t store.Task) {
 // Cancel cancels a queued or running task.
 func (e *Engine) Cancel(ctx context.Context, taskID string) (store.Task, error) {
 	now := time.Now().UTC()
+	var queued store.Task
 	task, err := e.store.UpdateTask(ctx, taskID, func(t *store.Task) error {
 		switch t.Status {
 		case store.TaskStatusQueued:
+			queued = *t // Keep the upload path for cleanup after the transaction.
 			t.Status = store.TaskStatusCancelled
 			t.Stage = store.TaskStatusCancelled
 			t.FinishedAt = &now
@@ -554,8 +556,8 @@ func (e *Engine) Cancel(ctx context.Context, taskID string) (store.Task, error) 
 	if ok {
 		active.cancel()
 	}
-	if task.Status == store.TaskStatusCancelled && task.Type == store.TaskTypeArchive {
-		e.abandonArchive(ctx, task)
+	if queued.Type == store.TaskTypeArchive {
+		e.abandonArchive(ctx, queued)
 	}
 	return task, nil
 }

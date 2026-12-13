@@ -189,17 +189,8 @@ func (e *Engine) runArchive(ctx context.Context, task store.Task, begin func(str
 
 	w := &spanWriter{e: e, task: task, pool: pool, onClaimed: onClaimed}
 	defer func() { e.unmount(w.lease) }()
-	hdr := fragmentHeader(pool.Name, file)
-	if _, err := w.write(ctx, src, hdr, func(p store.FragmentPlacement, offset int64, index int) error {
-		_, err := e.store.AddFragment(ctx, store.FileFragment{
-			FileID: file.ID, FragmentIndex: index, VolumeTag: p.VolumeTag, TapeFileNumber: p.TapeFileNumber,
-			FragmentOffset: offset, SizeBytes: p.SizeBytes, CompressedSizeBytes: p.CompressedSizeBytes, FragmentSHA256: p.FragmentSHA256,
-		})
-		if err == nil {
-			committedCount++
-		}
-		return err
-	}); err != nil {
+	committedCount, err = w.writeArchive(ctx, src, file)
+	if err != nil {
 		return err
 	}
 	if w.prog != nil {
@@ -212,6 +203,36 @@ func (e *Engine) runArchive(ctx context.Context, task store.Task, begin func(str
 		slog.Warn("remove staged upload", "path", task.StagingPath, "error", err)
 	}
 	return nil
+}
+
+// writeArchive returns the committed fragment count even on failure so shutdown
+// can distinguish untouched uploads from partially written archives.
+func (w *spanWriter) writeArchive(ctx context.Context, src payloadSource, file store.FileRecord) (int, error) {
+	hdr := fragmentHeader(w.pool.Name, file)
+	var committedCount int
+	var fragmentSHA256 string
+	written, err := w.write(ctx, src, hdr, func(p store.FragmentPlacement, offset int64, index int) error {
+		_, err := w.e.store.AddFragment(ctx, store.FileFragment{
+			FileID: file.ID, FragmentIndex: index, VolumeTag: p.VolumeTag, TapeFileNumber: p.TapeFileNumber,
+			FragmentOffset: offset, SizeBytes: p.SizeBytes, CompressedSizeBytes: p.CompressedSizeBytes, FragmentSHA256: p.FragmentSHA256,
+		})
+		if err == nil {
+			committedCount++
+			fragmentSHA256 = p.FragmentSHA256
+		}
+		return err
+	})
+	if err != nil {
+		return committedCount, err
+	}
+	if written != file.SizeBytes {
+		return committedCount, fmt.Errorf("%w: archived %d bytes, expected %d", ErrVerifyFailed, written, file.SizeBytes)
+	}
+	// Only a single fragment's digest covers the entire payload.
+	if committedCount == 1 && fragmentSHA256 != file.SHA256 {
+		return committedCount, fmt.Errorf("%w: archive SHA-256 %s, expected %s", ErrVerifyFailed, fragmentSHA256, file.SHA256)
+	}
+	return committedCount, nil
 }
 
 func (e *Engine) ensureFileSHA256(ctx context.Context, file *store.FileRecord, src payloadSource, begin func(string) error) error {
@@ -498,7 +519,7 @@ func tapeHasWritableRoom(t store.Tape, compression bool) bool {
 // pool_seq order, else the first blank tape, else evicts the oldest files when
 // auto_evict_oldest is enabled.
 func (e *Engine) selectWritableTape(ctx context.Context, pool store.Pool, taskID string) (store.Tape, error) {
-	tapes, err := e.store.ListPoolTapes(ctx, pool.ID)
+	tapes, err := e.store.ListTapeSummaries(ctx, pool.ID)
 	if err != nil {
 		return store.Tape{}, err
 	}
@@ -536,7 +557,7 @@ func (e *Engine) selectWritableTape(ctx context.Context, pool store.Pool, taskID
 		return store.Tape{}, fmt.Errorf("%w: %s: eviction failed: %w", ErrNoWritableTape, pool.Name, err)
 	}
 	slog.Info("auto_evict_oldest reclaimed tape", "pool", pool.Name, "volume", t.VolumeTag, "evicted_files", len(evicted))
-	return e.store.GetTape(ctx, t.VolumeTag)
+	return e.store.GetTapeSummary(ctx, t.VolumeTag)
 }
 
 // timeNow is the engine clock (UTC).

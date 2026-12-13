@@ -60,6 +60,9 @@ CREATE TABLE IF NOT EXISTS files (
 );
 CREATE INDEX IF NOT EXISTS files_pool_key ON files(pool_id, object_key);
 CREATE INDEX IF NOT EXISTS files_pool_status_created ON files(pool_id, status, created_at);
+CREATE INDEX IF NOT EXISTS files_visible_page ON files(pool_id, object_key, created_at DESC) WHERE status NOT IN ('deleted','evicted');
+CREATE INDEX IF NOT EXISTS files_folder_page ON files(pool_id, length(object_key) - length(replace(object_key, '/', '')), object_key, created_at DESC)
+	WHERE status NOT IN ('deleted','evicted');
 CREATE TABLE IF NOT EXISTS file_fragments (
 	id               INTEGER PRIMARY KEY AUTOINCREMENT,
 	file_id          TEXT NOT NULL REFERENCES files(id) ON DELETE CASCADE,
@@ -100,6 +103,8 @@ CREATE TABLE IF NOT EXISTS tasks (
 	updated_at          INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS tasks_created ON tasks(created_at);
+CREATE INDEX IF NOT EXISTS tasks_queued ON tasks(created_at, id) WHERE status = 'queued';
+CREATE INDEX IF NOT EXISTS tasks_download_expiry ON tasks(download_expires_at) WHERE staging_path != '' AND download_expires_at IS NOT NULL;
 CREATE TABLE IF NOT EXISTS api_keys (
 	id           TEXT PRIMARY KEY,
 	name         TEXT NOT NULL,
@@ -222,13 +227,13 @@ func Open(ctx context.Context, path string) (*Store, error) {
 
 type schemaMigration struct {
 	version int
-	apply   func(context.Context, *sql.DB) error
+	apply   func(context.Context, *sql.Tx) error
 }
 
 var migrations = []schemaMigration{
 	{
 		version: 1,
-		apply: func(ctx context.Context, db *sql.DB) error {
+		apply: func(ctx context.Context, db *sql.Tx) error {
 			for _, col := range []struct{ table, column, def string }{
 				{"tasks", "target_slot", "INTEGER NOT NULL DEFAULT 0"},
 				{"tasks", "reorg_force", "INTEGER NOT NULL DEFAULT 0"},
@@ -252,6 +257,18 @@ var migrations = []schemaMigration{
 			)
 		},
 	},
+	{version: 2, apply: migrateTapeStats},
+	{version: 3, apply: migrateFolders},
+}
+
+func migrateTapeStats(ctx context.Context, db *sql.Tx) error {
+	for _, col := range []string{"logical_live_bytes", "live_fragments"} {
+		if err := ensureColumn(ctx, db, "tapes", col, "INTEGER NOT NULL DEFAULT 0"); err != nil {
+			return err
+		}
+	}
+	_, err := db.ExecContext(ctx, recomputeTapeStats)
+	return err
 }
 
 func migrate(ctx context.Context, db *sql.DB) error {
@@ -259,21 +276,26 @@ func migrate(ctx context.Context, db *sql.DB) error {
 	if err := db.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&current); err != nil {
 		return fmt.Errorf("read sqlite user_version: %w", err)
 	}
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
 	for _, m := range migrations {
 		if m.version <= current {
 			continue
 		}
-		if err := m.apply(ctx, db); err != nil {
+		if err := m.apply(ctx, tx); err != nil {
 			return err
 		}
-		if _, err := db.ExecContext(ctx, fmt.Sprintf(`PRAGMA user_version = %d`, m.version)); err != nil {
+		if _, err := tx.ExecContext(ctx, fmt.Sprintf(`PRAGMA user_version = %d`, m.version)); err != nil {
 			return fmt.Errorf("set sqlite user_version=%d: %w", m.version, err)
 		}
 	}
-	return nil
+	return tx.Commit()
 }
 
-func ensureUniqueIndexIfClean(ctx context.Context, db *sql.DB, dupCheckSQL, createIndexSQL, label string) error {
+func ensureUniqueIndexIfClean(ctx context.Context, db *sql.Tx, dupCheckSQL, createIndexSQL, label string) error {
 	var dups int
 	if err := db.QueryRowContext(ctx, dupCheckSQL).Scan(&dups); err != nil {
 		return fmt.Errorf("check duplicates for %s: %w", label, err)
@@ -287,7 +309,7 @@ func ensureUniqueIndexIfClean(ctx context.Context, db *sql.DB, dupCheckSQL, crea
 	return nil
 }
 
-func ensureColumn(ctx context.Context, db *sql.DB, table, column, definition string) error {
+func ensureColumn(ctx context.Context, db *sql.Tx, table, column, definition string) error {
 	rows, err := db.QueryContext(ctx, `PRAGMA table_info(`+table+`)`)
 	if err != nil {
 		return fmt.Errorf("inspect %s columns: %w", table, err)

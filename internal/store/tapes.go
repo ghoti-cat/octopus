@@ -15,11 +15,7 @@ const effectiveFragBytes = `CASE WHEN ff.compressed_size_bytes > 0 THEN ff.compr
 const tapeSelect = `
 SELECT t.volume_tag, COALESCE(t.pool_id, ''), COALESCE(p.name, ''), t.pool_seq, t.media_type, t.status,
 	t.capacity_bytes, t.used_bytes, t.live_bytes, t.next_file_number, t.location_type, t.location_address,
-	t.last_seen_at, t.updated_at,
-	(SELECT COALESCE(SUM(ff.size_bytes), 0) FROM file_fragments ff JOIN files f ON f.id = ff.file_id
-		WHERE ff.volume_tag = t.volume_tag AND f.status IN ` + liveStatuses + `),
-	(SELECT COUNT(*) FROM file_fragments ff JOIN files f ON f.id = ff.file_id
-		WHERE ff.volume_tag = t.volume_tag AND f.status IN ` + liveStatuses + `)
+	t.last_seen_at, t.updated_at, t.logical_live_bytes, t.live_fragments
 FROM tapes t LEFT JOIN pools p ON p.id = t.pool_id`
 
 // liveStatuses are file statuses whose fragments count as live tape data.
@@ -32,7 +28,7 @@ const activeStatuses = `('staging','archiving','stored')`
 const deadStatuses = `('deleted','evicted','failed')`
 
 // blankReset is the SET clause resetting a tape to blank in the catalog.
-const blankReset = `used_bytes = 0, live_bytes = 0, next_file_number = 0,
+const blankReset = `used_bytes = 0, live_bytes = 0, logical_live_bytes = 0, live_fragments = 0, next_file_number = 0,
 	status = CASE WHEN status = 'damaged' THEN 'damaged' ELSE 'blank' END`
 
 func scanTape(row interface{ Scan(...any) error }) (Tape, error) {
@@ -58,10 +54,14 @@ func scanTape(row interface{ Scan(...any) error }) (Tape, error) {
 	return t, nil
 }
 
-func queryTapes(ctx context.Context, q querier, where string, args ...any) ([]Tape, error) {
-	tapes, err := queryAll(ctx, q, func(rows *sql.Rows) (Tape, error) {
+func tapeSummaries(ctx context.Context, q querier, where string, args ...any) ([]Tape, error) {
+	return queryAll(ctx, q, func(rows *sql.Rows) (Tape, error) {
 		return scanTape(rows)
 	}, tapeSelect+" "+where, args...)
+}
+
+func queryTapes(ctx context.Context, q querier, where string, args ...any) ([]Tape, error) {
+	tapes, err := tapeSummaries(ctx, q, where, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -137,19 +137,32 @@ func attachTapeSegments(ctx context.Context, q querier, tapes []Tape) error {
 }
 
 func getTape(ctx context.Context, q querier, tag string) (Tape, error) {
-	tapes, err := queryTapes(ctx, q, `WHERE t.volume_tag = ?`, tag)
+	t, err := scanTape(q.QueryRowContext(ctx, tapeSelect+` WHERE t.volume_tag = ?`, tag))
+	return t, notFound(err, "tape "+tag)
+}
+
+// GetTapeSummary returns one tape without reading its physical space map.
+func (s *Store) GetTapeSummary(ctx context.Context, tag string) (Tape, error) {
+	return getTape(ctx, s.db, tag)
+}
+
+// GetTape returns one tape including its physical space map.
+func (s *Store) GetTape(ctx context.Context, tag string) (Tape, error) {
+	t, err := getTape(ctx, s.db, tag)
 	if err != nil {
 		return Tape{}, err
 	}
-	if len(tapes) == 0 {
-		return Tape{}, fmt.Errorf("tape %s: %w", tag, ErrNotFound)
-	}
-	return tapes[0], nil
+	tapes := []Tape{t}
+	err = attachTapeSegments(ctx, s.db, tapes)
+	return tapes[0], err
 }
 
-// GetTape returns one tape by volume tag.
-func (s *Store) GetTape(ctx context.Context, tag string) (Tape, error) {
-	return getTape(ctx, s.db, tag)
+// ListTapeSummaries omits the physical space maps. An empty poolID selects all tapes.
+func (s *Store) ListTapeSummaries(ctx context.Context, poolID string) ([]Tape, error) {
+	if poolID == "" {
+		return tapeSummaries(ctx, s.db, "")
+	}
+	return tapeSummaries(ctx, s.db, `WHERE t.pool_id = ? ORDER BY t.pool_seq, t.volume_tag`, poolID)
 }
 
 // ListTapes returns every known tape ordered by volume tag.
@@ -385,17 +398,26 @@ func removeTapeData(ctx context.Context, tx *sql.Tx, tag string) ([]FileRecord, 
 	return affected, nil
 }
 
-// recomputeLive recalculates live_bytes for the given tapes from fragments of
+func addLiveFragment(ctx context.Context, q querier, tag string, size, compressed int64) error {
+	_, err := q.ExecContext(ctx, `UPDATE tapes SET live_bytes = live_bytes + ?,
+		logical_live_bytes = logical_live_bytes + ?, live_fragments = live_fragments + 1
+		WHERE volume_tag = ?`, effectiveFragmentBytes(size, compressed), size, tag)
+	return err
+}
+
+const recomputeTapeStats = `UPDATE tapes SET (live_bytes, logical_live_bytes, live_fragments) = (
+	SELECT COALESCE(SUM(` + effectiveFragBytes + `), 0), COALESCE(SUM(ff.size_bytes), 0), COUNT(*)
+	FROM file_fragments ff JOIN files f ON f.id = ff.file_id
+	WHERE ff.volume_tag = tapes.volume_tag AND f.status IN ` + liveStatuses + `)`
+
+// recomputeLive recalculates live statistics for the given tapes from fragments of
 // archiving and stored files. used_bytes and next_file_number are untouched.
 func recomputeLive(ctx context.Context, q querier, tags []string) error {
 	if len(tags) == 0 {
 		return nil
 	}
 	clause, args := inClause("volume_tag", tags)
-	_, err := q.ExecContext(ctx, `UPDATE tapes SET live_bytes = (
-			SELECT COALESCE(SUM(`+effectiveFragBytes+`), 0) FROM file_fragments ff JOIN files f ON f.id = ff.file_id
-			WHERE ff.volume_tag = tapes.volume_tag AND f.status IN `+liveStatuses+`)
-		WHERE `+clause, args...)
+	_, err := q.ExecContext(ctx, recomputeTapeStats+` WHERE `+clause, args...)
 	if err != nil {
 		return fmt.Errorf("recompute live bytes: %w", err)
 	}
@@ -547,7 +569,8 @@ func (s *Store) FinishTapeScan(ctx context.Context, tag string, nextFileNumber i
 		}
 		// scan_tape measures uncompressed payload bytes; reset stored compressed
 		// sizes on this tape so used_bytes and live_bytes remain in identical units.
-		if _, err := tx.ExecContext(ctx, `UPDATE file_fragments SET compressed_size_bytes = 0 WHERE volume_tag = ?`, tag); err != nil {
+		if _, err := tx.ExecContext(ctx, `UPDATE file_fragments SET compressed_size_bytes = 0
+			WHERE volume_tag = ? AND compressed_size_bytes != 0`, tag); err != nil {
 			return fmt.Errorf("reset scanned fragment compressed sizes: %w", err)
 		}
 		return recomputeLive(ctx, tx, []string{tag})

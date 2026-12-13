@@ -43,7 +43,7 @@ func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request, key stor
 	if err != nil {
 		return err
 	}
-	tapes, err := s.store.ListTapes(ctx)
+	tapes, err := s.store.ListTapeSummaries(ctx, "")
 	if err != nil {
 		return err
 	}

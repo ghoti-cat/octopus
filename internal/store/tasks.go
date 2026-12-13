@@ -159,8 +159,14 @@ func (s *Store) UpdateTask(ctx context.Context, id string, fn func(*Task) error)
 		if t.Status == TaskStatusRunning && t.StartedAt == nil {
 			t.StartedAt = &now
 		}
-		if isTerminal(t.Status) && t.FinishedAt == nil {
-			t.FinishedAt = &now
+		if isTerminal(t.Status) {
+			if t.FinishedAt == nil {
+				t.FinishedAt = &now
+			}
+			// Archives only need the staged source while queued or running.
+			if t.Type == TaskTypeArchive {
+				t.StagingPath = ""
+			}
 		}
 		if err := saveTask(ctx, tx, &t); err != nil {
 			return err
@@ -180,6 +186,7 @@ func isTerminal(status string) bool {
 func (s *Store) FailInterruptedTasks(ctx context.Context) (int, error) {
 	now := s.now().UnixNano()
 	res, err := s.db.ExecContext(ctx, `UPDATE tasks SET status = 'failed', error_message = 'interrupted by service restart',
+		staging_path = CASE WHEN type = 'archive' THEN '' ELSE staging_path END,
 		finished_at = ?, updated_at = ? WHERE status = 'running'`, now, now)
 	if err != nil {
 		return 0, fmt.Errorf("fail interrupted tasks: %w", err)
@@ -205,16 +212,16 @@ func (s *Store) ListQueuedTasks(ctx context.Context) ([]QueuedTask, error) {
 		q.Task, err = s.scanTask(rows, &q.RestoreVolumeTag, &q.RestoreFileNumber)
 		return q, err
 	}, `SELECT q.*, COALESCE(ff.volume_tag, ''), COALESCE(ff.tape_file_number, 0)
-		FROM (SELECT `+taskColumns+` FROM tasks WHERE status = ?) q
+		FROM (SELECT `+taskColumns+` FROM tasks WHERE status = 'queued') q
 		LEFT JOIN file_fragments ff ON q.type = ? AND ff.file_id = q.file_id AND ff.fragment_offset = 0
-		ORDER BY q.created_at, q.id`, TaskStatusQueued, TaskTypeRestore)
+		ORDER BY q.created_at, q.id`, TaskTypeRestore)
 }
 
 // ListExpiredDownloads returns tasks whose staged download expired at or
 // before now and still reference a staging path.
 func (s *Store) ListExpiredDownloads(ctx context.Context, now time.Time) ([]Task, error) {
 	return s.queryTasks(ctx, `SELECT `+taskColumns+` FROM tasks
-		WHERE staging_path != '' AND download_expires_at IS NOT NULL AND download_expires_at <= ? ORDER BY created_at`, toNanos(now))
+		WHERE staging_path != '' AND download_expires_at IS NOT NULL AND download_expires_at <= ? ORDER BY download_expires_at`, toNanos(now))
 }
 
 // ListReferencedStagingPaths returns all staging_path values still referenced
@@ -227,12 +234,13 @@ func (s *Store) ListReferencedStagingPaths(ctx context.Context, now time.Time) (
 		)`, toNanos(now))
 }
 
-// PruneOldTasks deletes terminal tasks finished strictly before cutoff that no
-// longer reference a staged file, returning how many rows were removed.
+// PruneOldTasks deletes terminal tasks finished strictly before cutoff,
+// preserving staged downloads. Older releases retained obsolete upload paths
+// on terminal archives, which must not prevent pruning.
 func (s *Store) PruneOldTasks(ctx context.Context, cutoff time.Time) (int, error) {
 	res, err := s.db.ExecContext(ctx, `DELETE FROM tasks
 		WHERE status IN ('succeeded','failed','cancelled')
-		  AND staging_path = ''
+		  AND (type = 'archive' OR staging_path = '')
 		  AND COALESCE(finished_at, updated_at) < ?`, toNanos(cutoff))
 	if err != nil {
 		return 0, fmt.Errorf("prune old tasks: %w", err)

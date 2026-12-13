@@ -276,6 +276,8 @@ func TestScanTapeRebuildsCatalogOnFreshDatabase(t *testing.T) {
 	big := testData(20*testBlock, 7)
 	small := testData(3*testBlock+5, 8)
 	fBig := r.archive(p, "pve/big.bin", big)
+	old := r.archive(p, "pve/small.bin", []byte("previous"))
+	r.softDelete(old)
 	fSmall := r.archive(p, "pve/small.bin", small)
 	r.unloadAll()
 	r.eng.Close()
@@ -291,6 +293,9 @@ func TestScanTapeRebuildsCatalogOnFreshDatabase(t *testing.T) {
 	pool, err := fresh.st.GetPool(fresh.ctx, "vm-backups")
 	if err != nil {
 		t.Fatalf("pool not rebuilt: %v", err)
+	}
+	if pool.FileCount != 2 || fresh.file(old.ID).Status != store.FileStatusDeleted {
+		t.Fatalf("expected only the latest version of each object, pool = %+v", pool)
 	}
 	if got := fresh.poolSeq(pool.ID); !slices.Equal(got, tags) {
 		t.Fatalf("pool tapes = %v", got)
@@ -312,6 +317,8 @@ func TestScanTapeRebuildsCatalogOnFreshDatabase(t *testing.T) {
 	if want := r.tape("OCT002L6"); t2.NextFileNumber != want.NextFileNumber || t2.UsedBytes != want.UsedBytes {
 		t.Fatalf("rebuilt tape counters next=%d used=%d, want next=%d used=%d", t2.NextFileNumber, t2.UsedBytes, want.NextFileNumber, want.UsedBytes)
 	}
+	fresh.archive(pool, "pve/next.bin", []byte("next"))
+	fresh.restore(fresh.file(fSmall.ID), small)
 }
 
 func TestUnlabeledAndCleaningCartridgesRejected(t *testing.T) {

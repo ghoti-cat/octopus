@@ -178,7 +178,7 @@ func (e *Engine) remountForRestore(
 	begin func(string) error,
 ) (*lease, error) {
 	e.unmount(prev)
-	t, err := e.store.GetTape(ctx, volumeTag)
+	t, err := e.store.GetTapeSummary(ctx, volumeTag)
 	if err != nil {
 		return nil, err
 	}

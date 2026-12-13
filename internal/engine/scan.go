@@ -12,7 +12,7 @@ import (
 
 // SubmitScan queues a scan_tape catalog-recovery task for a known cartridge.
 func (e *Engine) SubmitScan(ctx context.Context, volumeTag string) (store.Task, error) {
-	t, err := e.store.GetTape(ctx, volumeTag)
+	t, err := e.store.GetTapeSummary(ctx, volumeTag)
 	if err != nil {
 		return store.Task{}, err
 	}
@@ -30,7 +30,7 @@ func (e *Engine) SubmitScan(ctx context.Context, volumeTag string) (store.Task, 
 // runScan rewinds the cartridge and reads every tape file header until end of
 // data, upserting the discovered pools, files, and fragments.
 func (e *Engine) runScan(ctx context.Context, task store.Task, begin func(string) error) error {
-	t, err := e.store.GetTape(ctx, task.TargetVolumeTag)
+	t, err := e.store.GetTapeSummary(ctx, task.TargetVolumeTag)
 	if err != nil {
 		return err
 	}

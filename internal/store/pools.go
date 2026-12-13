@@ -14,20 +14,12 @@ var poolNamePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
 
 const poolSelect = `
 SELECT p.id, p.name, p.description, p.compression, p.auto_evict_oldest, p.created_at, p.updated_at,
-	(SELECT COUNT(*) FROM tapes t WHERE t.pool_id = p.id),
-	(SELECT COUNT(*) FROM files f WHERE f.pool_id = p.id AND f.status = 'stored'),
-	(SELECT COALESCE(SUM(t.capacity_bytes), 0) FROM tapes t WHERE t.pool_id = p.id),
-	(SELECT COALESCE(SUM(t.used_bytes), 0) FROM tapes t WHERE t.pool_id = p.id),
-	(SELECT COALESCE(SUM(t.live_bytes), 0) FROM tapes t WHERE t.pool_id = p.id),
-	(SELECT COALESCE(SUM(ff.size_bytes), 0) FROM file_fragments ff
-		JOIN files f ON f.id = ff.file_id
-		JOIN tapes t ON t.volume_tag = ff.volume_tag
-		WHERE t.pool_id = p.id AND f.status IN ` + liveStatuses + `),
-	(SELECT COUNT(*) FROM file_fragments ff
-		JOIN files f ON f.id = ff.file_id
-		JOIN tapes t ON t.volume_tag = ff.volume_tag
-		WHERE t.pool_id = p.id AND f.status IN ` + liveStatuses + `)
-FROM pools p`
+	COUNT(t.volume_tag), COALESCE(root.stored_count, 0),
+	COALESCE(SUM(t.capacity_bytes), 0), COALESCE(SUM(t.used_bytes), 0), COALESCE(SUM(t.live_bytes), 0),
+	COALESCE(SUM(t.logical_live_bytes), 0), COALESCE(SUM(t.live_fragments), 0)
+FROM pools p
+LEFT JOIN tapes t ON t.pool_id = p.id
+LEFT JOIN folder_stats root ON root.pool_id = p.id AND root.prefix = '' AND root.hidden = 0`
 
 func scanPool(row interface{ Scan(...any) error }) (Pool, error) {
 	var p Pool
@@ -93,7 +85,7 @@ func (s *Store) GetPool(ctx context.Context, idOrName string) (Pool, error) {
 }
 
 func getPool(ctx context.Context, q querier, idOrName string) (Pool, error) {
-	row := q.QueryRowContext(ctx, poolSelect+` WHERE p.id = ? OR p.name = ? ORDER BY p.id = ? DESC LIMIT 1`,
+	row := q.QueryRowContext(ctx, poolSelect+` WHERE p.id = ? OR p.name = ? GROUP BY p.id ORDER BY p.id = ? DESC LIMIT 1`,
 		idOrName, idOrName, idOrName)
 	p, err := scanPool(row)
 	return p, notFound(err, "pool "+idOrName)
@@ -103,7 +95,7 @@ func getPool(ctx context.Context, q querier, idOrName string) (Pool, error) {
 func (s *Store) ListPools(ctx context.Context) ([]Pool, error) {
 	return queryAll(ctx, s.db, func(rows *sql.Rows) (Pool, error) {
 		return scanPool(rows)
-	}, poolSelect+` ORDER BY p.name`)
+	}, poolSelect+` GROUP BY p.id ORDER BY p.name`)
 }
 
 // UpdatePool applies the non-nil fields of upd.
