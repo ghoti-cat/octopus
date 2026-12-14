@@ -102,7 +102,7 @@ func (e *Engine) runReorganize(ctx context.Context, task store.Task, begin func(
 	}
 	r.w = &spanWriter{
 		e: e, task: task, pool: pool, prog: e.newProgress(ctx, task.ID, plan.EstimatedBytesToMove),
-		dests: &destQueue{e: e, compression: pool.Compression},
+		dests: &destQueue{e: e},
 	}
 	defer func() { e.unmount(r.w.lease) }()
 	defer r.cleanup()
@@ -163,7 +163,7 @@ func (r *reorg) evacuate(ctx context.Context, tag string, stageFirst bool) error
 	defer func() { e.unmount(srcLease) }()
 
 	remaining := frags
-	if !stageFirst && r.w.dests.has(ctx) {
+	if !stageFirst && len(remaining) > 0 && r.w.dests.has(ctx, remaining[0]) {
 		remaining, err = r.moveDirect(ctx, srcLease, remaining)
 		if err != nil {
 			return err
@@ -218,7 +218,7 @@ func (r *reorg) writeFromStaging(ctx context.Context, tag string, frags []store.
 		r.w.dests.push(tag)
 		return nil
 	}
-	if stageFirst || !r.w.dests.has(ctx) {
+	if stageFirst || !r.w.dests.has(ctx, frags[0]) {
 		if err := rewriteSrc(ctx); err != nil {
 			return rewrite, err
 		}
@@ -310,7 +310,7 @@ func (e *Engine) replayReorganizeManifest(ctx context.Context, dir string, m reo
 	if err != nil {
 		return err
 	}
-	dests := &destQueue{e: e, compression: pool.Compression}
+	dests := &destQueue{e: e}
 	dests.push(m.VolumeTag)
 	for _, t := range tapes {
 		if t.VolumeTag != m.VolumeTag && t.Available && (t.Status == store.TapeStatusWritable || t.Status == store.TapeStatusBlank) {
@@ -501,31 +501,28 @@ func (r *reorg) reorder(ctx context.Context) error {
 
 // destQueue is the ordered list of reorganize destination tapes.
 type destQueue struct {
-	e           *Engine
-	compression bool
-	tags        []string
+	e    *Engine
+	tags []string
 }
 
-// current returns the first destination with free space, dropping exhausted
-// or unavailable ones.
-func (q *destQueue) current(ctx context.Context, emptyFile bool) (store.Tape, error) {
-	for len(q.tags) > 0 {
-		t, err := q.e.store.GetTape(ctx, q.tags[0])
+// current keeps skipped destinations for later fragments with different compression settings.
+func (q *destQueue) current(ctx context.Context, compression, emptyFile bool) (store.Tape, error) {
+	for _, tag := range q.tags {
+		t, err := q.e.store.GetTape(ctx, tag)
 		if err != nil {
 			return store.Tape{}, err
 		}
 		writable := t.Status == store.TapeStatusBlank ||
-			(t.Status == store.TapeStatusWritable && tapeHasWritableRoom(t, q.compression, emptyFile))
+			(t.Status == store.TapeStatusWritable && tapeHasWritableRoom(t, compression, emptyFile))
 		if t.Available && writable {
 			return t, nil
 		}
-		q.tags = q.tags[1:]
 	}
 	return store.Tape{}, errNoDest
 }
 
-func (q *destQueue) has(ctx context.Context) bool {
-	_, err := q.current(ctx, true)
+func (q *destQueue) has(ctx context.Context, lf store.LiveFragment) bool {
+	_, err := q.current(ctx, lf.File.Compression, lf.Fragment.SizeBytes == 0)
 	return err == nil
 }
 

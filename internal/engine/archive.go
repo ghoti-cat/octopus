@@ -188,9 +188,6 @@ func (e *Engine) runArchive(ctx context.Context, task store.Task, begin func(str
 		return nil
 	}
 
-	// The pool may have been edited while this file was queued. Plan space
-	// with the same setting recorded in the file and its fragment headers.
-	pool.Compression = file.Compression
 	w := &spanWriter{e: e, task: task, pool: pool, onClaimed: onClaimed}
 	defer func() { e.unmount(w.lease) }()
 	committedCount, err = w.writeArchive(ctx, src, file)
@@ -369,7 +366,7 @@ func (w *spanWriter) write(ctx context.Context, src payloadSource, hdr tape.Frag
 	var done int64
 	index := hdr.FragmentIndex
 	for {
-		t, err := w.nextTape(ctx, size-done)
+		t, err := w.nextTape(ctx, size-done, hdr.Compression)
 		if err != nil {
 			return done, err
 		}
@@ -554,14 +551,14 @@ func (w *spanWriter) writeOne(ctx context.Context, t store.Tape, src io.Reader, 
 
 // nextTape returns the current destination tape, mounted, re-reading its
 // catalog row so that NextFileNumber reflects committed fragments.
-func (w *spanWriter) nextTape(ctx context.Context, remaining int64) (store.Tape, error) {
+func (w *spanWriter) nextTape(ctx context.Context, remaining int64, compression bool) (store.Tape, error) {
 	w.eviction = nil
 	var t store.Tape
 	var err error
 	if w.dests != nil {
-		t, err = w.dests.current(ctx, remaining == 0)
+		t, err = w.dests.current(ctx, compression, remaining == 0)
 	} else {
-		t, err = w.selectWritableTape(ctx, remaining)
+		t, err = w.selectWritableTape(ctx, remaining, compression)
 	}
 	if err != nil {
 		return store.Tape{}, err
@@ -625,7 +622,7 @@ func fifoRewrites(tapes []store.Tape, pinned []string, size, block int64) ([]str
 
 // selectWritableTape tries writable tails in pool order, then blank tapes,
 // then the oldest eligible FIFO candidate.
-func (w *spanWriter) selectWritableTape(ctx context.Context, remaining int64) (store.Tape, error) {
+func (w *spanWriter) selectWritableTape(ctx context.Context, remaining int64, compression bool) (store.Tape, error) {
 	e, pool := w.e, w.pool
 	tapes, err := e.store.ListTapeSummaries(ctx, pool.ID)
 	if err != nil {
@@ -636,7 +633,7 @@ func (w *spanWriter) selectWritableTape(ctx context.Context, remaining int64) (s
 	})
 	if w.lease == nil && pool.AutoEvictOldest {
 		recycle, planErr := fifoRewrites(tapes, e.sched.pinnedTapes(), w.task.TotalBytes, int64(e.opts.BlockSize))
-		if pool.Compression {
+		if compression {
 			w.retryFromBOT = len(recycle) > 0
 		} else {
 			if planErr != nil {
@@ -649,7 +646,7 @@ func (w *spanWriter) selectWritableTape(ctx context.Context, remaining int64) (s
 		if t.Status != store.TapeStatusWritable || slices.Contains(w.recycle, t.VolumeTag) {
 			continue
 		}
-		if tapeHasWritableRoom(t, pool.Compression, remaining == 0) {
+		if tapeHasWritableRoom(t, compression, remaining == 0) {
 			return t, nil
 		}
 		// No room for another fragment: mark full so FIFO eviction can recycle it.

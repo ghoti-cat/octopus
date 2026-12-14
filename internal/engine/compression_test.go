@@ -86,3 +86,53 @@ func TestCompressionCounterDeltas(t *testing.T) {
 		}
 	}
 }
+
+func TestReorganizeUsesFileCompressionAfterPoolEdit(t *testing.T) {
+	const source, dest = "OCT001L6", "OCT002L6"
+	for _, tc := range []struct {
+		name        string
+		compression bool
+		drives      int
+		wantTape    string
+	}{
+		{"compressed file after disabling compression", true, 2, dest},
+		{"uncompressed file after enabling compression", false, 1, source},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newRig(t, rigConfig{tapes: []string{source, dest}, drives: tc.drives})
+			p := r.pool("vm", false, source, dest)
+			setCompression := func(enabled bool) {
+				t.Helper()
+				if _, err := r.st.UpdatePool(r.ctx, p.ID, store.PoolUpdate{Compression: &enabled}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			setCompression(tc.compression)
+			data := make([]byte, smallFile)
+			live := r.archive(p, "live", data)
+			r.softDelete(r.archive(p, "dead", testData(smallFile, 7)))
+			if err := r.st.SetTapeStatus(r.ctx, source, store.TapeStatusFull); err != nil {
+				t.Fatal(err)
+			}
+
+			// Scanning counts logical bytes, so only a compressed write can
+			// probe the remaining physical space on the destination.
+			setCompression(true)
+			packed := make([]byte, 2*testCap)
+			existing := r.archive(p, "existing", packed)
+			scan, err := r.eng.SubmitScan(r.ctx, dest)
+			if err != nil {
+				t.Fatal(err)
+			}
+			r.wait(scan.ID, store.TaskStatusSucceeded)
+			setCompression(!tc.compression)
+			r.reorganize(p.ID, true)
+			got := r.file(live.ID)
+			if got.FragmentCount != 1 || got.Fragments[0].VolumeTag != tc.wantTape || got.CompressionMeasured != tc.compression {
+				t.Fatalf("relocated file = %+v", got)
+			}
+			r.restore(got, data)
+			r.restore(r.file(existing.ID), packed)
+		})
+	}
+}
