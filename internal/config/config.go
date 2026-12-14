@@ -139,7 +139,7 @@ func Default() Config {
 			MtxBinary:                "mtx",
 			MtBinary:                 "mt",
 			DefaultTapeCapacityBytes: 2_500_000_000_000,
-			BlockSizeBytes:           256 * 1024,
+			BlockSizeBytes:           tape.DefaultBlockSize,
 			CommandTimeoutSec:        600,
 			Mock: MockConfig{
 				RootDir:           "/var/lib/octopus/mock-library",

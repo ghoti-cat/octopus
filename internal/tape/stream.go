@@ -14,7 +14,7 @@ import (
 const (
 	// DefaultBlockSize is the payload streaming block size used when a caller
 	// passes a non-positive block size.
-	DefaultBlockSize = 256 * 1024
+	DefaultBlockSize = 512 * 1024
 	// MaxBlockSize is the maximum tape block size (16 MiB SCSI READ(6)/WRITE(6) limit).
 	MaxBlockSize = 16 << 20
 )

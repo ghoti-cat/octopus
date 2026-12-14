@@ -15,7 +15,7 @@ bootstrap_api_key = "oct_dev_admin_key"
 [hardware]
 driver = "mock"
 default_tape_capacity_bytes = 67108864
-block_size_bytes = 262144
+block_size_bytes = 524288
 command_timeout_sec = 60
 
 [hardware.mock]

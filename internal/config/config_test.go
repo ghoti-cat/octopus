@@ -39,7 +39,7 @@ func TestLoadExampleConfigs(t *testing.T) {
 			if cfg.Server.ListenAddr != tt.listenAddr {
 				t.Errorf("listen = %q, want %q", cfg.Server.ListenAddr, tt.listenAddr)
 			}
-			if cfg.Hardware.BlockSizeBytes != 262144 {
+			if cfg.Hardware.BlockSizeBytes != 512<<10 {
 				t.Errorf("block size = %d", cfg.Hardware.BlockSizeBytes)
 			}
 			if cfg.Storage.RestoreRetention() != 60*time.Minute {
@@ -74,6 +74,9 @@ enabled = false
 	if !cfg.Hardware.Drives[0].Enabled || cfg.Hardware.Drives[1].Enabled {
 		t.Errorf("enabled flags = %v, %v", cfg.Hardware.Drives[0].Enabled, cfg.Hardware.Drives[1].Enabled)
 	}
+	if cfg.Hardware.BlockSizeBytes != 512<<10 {
+		t.Errorf("default block size = %d", cfg.Hardware.BlockSizeBytes)
+	}
 	if cfg.Hardware.CommandTimeout() != 600*time.Second {
 		t.Errorf("timeout = %v", cfg.Hardware.CommandTimeout())
 	}
@@ -82,6 +85,21 @@ enabled = false
 	}
 	if cfg.Storage.MultipartRetention() != 72*time.Hour {
 		t.Errorf("multipart retention = %v, want 72h", cfg.Storage.MultipartRetention())
+	}
+}
+
+func TestExplicitBlockSize(t *testing.T) {
+	cfg, err := Parse([]byte(`[hardware]
+driver = "mock"
+block_size_bytes = 262144
+[[hardware.drives]]
+id = "d0"
+device = "mock-nst0"`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Hardware.BlockSizeBytes != 256<<10 {
+		t.Fatalf("configured block size = %d", cfg.Hardware.BlockSizeBytes)
 	}
 }
 

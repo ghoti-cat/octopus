@@ -127,7 +127,7 @@ See [`configs/octopus.example.toml`](configs/octopus.example.toml) for a complet
 | `[hardware]` | `mt_binary` | `"mt"` | Path or binary name for `mt` / `mt-st`. |
 | `[hardware]` | `changer_device` | `""` | SCSI media changer device (required for `driver = "linux"`, e.g. `/dev/tape/by-id/...-changer`). |
 | `[hardware]` | `default_tape_capacity_bytes` | `2500000000000` | Fallback native capacity in bytes (2.5 TB) when media type cannot be inferred from the barcode suffix. |
-| `[hardware]` | `block_size_bytes` | `262144` | Tape streaming block size (4 KiB – 16 MiB; default 256 KiB). |
+| `[hardware]` | `block_size_bytes` | `524288` | Tape streaming block size (4 KiB – 16 MiB; default 512 KiB). |
 | `[hardware]` | `command_timeout_sec` | `600` | Timeout in seconds for external `mtx`/`mt` commands. |
 | `[[hardware.drives]]` | `id`, `changer_address`, `device`, `supported_media`, `enabled` | `enabled = true` | One entry per drive. `changer_address` matches the `Data Transfer Element` index in `mtx status`; `device` must be non-rewinding (`*-nst`). Set `enabled = false` for standalone or offline drives. |
 

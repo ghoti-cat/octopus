@@ -20,7 +20,7 @@ mtx_binary = "mtx"
 mt_binary = "mt"
 changer_device = "/dev/sg2"
 default_tape_capacity_bytes = 2500000000000
-block_size_bytes = 262144
+block_size_bytes = 524288
 command_timeout_sec = 600
 
 [[hardware.drives]]

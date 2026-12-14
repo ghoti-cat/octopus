@@ -37,7 +37,7 @@ mtx_binary = "mtx"
 mt_binary = "mt"
 changer_device = "/dev/sg2"
 default_tape_capacity_bytes = 2500000000000
-block_size_bytes = 262144
+block_size_bytes = 524288
 command_timeout_sec = 600
 
 [hardware.mock]
@@ -84,7 +84,7 @@ Each archived file (or file fragment when spanning multiple tapes) occupies **on
      ```
    - Remaining bytes up to `4096`: zero-padded.
 2. **Raw Payload Stream**:
-   - The file bytes stream directly in `block_size_bytes` chunks (`256 KiB` default) until the file completes or the drive returns `ENOSPC` (Early Warning EOT), followed by one EOF filemark.
+   - The file bytes stream directly in `block_size_bytes` chunks (`512 KiB` default) until the file completes or the drive returns `ENOSPC` (Early Warning EOT), followed by one EOF filemark.
    - Keeping raw bytes after the 4 KiB header aligns directly with native tape file divisions and even allows emergency recovery via standard `dd bs=4096 skip=1`.
 3. **Spanning on `ENOSPC`**:
    - If the tape accepts no header bytes, the worker writes no filemark. If it accepts a partial header or a complete header without any of the expected payload, the worker writes one filemark and accounts for the accepted header bytes as reclaimable space. Neither case creates a fragment. The next cartridge gets the same fragment index and payload offset. At the beginning of a blank tape, a failure to fit any payload stops the task to avoid a recycling loop.

@@ -104,7 +104,7 @@ func (r *rig) compressedFIFO(tags ...string) store.Pool {
 }
 
 func TestArchiveFIFONearCapacity(t *testing.T) {
-	// Use real upload sizes and 256 KiB records. Two small cartridges make
+	// Use real upload sizes and default blocks. Two small cartridges make
 	// the tail and destructive FIFO boundary reachable without a TB of data.
 	tags := []string{"OCT001L6", "OCT002L6"}
 	r := newRig(t, rigConfig{tapes: tags, drives: 1, capacity: 32 << 20, blockSize: tape.DefaultBlockSize})
@@ -124,15 +124,16 @@ func TestArchiveFIFONearCapacity(t *testing.T) {
 		t.Fatal("expected a full first tape and a writable second tape")
 	}
 	// One random block followed by three highly compressible blocks.
-	chunk := make([]byte, 1<<20)
+	const mixedSize = 44_307_561
+	chunk := make([]byte, 4*tape.DefaultBlockSize)
 	if _, err := io.ReadFull(random, chunk[:tape.DefaultBlockSize]); err != nil {
 		t.Fatal(err)
 	}
 	var chunks []io.Reader
-	for range 43 {
+	for remaining := mixedSize; remaining > 0; remaining -= len(chunk) {
 		chunks = append(chunks, bytes.NewReader(chunk))
 	}
-	recent := upload("mixed", io.LimitReader(io.MultiReader(chunks...), 44_307_561), store.TaskStatusSucceeded)
+	recent := upload("mixed", io.LimitReader(io.MultiReader(chunks...), mixedSize), store.TaskStatusSucceeded)
 	if recent.FragmentCount != 1 || recent.Fragments[0].VolumeTag != tags[1] || !recent.CompressionMeasured {
 		t.Fatalf("expected compressed archive on the tail: %+v", recent)
 	}

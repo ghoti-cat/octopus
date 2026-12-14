@@ -1099,31 +1099,60 @@ func TestProbeWriteStats(t *testing.T) {
 	}
 }
 
-type enomemReader struct {
-	hdr     []byte
-	hdrSent bool
-	block   []byte
-	done    bool
-}
+// A variable-block drive returns one record per read. A small buffer
+// leaves the record in place so the reader can retry with a larger one.
+type tapeRecords [][]byte
 
-func (r *enomemReader) Read(p []byte) (int, error) {
-	if !r.hdrSent {
-		n := copy(p, r.hdr)
-		r.hdr = r.hdr[n:]
-		if len(r.hdr) == 0 {
-			r.hdrSent = true
-		}
-		return n, nil
-	}
-	if r.done {
+func (r *tapeRecords) Read(p []byte) (int, error) {
+	if len(*r) == 0 {
 		return 0, io.EOF
 	}
-	if len(p) < len(r.block) {
+	block := (*r)[0]
+	if len(p) < len(block) {
 		return 0, syscall.ENOMEM
 	}
-	n := copy(p, r.block)
-	r.done = true
-	return n, nil
+	*r = (*r)[1:]
+	return copy(p, block), nil
+}
+
+func (r *tapeRecords) Write(p []byte) (int, error) {
+	*r = append(*r, bytes.Clone(p))
+	return len(p), nil
+}
+
+func TestFragmentBlockSizeCompatibility(t *testing.T) {
+	const legacy = 256 << 10
+	payload := testPayload(4*legacy + 17)
+	for _, tt := range []struct {
+		name        string
+		write, read int
+		want        []int
+	}{
+		{"old tape with new defaults", legacy, 0, []int{4096, legacy, legacy, legacy, legacy, 17}},
+		{"default writes with smaller read buffer", 0, legacy, []int{4096, 512 << 10, 512 << 10, 17}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var records tapeRecords
+			hdr := sampleHeader()
+			hdr.TotalFileSize = int64(len(payload))
+			hdr.FileSHA256 = sha(payload)
+			if _, _, err := WriteFragment(t.Context(), &records, bytes.NewReader(payload), hdr, tt.write, nil); err != nil {
+				t.Fatal(err)
+			}
+			var sizes []int
+			for _, record := range records {
+				sizes = append(sizes, len(record))
+			}
+			if !slices.Equal(sizes, tt.want) {
+				t.Fatalf("record sizes = %v, want %v", sizes, tt.want)
+			}
+			var dst bytes.Buffer
+			got, n, digest, err := ReadFragment(t.Context(), &records, &dst, tt.read, nil)
+			if err != nil || n != hdr.TotalFileSize || got.FileSHA256 != hdr.FileSHA256 || digest != hdr.FileSHA256 || !bytes.Equal(dst.Bytes(), payload) {
+				t.Fatalf("read n=%d, digest=%s, err=%v", n, digest, err)
+			}
+		})
+	}
 }
 
 func TestReadFragmentGrowsBufferOnENOMEM(t *testing.T) {
@@ -1132,9 +1161,9 @@ func TestReadFragmentGrowsBufferOnENOMEM(t *testing.T) {
 		t.Fatal(err)
 	}
 	payload := testPayload(12_000)
-	src := &enomemReader{hdr: hdrBlock, block: payload}
+	src := tapeRecords{hdrBlock, payload}
 	var dst bytes.Buffer
-	_, n, sum, err := ReadFragment(t.Context(), src, &dst, 1024, nil)
+	_, n, sum, err := ReadFragment(t.Context(), &src, &dst, 1024, nil)
 	if err != nil || n != int64(len(payload)) || sum != sha(payload) || !bytes.Equal(dst.Bytes(), payload) {
 		t.Fatalf("ReadFragment ENOMEM growth: n=%d err=%v", n, err)
 	}

@@ -3,12 +3,14 @@ package store
 import (
 	"testing"
 	"time"
+
+	"github.com/ghoti-cat/octopus/internal/tape"
 )
 
 const (
 	fifoL5    = "OLD001L5"
 	fifoL6    = "NEW001L6"
-	fifoBlock = 256 * 1024
+	fifoBlock = tape.DefaultBlockSize
 )
 
 func mixedEvictionPool(t *testing.T) (*Store, Pool) {
@@ -31,9 +33,9 @@ func mixedEvictionPool(t *testing.T) (*Store, Pool) {
 func TestEvictionCapacityFollowsFIFOOrder(t *testing.T) {
 	s, p := mixedEvictionPool(t)
 	ctx := t.Context()
-	// A 4 KiB header per cartridge and whole 256 KiB blocks on L5 leave
-	// 3,999,999,760,384 payload bytes. Reversing the order would overstate it.
-	opts := EvictOptions{RemainingBytes: 3_999_999_760_385, BlockSize: fifoBlock}
+	// A 4 KiB header per cartridge and whole 512 KiB blocks on L5 leave
+	// 3,999,999,498,240 payload bytes. Reversing the order would overstate it.
+	opts := EvictOptions{RemainingBytes: 3_999_999_498_241, BlockSize: fifoBlock}
 	_, err := s.PreviewEviction(ctx, p.ID, opts)
 	wantErr(t, err, ErrNoEvictableTape)
 	_, _, err = s.EvictOldestFilesUntilTapeEmpty(ctx, p.ID, opts)
