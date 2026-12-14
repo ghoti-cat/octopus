@@ -161,6 +161,7 @@ export interface FileFragment {
   fragment_offset: number;
   size_bytes: number;
   compressed_size_bytes?: number;
+  compression_measured: boolean;
   fragment_sha256: string;
   created_at: string;
 }
@@ -172,6 +173,7 @@ export interface FileRecord {
   object_key: string;
   size_bytes: number;
   stored_size_bytes?: number;
+  compression_measured: boolean;
   sha256: string;
   content_type: string;
   compression: boolean;

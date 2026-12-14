@@ -56,6 +56,9 @@ func (e *Engine) runScan(ctx context.Context, task store.Task, begin func(string
 			continue // bare filemark: the drive is already past it
 		}
 		if errors.Is(err, tape.ErrTruncatedHeader) {
+			if partial, ok := errors.AsType[*tape.HeaderIOError](err); ok {
+				used += int64(partial.Bytes)
+			}
 			slog.Warn("skipping truncated tape file", "volume", t.VolumeTag, "file", fileNo, "error", err)
 			continue // io.ReadFull hit EOF and already advanced past the filemark
 		}

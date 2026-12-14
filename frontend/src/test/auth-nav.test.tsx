@@ -2,9 +2,10 @@ import type { ReactNode } from 'react';
 import { act, renderHook, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
+import type { TaskStatus } from '../api/types';
 import { AuthProvider } from '../auth/AuthProvider';
 import { API_KEY_STORAGE_KEY } from '../auth/context';
-import { TRACKED_TASKS_STORAGE_KEY, useTaskTracker } from '../tasks/context';
+import { TRACKED_TASKS_STORAGE_KEY, type TrackedTaskItem, useTaskTracker } from '../tasks/context';
 import { TaskTrackerProvider } from '../tasks/TaskTrackerProvider';
 import { usePollingQuery } from '../utils/usePollingQuery';
 import { jsonResponse, renderApp } from './testUtils';
@@ -208,6 +209,48 @@ describe('role-based navigation', () => {
       'href',
       '/hardware',
     );
+  });
+
+  it('shows active tracked tasks oldest first above finished tasks after refresh', async () => {
+    window.localStorage.setItem(API_KEY_STORAGE_KEY, 'oct_admin_key');
+    const tracked = (id: string, status: TaskStatus, created_at: string): TrackedTaskItem => ({
+      id,
+      label: id,
+      task: {
+        id,
+        type: 'archive',
+        status,
+        stage: status,
+        progress_bytes: 0,
+        total_bytes: 100,
+        speed_bps: 0,
+        created_at,
+        updated_at: status === 'running' ? '2026-12-08T12:10:00Z' : created_at,
+      },
+    });
+    window.localStorage.setItem(
+      TRACKED_TASKS_STORAGE_KEY,
+      JSON.stringify([
+        tracked('latest.zip', 'queued', '2026-12-08T12:02:00.123456789Z'),
+        tracked('failed.zip', 'failed', '2026-12-08T12:00:00Z'),
+        tracked('running.zip', 'running', '2026-12-08T12:01:00Z'),
+        tracked('next.zip', 'queued', '2026-12-08T12:02:00.1234Z'),
+      ]),
+    );
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) =>
+      String(input).endsWith('/auth/me')
+        ? jsonResponse({ role: 'full_access', name: 'Admin', permissions: [] })
+        : jsonResponse(emptyOverview),
+    );
+
+    renderApp('/');
+    const labels = await screen.findAllByTitle(/\.zip$/);
+    expect(labels.map((label) => label.textContent)).toEqual([
+      'running.zip',
+      'next.zip',
+      'latest.zip',
+      'failed.zip',
+    ]);
   });
 
   it('preserves tracked tasks across refresh while auth validates, supports dock collapse and history view', async () => {

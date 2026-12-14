@@ -19,6 +19,7 @@ import { CapacityBar } from '../../components/CapacityBar';
 import { FeedbackAlert, LoadingSpinner } from '../../components/FeedbackAlert';
 import { PageHeader } from '../../components/PageHeader';
 import { RefreshButton } from '../../components/RefreshButton';
+import { PoolPolicyChips } from '../../components/StatusChip';
 import { useI18n } from '../../i18n/context';
 import { useOnTaskFinished, useTaskTracker } from '../../tasks/context';
 import { useAsyncQuery } from '../../utils/usePollingQuery';
@@ -30,30 +31,6 @@ import { ReorganizeDialog } from './ReorganizeDialog';
 interface NoticeState {
   message: ReactNode;
   showTaskLink: boolean;
-}
-
-function PoolPolicyChips({ pool }: { pool: Pool }) {
-  const { t } = useI18n();
-  return (
-    <>
-      <Chip
-        size="small"
-        color={pool.compression ? 'primary' : 'default'}
-        variant={pool.compression ? 'filled' : 'outlined'}
-        label={t('pools.policy.compressionState', {
-          state: pool.compression ? t('common.enabled') : t('common.disabled'),
-        })}
-      />
-      <Chip
-        size="small"
-        color={pool.auto_evict_oldest ? 'warning' : 'default'}
-        variant={pool.auto_evict_oldest ? 'filled' : 'outlined'}
-        label={t('pools.policy.autoEvictState', {
-          state: pool.auto_evict_oldest ? t('common.enabled') : t('common.disabled'),
-        })}
-      />
-    </>
-  );
 }
 
 function PoolSummaryCard({

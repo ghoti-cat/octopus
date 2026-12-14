@@ -43,8 +43,8 @@ func WriteFragment(ctx context.Context, dst io.Writer, src io.Reader, hdr Fragme
 		return 0, "", err
 	}
 	sum := sha256.New()
-	if err := writeBlock(dst, block); err != nil {
-		return 0, hexSum(sum), writeError(err)
+	if n, err := writeBlock(dst, block); err != nil {
+		return 0, hexSum(sum), &HeaderIOError{Bytes: n, Err: writeError(err)}
 	}
 
 	buf := make([]byte, normalizeBlockSize(blockSize))
@@ -55,16 +55,13 @@ func WriteFragment(ctx context.Context, dst io.Writer, src io.Reader, hdr Fragme
 		}
 		n, rerr := io.ReadFull(src, buf)
 		if n > 0 {
-			w, werr := dst.Write(buf[:n])
+			w, werr := writeBlock(dst, buf[:n])
 			if w > 0 {
 				sum.Write(buf[:w])
 				total += int64(w)
 				if onProgress != nil {
 					onProgress(total)
 				}
-			}
-			if werr == nil && w < n {
-				werr = io.ErrShortWrite
 			}
 			if werr != nil {
 				return total, hexSum(sum), writeError(werr)
@@ -103,7 +100,7 @@ func ReadFragment(ctx context.Context, src io.Reader, dst io.Writer, blockSize i
 		}
 		if n > 0 {
 			if dst != nil {
-				if err := writeBlock(dst, buf[:n]); err != nil {
+				if _, err := writeBlock(dst, buf[:n]); err != nil {
 					return hdr, total, hexSum(sum), fmt.Errorf("tape: write destination: %w", err)
 				}
 			}
@@ -122,12 +119,12 @@ func ReadFragment(ctx context.Context, src io.Reader, dst io.Writer, blockSize i
 	}
 }
 
-func writeBlock(dst io.Writer, p []byte) error {
+func writeBlock(dst io.Writer, p []byte) (int, error) {
 	n, err := dst.Write(p)
 	if err == nil && n < len(p) {
-		return io.ErrShortWrite
+		err = io.ErrShortWrite
 	}
-	return err
+	return n, err
 }
 
 func writeError(err error) error {

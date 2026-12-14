@@ -391,7 +391,9 @@ func (d *LinuxDrive) opLocked(ctx context.Context, op int16, count int) error {
 		// Closing a written Linux st character device emits one implicit filemark.
 		implicitEOF := op == mtWEOF && d.dirtyWrite.Load() && isCharDevice(f)
 		// Not an st device (or ioctl rejected): release it and let the mt CLI handle the request.
-		_ = d.closeLocked()
+		if err := d.closeLocked(); err != nil {
+			return fmt.Errorf("tape: close %s before mt %s: %w", d.cfg.Device, args[0], err)
+		}
 		if implicitEOF {
 			count--
 			if count <= 0 {
@@ -595,73 +597,83 @@ func (d *LinuxDrive) WriteEOF(ctx context.Context, count int) error {
 	return d.op(ctx, mtWEOF, count)
 }
 
-// WriteStats queries SCSI Data Compression Log Page 0x32 from the drive's
-// sibling /dev/sg* node to obtain exact uncompressed host and compressed medium
-// byte counters. If unsupported or inaccessible, Supported is false.
+// WriteStats samples the drive's cumulative host and medium write counters.
 func (d *LinuxDrive) WriteStats(ctx context.Context) (WriteStats, error) {
 	if err := ctx.Err(); err != nil {
 		return WriteStats{}, err
 	}
-	raw, err := readCompressionLogPage32(d.cfg.Device)
-	if err != nil {
-		return WriteStats{}, err
-	}
-	return ParseCompressionLogPage32(raw)
+	return readDriveWriteStats(ctx, d.cfg.Device)
 }
 
-// ParseCompressionLogPage32 decodes SCSI Data Compression Log Page 0x32
-// (LTO-5/6/7/8/9 SSC-4 format), combining the MiB counters (0x0006, 0x0008)
-// with their signed byte remainders (0x0007, 0x0009).
-func ParseCompressionLogPage32(data []byte) (WriteStats, error) {
-	if len(data) < 4 {
-		return WriteStats{}, errors.New("tape: log page 0x32 too short")
-	}
-	if data[0]&0x3F != 0x32 {
-		return WriteStats{}, fmt.Errorf("tape: unexpected log page 0x%02x", data[0]&0x3F)
-	}
-	pageLen := int(binary.BigEndian.Uint16(data[2:4]))
-	end := min(len(data), 4+pageLen)
-
-	var (
-		mbFromHost, mbToMedium   int64
-		remFromHost, remToMedium int64
-		hasHostMB, hasMediumMB   bool
-	)
-	for off := 4; off+4 <= end; {
-		code := binary.BigEndian.Uint16(data[off : off+2])
-		plen := int(data[off+3])
-		valStart := off + 4
-		valEnd := valStart + plen
-		if valEnd > end {
-			break
+// Prefer 64-bit Sequential Access Device counters, then standard and legacy
+// Data Compression pages. Both samples in a measurement must use the same page.
+func probeWriteStats(ctx context.Context, readPage func(byte) ([]byte, error)) (WriteStats, error) {
+	var failures []error
+	for _, page := range [...]byte{0x0c, 0x1b, 0x32} {
+		if err := ctx.Err(); err != nil {
+			return WriteStats{}, err
 		}
-		val := data[valStart:valEnd]
-		if plen == 4 {
-			u := binary.BigEndian.Uint32(val)
-			switch code {
-			case 0x0006:
-				mbFromHost = int64(u)
-				hasHostMB = true
-			case 0x0007:
-				remFromHost = int64(int32(u))
-			case 0x0008:
-				mbToMedium = int64(u)
-				hasMediumMB = true
-			case 0x0009:
-				remToMedium = int64(int32(u))
+		raw, err := readPage(page)
+		if err == nil {
+			var st WriteStats
+			st, err = parseWriteLogPage(page, raw)
+			if err == nil {
+				return st, nil
 			}
 		}
-		off = valEnd
+		failures = append(failures, fmt.Errorf("LOG SENSE 0x%02x: %w", page, err))
 	}
-	if !hasHostMB || !hasMediumMB {
-		return WriteStats{}, nil
+	return WriteStats{}, errors.Join(failures...)
+}
+
+func parseWriteLogPage(page byte, data []byte) (WriteStats, error) {
+	if len(data) < 4 || data[0]&0x3f != page || data[1] != 0 {
+		return WriteStats{}, errors.New("unexpected log page header")
 	}
-	const mib = 1 << 20
-	return WriteStats{
-		Supported:     true,
-		BytesFromHost: max(0, mbFromHost*mib+remFromHost),
-		BytesToMedium: max(0, mbToMedium*mib+remToMedium),
-	}, nil
+	end := 4 + int(binary.BigEndian.Uint16(data[2:4]))
+	if end > len(data) {
+		return WriteStats{}, errors.New("truncated log page")
+	}
+	var params [10][]byte
+	for off := 4; off < end; {
+		if off+4 > end || off+4+int(data[off+3]) > end {
+			return WriteStats{}, errors.New("truncated log parameter")
+		}
+		code := int(binary.BigEndian.Uint16(data[off:]))
+		next := off + 4 + int(data[off+3])
+		if code < len(params) {
+			params[code] = data[off+4 : next]
+		}
+		off = next
+	}
+
+	st := WriteStats{LogPage: page, Supported: true}
+	switch page {
+	case 0x0c:
+		if len(params[0]) != 8 || len(params[1]) != 8 {
+			return WriteStats{}, errors.New("missing 64-bit write counters")
+		}
+		st.BytesFromHost = int64(binary.BigEndian.Uint64(params[0]))
+		st.BytesToMedium = int64(binary.BigEndian.Uint64(params[1]))
+	case 0x1b, 0x32:
+		for _, p := range params[6:10] {
+			if len(p) != 4 {
+				return WriteStats{}, errors.New("incomplete compression counters")
+			}
+		}
+		// Megabytes are decimal and rounded, with a signed residual in bytes.
+		counter := func(mb, residual []byte) int64 {
+			return int64(binary.BigEndian.Uint32(mb))*1_000_000 + int64(int32(binary.BigEndian.Uint32(residual)))
+		}
+		st.BytesFromHost = counter(params[6], params[7])
+		st.BytesToMedium = counter(params[8], params[9])
+	default:
+		return WriteStats{}, errors.New("unsupported write counter page")
+	}
+	if st.BytesFromHost < 0 || st.BytesToMedium < 0 {
+		return WriteStats{}, errors.New("invalid write counters")
+	}
+	return st, nil
 }
 
 // OpenRead returns a reader over the session descriptor.

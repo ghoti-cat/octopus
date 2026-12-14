@@ -44,6 +44,10 @@ func run(ctx context.Context, stopSignals context.CancelFunc, configPath string)
 	if err != nil {
 		return err
 	}
+	changer, drives, err := openHardware(cfg.Hardware)
+	if err != nil {
+		return err
+	}
 	st, err := store.Open(ctx, cfg.Storage.DatabasePath)
 	if err != nil {
 		return err
@@ -57,10 +61,6 @@ func run(ctx context.Context, stopSignals context.CancelFunc, configPath string)
 		slog.Warn("generated bootstrap full_access API key; store it now, it is shown only once", "api_key", generated)
 	}
 
-	changer, drives, err := openHardware(cfg.Hardware)
-	if err != nil {
-		return err
-	}
 	eng, err := engine.New(st, changer, drives, engine.Options{
 		StagingDir:           cfg.Storage.StagingDir,
 		BlockSize:            cfg.Hardware.BlockSizeBytes,
@@ -144,6 +144,9 @@ func openHardware(hw config.HardwareConfig) (tape.Changer, []tape.Drive, error) 
 		})
 		if err != nil {
 			return nil, nil, err
+		}
+		if err := drv.CheckSGDevice(); err != nil {
+			return nil, nil, fmt.Errorf("drive %q (%s) requires its paired SCSI generic device: %w", d.ID, d.Device, err)
 		}
 		drives = append(drives, drv)
 	}

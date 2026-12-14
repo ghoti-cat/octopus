@@ -15,7 +15,7 @@ Octopus turns a Linux-attached SCSI tape library (or autoloader) into a straight
 ## Key Features
 
 - **Storage Pools & Ordered Tape Sets** — Group labeled cartridges by `VolumeTag` into logical pools with virtual folder browsing, URL-synced folder navigation (Browser Back/Forward works across folders), drag-and-drop uploads with an active-upload leave guard, batch file/folder deletion, and explicit-delete protection against accidental same-name overwrites.
-- **LTO Hardware Compression & Real Medium Telemetry** — Toggle drive hardware compression per pool, measure real physical medium bytes written via Linux SCSI Log Page `0x32`, view original vs. compressed sizes and compression ratios, and inspect physical live, reclaimable, and free capacity bars per tape and pool.
+- **LTO Hardware Compression** — Configure compression per pool and view the estimated stored size and compression ratio when the drive provides write counters. Inspect live, reclaimable, and free capacity per tape and pool.
 - **Multi-Tape Spanning, FIFO Eviction & Compaction** — Large files automatically span across cartridges when a tape hits `ENOSPC`. Optionally enable `auto_evict_oldest` per pool for hands-free FIFO surveillance/backup retention, or run **Tape Reorganization** with a dry-run preview to reclaim dead space from soft-deleted files.
 - **Self-Describing Tapes & Catalog Recovery** — Every archived file or fragment starts with a 4 KiB JSON metadata header and is verified with SHA-256 on write and restore. Even if the SQLite catalog is lost, **Scan Tape** rebuilds pool, file, and fragment metadata directly from the cartridges.
 - **Tape-Aware Task Queue** — The dispatcher groups up to four writes to a pool or restores from one cartridge per turn. It orders restores by tape file number and gives other ready pools a turn before continuing a longer batch. Independent drives can work in parallel. The active task list shows submission order, which can differ from execution order.
@@ -56,7 +56,7 @@ Important device notes:
 
 - **Always use non-rewinding drive paths** (`/dev/nst0`, or better, `/dev/tape/by-id/scsi-...-nst`). Rewinding paths (`/dev/st0`) rewind on close and are rejected by Octopus to prevent data loss.
 - **Prefer `/dev/tape/by-id/` symlinks** over raw `/dev/sg2` or `/dev/nst0` names, which can shift across reboots or HBA rescans.
-- **SCSI generic (`/dev/sg*`) permissions**: Octopus reads LTO Log Page `0x32` via the drive's corresponding `/dev/sg*` device (resolved automatically via sysfs) to measure true physical compressed bytes written on tape. Ensure the service user (typically via the `tape` group or a udev rule) has read/write access to both the changer `/dev/sg*` and the drive's `/dev/nst*` + `/dev/sg*` nodes.
+- **SCSI generic devices** — Give the service read/write access to the changer and the non-rewinding tape drive. Every enabled Linux drive also requires read access to its own `/dev/sg*` node. Find it on the same `lsscsi -g` row as `/dev/st0` for `/dev/nst0`. The changer has a separate generic node. Startup fails if a drive's paired node is missing, mismatched or inaccessible.
 
 ## Quick Start
 
@@ -94,7 +94,11 @@ sudo cp configs/octopus.example.toml /etc/octopus/octopus.toml
 docker compose up -d --build
 ```
 
-In [`docker-compose.yml`](docker-compose.yml), map your changer and drive device paths under `devices:` (and optionally mount a fast SSD/NVMe disk at `/var/lib/octopus/staging`).
+In [`docker-compose.yml`](docker-compose.yml), replace the example device paths with the ones on your host. Map each drive's generic node at its original path inside the container so Octopus can find it through sysfs. You can also mount a fast SSD/NVMe disk at `/var/lib/octopus/staging`.
+
+### Missing compression statistics
+
+Octopus enables compression through the tape device and reads the byte counters separately. If a compressed file shows **Compression stats unavailable**, check the service logs for `compression statistics unavailable` or `inconsistent compression counters`. Verify the drive's generic device mapping and permissions. After fixing access, check a new archive. Existing files without write-time measurements cannot recover their original compression ratios from a tape scan.
 
 ### First Sign-In
 

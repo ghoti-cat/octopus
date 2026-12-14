@@ -2,7 +2,6 @@ import { useCallback, useState } from 'react';
 import { Link as RouterLink } from 'react-router-dom';
 import Box from '@mui/material/Box';
 import Button from '@mui/material/Button';
-import Chip from '@mui/material/Chip';
 import IconButton from '@mui/material/IconButton';
 import Link from '@mui/material/Link';
 import Stack from '@mui/material/Stack';
@@ -22,6 +21,7 @@ import { DataTableCard } from '../components/DataTableCard';
 import { FeedbackAlert } from '../components/FeedbackAlert';
 import { PageHeader } from '../components/PageHeader';
 import { RefreshButton } from '../components/RefreshButton';
+import { PoolPolicyChips } from '../components/StatusChip';
 import { useI18n } from '../i18n/context';
 import { errorMessage } from '../utils/format';
 import { renderWithCode } from '../utils/renderWithCode';
@@ -134,22 +134,7 @@ export function PoolsPage() {
             <TableCell>
               {pool.compression || pool.auto_evict_oldest ? (
                 <Stack direction="row" spacing={0.75} flexWrap="wrap" useFlexGap>
-                  {pool.compression && (
-                    <Chip
-                      size="small"
-                      variant="filled"
-                      color="primary"
-                      label={t('pools.policy.compression')}
-                    />
-                  )}
-                  {pool.auto_evict_oldest && (
-                    <Chip
-                      size="small"
-                      variant="filled"
-                      color="warning"
-                      label={t('pools.policy.autoEvict')}
-                    />
-                  )}
+                  <PoolPolicyChips pool={pool} />
                 </Stack>
               ) : (
                 '—'

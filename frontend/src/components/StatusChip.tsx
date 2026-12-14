@@ -4,7 +4,7 @@ import Tooltip from '@mui/material/Tooltip';
 import Typography from '@mui/material/Typography';
 import HourglassTopOutlinedIcon from '@mui/icons-material/HourglassTopOutlined';
 import WarningAmberOutlinedIcon from '@mui/icons-material/WarningAmberOutlined';
-import type { FileRecord, TapeStatus, TaskStatus, TaskType } from '../api/types';
+import type { FileRecord, Pool, TapeStatus, TaskStatus, TaskType } from '../api/types';
 import { useI18n } from '../i18n/context';
 import { formatStageLabel, statusChipColor } from '../utils/labels';
 
@@ -15,6 +15,20 @@ const TAPE_COLORS: Record<TapeStatus, ChipProps['color']> = {
   damaged: 'error',
   offline: 'warning',
 };
+
+export function PoolPolicyChips({ pool }: { pool: Pool }) {
+  const { t } = useI18n();
+  return (
+    <>
+      {pool.compression && (
+        <Chip size="small" color="primary" label={t('pools.policy.compression')} />
+      )}
+      {pool.auto_evict_oldest && (
+        <Chip size="small" color="warning" label={t('pools.policy.autoEvict')} />
+      )}
+    </>
+  );
+}
 
 export function DriveStatusChip({ busy, sx }: { busy: boolean; sx?: ChipProps['sx'] }) {
   const { t } = useI18n();

@@ -113,8 +113,13 @@ func TestReadHeaderErrors(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if _, err := ReadHeader(tt.in); !errors.Is(err, tt.want) {
+			_, err := ReadHeader(tt.in)
+			if !errors.Is(err, tt.want) {
 				t.Fatalf("got %v, want %v", err, tt.want)
+			}
+			headerErr, ok := errors.AsType[*HeaderIOError](err)
+			if ok != errors.Is(tt.want, ErrTruncatedHeader) || (ok && headerErr.Bytes != HeaderSize-1) {
+				t.Fatalf("unexpected header I/O error: %v", err)
 			}
 		})
 	}
@@ -232,9 +237,38 @@ func TestWriteFragmentENOSPCSplit(t *testing.T) {
 			}
 		})
 	}
-	w := &capWriter{capacity: 100}
-	if n, _, err := WriteFragment(t.Context(), w, bytes.NewReader(payload), sampleHeader(), bs, nil); n != 0 || !errors.Is(err, ErrTapeFull) {
-		t.Fatalf("header ENOSPC: n=%d err=%v", n, err)
+}
+
+type headerWriteResult struct {
+	n   int
+	err error
+}
+
+func (w headerWriteResult) Write([]byte) (int, error) { return w.n, w.err }
+
+func TestWriteFragmentHeaderErrors(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		dst  headerWriteResult
+		want error
+	}{
+		{"rejected", headerWriteResult{0, syscall.ENOSPC}, syscall.ENOSPC},
+		{"partial", headerWriteResult{100, syscall.ENOSPC}, syscall.ENOSPC},
+		{"short", headerWriteResult{100, nil}, io.ErrShortWrite},
+		{"device error", headerWriteResult{0, syscall.EIO}, syscall.EIO},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			src := strings.NewReader("payload")
+			n, sum, err := WriteFragment(t.Context(), tt.dst, src, sampleHeader(), 0, nil)
+			headerErr, ok := errors.AsType[*HeaderIOError](err)
+			if !ok || headerErr.Bytes != tt.dst.n || !errors.Is(err, tt.want) ||
+				errors.Is(err, ErrTapeFull) != errors.Is(tt.want, syscall.ENOSPC) {
+				t.Fatalf("header error = %v, want %d bytes and %v", err, tt.dst.n, tt.want)
+			}
+			if n != 0 || sum != sha(nil) || src.Len() != len("payload") {
+				t.Fatalf("unexpected payload transfer: n=%d hash=%s remaining=%d", n, sum, src.Len())
+			}
+		})
 	}
 }
 
@@ -830,6 +864,39 @@ func TestMockScanAndPositioning(t *testing.T) {
 	}
 }
 
+func TestMockRejectedHeaderLeavesNoFile(t *testing.T) {
+	lib, d, _ := newTestLibrary(t, t.TempDir(), HeaderSize-1, "OCT001L6")
+	ctx := t.Context()
+	if err := lib.Load(ctx, 1, 0); err != nil {
+		t.Fatal(err)
+	}
+	w, err := d.OpenWrite(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _, writeErr := WriteFragment(ctx, w, strings.NewReader("payload"), sampleHeader(), 0, nil)
+	if err := w.Close(); err != nil || !errors.Is(writeErr, ErrTapeFull) {
+		t.Fatalf("write = %v, close = %v", writeErr, err)
+	}
+	if st, err := d.Status(ctx); err != nil || !st.BOT || !st.EOD || st.FileNumber != 0 {
+		t.Fatalf("after rejected header: status=%+v err=%v", st, err)
+	}
+	// An explicit filemark must still create exactly one empty tape file.
+	if err := errors.Join(d.WriteEOF(ctx, 1), d.Rewind(ctx)); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []error{ErrEmptyFile, ErrEndOfData} {
+		r, err := d.OpenRead(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, readErr := ReadHeader(r)
+		if err := r.Close(); err != nil || !errors.Is(readErr, want) {
+			t.Fatalf("read = %v, close = %v, want %v", readErr, err, want)
+		}
+	}
+}
+
 func TestMockBOTOverwriteReusesCapacity(t *testing.T) {
 	const bs = 4096
 	root := t.TempDir()
@@ -969,10 +1036,10 @@ func TestMockMissingAndReturnedCartridge(t *testing.T) {
 	}
 }
 
-func TestParseCompressionLogPage32(t *testing.T) {
+func TestProbeWriteStats(t *testing.T) {
 	// Real 80-byte response from IBM ULT3580-HH6 (LTO-6):
-	// 0x0006 = 0x51 (81 MiB), 0x0007 = -78364 => 84,856,292 host bytes
-	// 0x0008 = 0x31 (49 MiB), 0x0009 = -68324 => 51,311,900 medium bytes
+	// 0x0006 = 0x51 (81 MB), 0x0007 = -78364 => 80,921,636 host bytes
+	// 0x0008 = 0x31 (49 MB), 0x0009 = -68324 => 48,931,676 medium bytes
 	raw := []byte{
 		0x32, 0x00, 0x00, 0x4c,
 		0x00, 0x00, 0x40, 0x02, 0x00, 0x00,
@@ -986,15 +1053,49 @@ func TestParseCompressionLogPage32(t *testing.T) {
 		0x00, 0x08, 0x40, 0x04, 0x00, 0x00, 0x00, 0x31,
 		0x00, 0x09, 0x40, 0x04, 0xff, 0xfe, 0xf5, 0x1c,
 	}
-	st, err := ParseCompressionLogPage32(raw)
-	if err != nil {
-		t.Fatalf("ParseCompressionLogPage32: %v", err)
+	standard := bytes.Clone(raw)
+	standard[0] = 0x1b
+	sequential := []byte{
+		0x0c, 0, 0, 29,
+		0x00, 0x01, 0x40, 8, 0, 0, 0, 1, 0, 0, 0, 5,
+		0x80, 0x02, 0x40, 1, 0, // unrelated vendor parameter
+		0x00, 0x00, 0x40, 8, 0, 0, 0, 2, 0, 0, 0, 9,
 	}
-	if !st.Supported || st.BytesFromHost != 84856292 || st.BytesToMedium != 51311900 {
-		t.Fatalf("got %+v, want supported=true host=84856292 medium=51311900", st)
+	for _, tc := range []struct {
+		name         string
+		pages        map[byte][]byte
+		probes       []byte
+		host, medium int64
+	}{
+		{"exact bytes", map[byte][]byte{0x0c: sequential, 0x1b: standard}, []byte{0x0c}, 2<<32 + 9, 1<<32 + 5},
+		{"standard", map[byte][]byte{0x1b: standard, 0x32: raw}, []byte{0x0c, 0x1b}, 80921636, 48931676},
+		{"legacy", map[byte][]byte{0x0c: {0x0c, 0, 0, 0}, 0x32: raw}, []byte{0x0c, 0x1b, 0x32}, 80921636, 48931676},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var probes []byte
+			st, err := probeWriteStats(t.Context(), func(page byte) ([]byte, error) {
+				probes = append(probes, page)
+				if raw, ok := tc.pages[page]; ok {
+					return raw, nil
+				}
+				return nil, syscall.EIO
+			})
+			want := WriteStats{Supported: true, LogPage: tc.probes[len(tc.probes)-1], BytesFromHost: tc.host, BytesToMedium: tc.medium}
+			if err != nil || st != want || !slices.Equal(probes, tc.probes) {
+				t.Fatalf("got %+v, probes %x, error %v; want %+v, probes %x", st, probes, err, want, tc.probes)
+			}
+		})
 	}
-	if _, err := ParseCompressionLogPage32([]byte{0x0c, 0x00, 0x00, 0x00}); err == nil {
-		t.Fatal("wrong page code should error")
+
+	missingResidual := bytes.Clone(raw[:len(raw)-8])
+	missingResidual[3] -= 8
+	overflow := bytes.Clone(sequential)
+	overflow[8] = 0xff
+	for _, invalid := range [][]byte{nil, raw[:len(raw)-1], missingResidual, overflow, {0x0c, 0, 0, 2, 0, 0}} {
+		st, err := probeWriteStats(t.Context(), func(byte) ([]byte, error) { return invalid, nil })
+		if err == nil || st.Supported || !strings.Contains(err.Error(), "0x32") {
+			t.Fatalf("invalid page %x: got %+v, error %v", invalid, st, err)
+		}
 	}
 }
 

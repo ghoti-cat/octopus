@@ -311,6 +311,22 @@ func (s *Store) SetTapeStatus(ctx context.Context, tag, status string) error {
 	return requireRow(res, "tape "+tag)
 }
 
+// MarkTapeFull records end of medium. An orphan header occupies a tape file
+// and consumes space, but contributes no live fragment.
+func (s *Store) MarkTapeFull(ctx context.Context, tag string, orphanHeaderBytes int64) error {
+	if orphanHeaderBytes < 0 || orphanHeaderBytes > FragmentOverheadBytes {
+		return fmt.Errorf("%w: orphan header size %d", ErrInvalid, orphanHeaderBytes)
+	}
+	res, err := s.db.ExecContext(ctx, `UPDATE tapes SET
+		status = CASE WHEN status = 'damaged' THEN 'damaged' ELSE 'full' END,
+		used_bytes = used_bytes + ?, next_file_number = next_file_number + ?, updated_at = ?
+		WHERE volume_tag = ?`, orphanHeaderBytes, boolInt(orphanHeaderBytes > 0), s.now().UnixNano(), tag)
+	if err != nil {
+		return fmt.Errorf("mark tape full: %w", err)
+	}
+	return requireRow(res, "tape "+tag)
+}
+
 func requireRow(res sql.Result, what string) error {
 	n, err := res.RowsAffected()
 	if err != nil {

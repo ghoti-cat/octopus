@@ -9,10 +9,14 @@ services:
     group_add:
       - "tape"
     devices:
+      # Replace these examples with the changer and tape rows from lsscsi -g.
       - "/dev/sg2:/dev/sg2"
       - "/dev/nst0:/dev/nst0"
+      # Drive's own generic node for compression counters. Keep the host number.
+      - "/dev/sg1:/dev/sg1:r"
       # Uncomment for multi-drive tape libraries:
       # - "/dev/nst1:/dev/nst1"
+      # - "/dev/sg3:/dev/sg3:r"
     volumes:
       - "/etc/octopus:/etc/octopus"
       - "/var/lib/octopus:/var/lib/octopus"

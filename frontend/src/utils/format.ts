@@ -94,18 +94,6 @@ export function isEffectivelyCompressed(originalBytes: number, storedBytes?: num
   return Number((originalBytes / storedBytes).toFixed(2)) > 1;
 }
 
-export function formatCompressionSummary(
-  originalBytes: number,
-  storedBytes: number | undefined,
-  formatStored: (formattedBytes: string) => string,
-  uncompressedLabel: string,
-): string {
-  if (!isEffectivelyCompressed(originalBytes, storedBytes) || storedBytes === undefined) {
-    return uncompressedLabel;
-  }
-  return `${formatStored(formatBytes(storedBytes))} · ${(originalBytes / storedBytes).toFixed(2)}x`;
-}
-
 export function isActiveTaskStatus(status: TaskStatus): boolean {
   return status === 'queued' || status === 'running';
 }
@@ -114,11 +102,13 @@ export function compareTasksOldestFirst(
   a: { created_at: string; id: string },
   b: { created_at: string; id: string },
 ): number {
-  const diff = Date.parse(a.created_at) - Date.parse(b.created_at);
-  if (diff !== 0 && !Number.isNaN(diff)) {
-    return diff;
+  let diff = Date.parse(a.created_at) - Date.parse(b.created_at);
+  if (diff === 0 && a.created_at !== b.created_at) {
+    // Date.parse drops sub-millisecond precision from Go's RFC3339 timestamps.
+    const fraction = (iso: string) => Number(iso.match(/\.\d+/)?.[0] ?? 0);
+    diff = fraction(a.created_at) - fraction(b.created_at);
   }
-  return a.id.localeCompare(b.id);
+  return diff || a.id.localeCompare(b.id);
 }
 
 export function errorMessage(err: unknown): string {

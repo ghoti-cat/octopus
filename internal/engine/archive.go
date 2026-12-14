@@ -188,6 +188,9 @@ func (e *Engine) runArchive(ctx context.Context, task store.Task, begin func(str
 		return nil
 	}
 
+	// The pool may have been edited while this file was queued. Plan space
+	// with the same setting recorded in the file and its fragment headers.
+	pool.Compression = file.Compression
 	w := &spanWriter{e: e, task: task, pool: pool, onClaimed: onClaimed}
 	defer func() { e.unmount(w.lease) }()
 	committedCount, err = w.writeArchive(ctx, src, file)
@@ -223,7 +226,7 @@ func (w *spanWriter) writeArchive(ctx context.Context, src payloadSource, file s
 		}
 		return err
 	}
-	written, err := w.write(ctx, src, hdr, commit)
+	written, err := w.write(ctx, src, hdr, file.SizeBytes, commit)
 	// Compression can make a tail large enough. Only retry from BOT if the
 	// drive actually ran out of room and the file fits at native capacity.
 	if w.retryFromBOT && committedCount > 0 && errors.Is(err, store.ErrNoEvictableTape) {
@@ -232,7 +235,7 @@ func (w *spanWriter) writeArchive(ctx context.Context, src payloadSource, file s
 		}
 		w.prog = nil
 		committedCount = 0
-		written, err = w.write(ctx, src, hdr, commit)
+		written, err = w.write(ctx, src, hdr, file.SizeBytes, commit)
 	}
 	if err != nil {
 		return committedCount, err
@@ -333,7 +336,8 @@ type spanWriter struct {
 	prog         *progress
 	lease        *lease
 	dests        *destQueue
-	recycle      []string // Writable tapes needed from BOT for this archive.
+	recycle      []string            // Writable tapes needed from BOT for this archive.
+	eviction     *store.EvictOptions // Pending until the destination drive is ready.
 	retryFromBOT bool
 	onClaimed    func() error
 	// noWait makes destination mounts fail with errBusy instead of waiting
@@ -359,13 +363,13 @@ func fileSource(f io.ReadSeeker, base, size int64) payloadSource {
 // write streams the payload of src as one or more fragments, invoking commit
 // for each committed piece with its payload offset and index. It returns the
 // number of payload bytes committed, also on error.
-func (w *spanWriter) write(ctx context.Context, src payloadSource, hdr tape.FragmentHeader,
+func (w *spanWriter) write(ctx context.Context, src payloadSource, hdr tape.FragmentHeader, size int64,
 	commit func(p store.FragmentPlacement, offset int64, index int) error,
 ) (int64, error) {
 	var done int64
 	index := hdr.FragmentIndex
 	for {
-		t, err := w.nextTape(ctx)
+		t, err := w.nextTape(ctx, size-done)
 		if err != nil {
 			return done, err
 		}
@@ -379,39 +383,45 @@ func (w *spanWriter) write(ctx context.Context, src payloadSource, hdr tape.Frag
 		if err != nil {
 			return done, err
 		}
-		n, compressed, sum, err := w.writeOne(ctx, t, r, h)
-		full := errors.Is(err, tape.ErrTapeFull)
-		if ferr := finish(err == nil); ferr != nil && (err == nil || full) {
-			err, full = ferr, false
+		result, err := w.writeOne(ctx, t, r, h)
+		// A drive can accept the last byte and report ENOSPC together.
+		complete := !result.full || (result.placement != nil && result.placement.SizeBytes == size-done)
+		if ferr := finish(err == nil && complete); err == nil {
+			err = ferr
 		}
-		if err != nil && !full {
+		if err != nil {
 			return done, err
 		}
-		if full && n == 0 && t.NextFileNumber == 0 {
-			return done, fmt.Errorf("engine: blank tape %s hit ENOSPC with 0 payload bytes written: %w", t.VolumeTag, err)
-		}
-		if n > 0 || !full {
-			p := store.FragmentPlacement{
-				VolumeTag: t.VolumeTag, TapeFileNumber: t.NextFileNumber,
-				SizeBytes: n, CompressedSizeBytes: compressed, FragmentSHA256: sum,
-			}
-			if err := commit(p, h.FragmentOffset, index); err != nil {
+		if p := result.placement; p != nil {
+			if err := commit(*p, h.FragmentOffset, index); err != nil {
 				return done, err
 			}
-			done += n
-			if !full {
-				return done, nil
-			}
+			done += p.SizeBytes
 			index = w.nextIndex(index)
 		}
+		if result.full {
+			if err := w.recordFullTape(ctx, t, result); err != nil {
+				return done, err
+			}
+		}
+		if complete {
+			return done, nil
+		}
 		slog.Info("tape full, spanning to next tape", "task", w.task.ID, "volume", t.VolumeTag, "committed", done)
-		if err := w.e.store.SetTapeStatus(ctx, t.VolumeTag, store.TapeStatusFull); err != nil {
-			return done, err
-		}
-		if w.dests != nil {
-			w.dests.drop(t.VolumeTag)
-		}
 	}
+}
+
+func (w *spanWriter) recordFullTape(ctx context.Context, t store.Tape, result fragmentWrite) error {
+	if err := w.e.store.MarkTapeFull(ctx, t.VolumeTag, result.orphanHeaderBytes); err != nil {
+		return err
+	}
+	if result.placement == nil && t.NextFileNumber == 0 {
+		return fmt.Errorf("engine: blank tape %s hit ENOSPC with 0 payload bytes written: %w", t.VolumeTag, tape.ErrTapeFull)
+	}
+	if w.dests != nil {
+		w.dests.drop(t.VolumeTag)
+	}
+	return nil
 }
 
 // nextIndex returns the fragment index for the next spanned piece: archive
@@ -429,35 +439,41 @@ func sampleDriveWriteStats(ctx context.Context, d tape.Drive, enabled bool) tape
 	}
 	p, ok := d.(tape.WriteStatsProvider)
 	if !ok {
+		slog.Warn("drive does not expose compression counters", "drive", d.ID())
 		return tape.WriteStats{}
 	}
 	st, err := p.WriteStats(ctx)
-	if err != nil {
+	if err != nil || !st.Supported {
+		slog.Warn("compression statistics unavailable", "drive", d.ID(), "device", d.Device(), "error", err)
 		return tape.WriteStats{}
 	}
 	return st
 }
 
-// compressedPayloadBytes scales measured medium bytes for the payload and
-// clamps it to <= payloadBytes so hardware dataset padding on small files does
-// not inflate logical StoredSizeBytes above SizeBytes.
+// compressedPayloadBytes apportions medium bytes to the payload, excluding
+// header overhead and capping padding at the logical size. Zero means unknown.
 func compressedPayloadBytes(before, after tape.WriteStats, payloadBytes int64) int64 {
-	if payloadBytes <= 0 || !before.Supported || !after.Supported {
-		return payloadBytes
+	if payloadBytes <= 0 || !before.Supported || !after.Supported || before.LogPage != after.LogPage {
+		return 0
 	}
 	deltaHost := after.BytesFromHost - before.BytesFromHost
 	deltaMedium := after.BytesToMedium - before.BytesToMedium
 	if deltaHost <= 0 || deltaMedium <= 0 {
-		return payloadBytes
+		return 0
 	}
 	scaled := int64(float64(deltaMedium) * float64(payloadBytes) / float64(deltaHost))
 	return min(payloadBytes, max(1, scaled))
 }
 
-// writeOne positions the drive at the tape's append point and writes one
-// fragment followed by a filemark, returning uncompressed payload bytes,
-// measured compressed medium bytes, and the fragment SHA-256.
-func (w *spanWriter) writeOne(ctx context.Context, t store.Tape, src io.Reader, h tape.FragmentHeader) (int64, int64, string, error) {
+// A full tape can contain a committed fragment, an abandoned header, or
+// no new bytes at all. Only a committed placement advances the source.
+type fragmentWrite struct {
+	placement         *store.FragmentPlacement
+	full              bool
+	orphanHeaderBytes int64
+}
+
+func (w *spanWriter) prepareWrite(ctx context.Context, t store.Tape, h tape.FragmentHeader) (tape.WriteStats, error) {
 	d := w.lease.drive
 	var err error
 	if t.NextFileNumber == 0 {
@@ -466,16 +482,35 @@ func (w *spanWriter) writeOne(ctx context.Context, t store.Tape, src io.Reader, 
 		err = d.SeekFile(ctx, t.NextFileNumber)
 	}
 	if err != nil {
-		return 0, 0, "", fmt.Errorf("engine: position %s at file %d: %w", t.VolumeTag, t.NextFileNumber, err)
+		return tape.WriteStats{}, fmt.Errorf("engine: position %s at file %d: %w", t.VolumeTag, t.NextFileNumber, err)
 	}
-	if err := d.SetCompression(ctx, w.pool.Compression); err != nil {
-		return 0, 0, "", fmt.Errorf("engine: set compression: %w", err)
+	if err := d.SetCompression(ctx, h.Compression); err != nil {
+		return tape.WriteStats{}, fmt.Errorf("engine: set compression: %w", err)
 	}
-	beforeStats := sampleDriveWriteStats(ctx, d, w.pool.Compression)
+	beforeStats := sampleDriveWriteStats(ctx, d, h.Compression)
+	if w.eviction != nil {
+		// Reject oversized metadata before the first destructive operation.
+		if _, err := tape.EncodeHeader(h); err != nil {
+			return tape.WriteStats{}, err
+		}
+		if err := w.reclaimTape(ctx); err != nil {
+			return tape.WriteStats{}, err
+		}
+	}
+	return beforeStats, nil
+}
+
+// writeOne positions the drive and writes one native tape file.
+func (w *spanWriter) writeOne(ctx context.Context, t store.Tape, src io.Reader, h tape.FragmentHeader) (fragmentWrite, error) {
+	d := w.lease.drive
+	beforeStats, err := w.prepareWrite(ctx, t, h)
+	if err != nil {
+		return fragmentWrite{}, err
+	}
 	w.e.setStage(ctx, w.task.ID, "writing")
 	out, err := d.OpenWrite(ctx)
 	if err != nil {
-		return 0, 0, "", fmt.Errorf("engine: open %s for write: %w", t.VolumeTag, err)
+		return fragmentWrite{}, fmt.Errorf("engine: open %s for write: %w", t.VolumeTag, err)
 	}
 	var stepFn func(int64)
 	if w.prog != nil {
@@ -483,32 +518,50 @@ func (w *spanWriter) writeOne(ctx context.Context, t store.Tape, src io.Reader, 
 	}
 	n, sum, werr := tape.WriteFragment(ctx, out, src, h, w.e.opts.BlockSize, stepFn)
 	cerr := out.Close()
-	if werr != nil && !errors.Is(werr, tape.ErrTapeFull) {
-		return n, n, sum, werr
+	full := errors.Is(werr, tape.ErrTapeFull)
+	if werr != nil && !full {
+		return fragmentWrite{}, errors.Join(werr, cerr)
 	}
-	if cerr != nil && werr == nil {
-		return n, n, sum, fmt.Errorf("engine: close %s: %w", t.VolumeTag, cerr)
+	if cerr != nil {
+		return fragmentWrite{}, fmt.Errorf("engine: close %s: %w", t.VolumeTag, cerr)
 	}
-	if errors.Is(werr, tape.ErrTapeFull) && n == 0 {
-		// Nothing of the payload was committed; avoid writing an orphan 0-byte filemark.
-		return 0, 0, sum, werr
+	headerBytes := int64(tape.HeaderSize)
+	if headerErr, ok := errors.AsType[*tape.HeaderIOError](werr); ok {
+		headerBytes = int64(headerErr.Bytes)
 	}
+	if headerBytes == 0 {
+		return fragmentWrite{full: true}, nil
+	}
+	// A truncated header and a complete header without the first payload
+	// block both need a filemark so a future scan can skip them safely.
 	if err := d.WriteEOF(ctx, 1); err != nil {
-		return n, n, sum, fmt.Errorf("engine: write filemark on %s: %w", t.VolumeTag, err)
+		return fragmentWrite{}, fmt.Errorf("engine: write filemark on %s: %w", t.VolumeTag, err)
 	}
-	afterStats := sampleDriveWriteStats(ctx, d, w.pool.Compression && beforeStats.Supported)
-	return n, compressedPayloadBytes(beforeStats, afterStats, n), sum, werr
+	if full && n == 0 && (headerBytes < tape.HeaderSize || h.TotalFileSize > 0) {
+		return fragmentWrite{full: true, orphanHeaderBytes: headerBytes}, nil
+	}
+	afterStats := sampleDriveWriteStats(ctx, d, beforeStats.Supported)
+	compressed := compressedPayloadBytes(beforeStats, afterStats, n)
+	if afterStats.Supported && n > 0 && compressed == 0 {
+		slog.Warn("inconsistent compression counters", "drive", d.ID(), "task", w.task.ID,
+			"before", beforeStats, "after", afterStats, "payload_bytes", n)
+	}
+	return fragmentWrite{full: full, placement: &store.FragmentPlacement{
+		VolumeTag: t.VolumeTag, TapeFileNumber: t.NextFileNumber,
+		SizeBytes: n, CompressedSizeBytes: compressed, FragmentSHA256: sum,
+	}}, nil
 }
 
 // nextTape returns the current destination tape, mounted, re-reading its
 // catalog row so that NextFileNumber reflects committed fragments.
-func (w *spanWriter) nextTape(ctx context.Context) (store.Tape, error) {
+func (w *spanWriter) nextTape(ctx context.Context, remaining int64) (store.Tape, error) {
+	w.eviction = nil
 	var t store.Tape
 	var err error
 	if w.dests != nil {
-		t, err = w.dests.current(ctx)
+		t, err = w.dests.current(ctx, remaining == 0)
 	} else {
-		t, err = w.selectWritableTape(ctx)
+		t, err = w.selectWritableTape(ctx, remaining)
 	}
 	if err != nil {
 		return store.Tape{}, err
@@ -525,8 +578,9 @@ func (w *spanWriter) nextTape(ctx context.Context) (store.Tape, error) {
 	return t, nil
 }
 
-func tapeHasWritableRoom(t store.Tape, compression bool) bool {
-	return compression || t.CapacityBytes-t.UsedBytes > store.FragmentOverheadBytes
+func tapeHasWritableRoom(t store.Tape, compression, emptyFile bool) bool {
+	space := t.CapacityBytes - t.UsedBytes - store.FragmentOverheadBytes
+	return compression || space > 0 || emptyFile && space == 0
 }
 
 // fifoRewrites reserves a writable tape for recycling only if using its tail
@@ -571,7 +625,7 @@ func fifoRewrites(tapes []store.Tape, pinned []string, size, block int64) ([]str
 
 // selectWritableTape tries writable tails in pool order, then blank tapes,
 // then the oldest eligible FIFO candidate.
-func (w *spanWriter) selectWritableTape(ctx context.Context) (store.Tape, error) {
+func (w *spanWriter) selectWritableTape(ctx context.Context, remaining int64) (store.Tape, error) {
 	e, pool := w.e, w.pool
 	tapes, err := e.store.ListTapeSummaries(ctx, pool.ID)
 	if err != nil {
@@ -595,7 +649,7 @@ func (w *spanWriter) selectWritableTape(ctx context.Context) (store.Tape, error)
 		if t.Status != store.TapeStatusWritable || slices.Contains(w.recycle, t.VolumeTag) {
 			continue
 		}
-		if tapeHasWritableRoom(t, pool.Compression) {
+		if tapeHasWritableRoom(t, pool.Compression, remaining == 0) {
 			return t, nil
 		}
 		// No room for another fragment: mark full so FIFO eviction can recycle it.
@@ -611,19 +665,36 @@ func (w *spanWriter) selectWritableTape(ctx context.Context) (store.Tape, error)
 	if !pool.AutoEvictOldest {
 		return store.Tape{}, fmt.Errorf("%w: %s", ErrNoWritableTape, pool.Name)
 	}
-	e.setStage(ctx, w.task.ID, "evicting_oldest")
 	media, restrict := e.sched.compatibleMediaTypes()
-	t, evicted, err := e.store.EvictOldestFilesUntilTapeEmpty(ctx, pool.ID, store.EvictOptions{
+	opts := store.EvictOptions{
 		RestrictMedia:   restrict,
 		CompatibleMedia: media,
 		ProtectedTapes:  e.sched.pinnedTapes(),
 		RecycleWritable: w.recycle,
-	})
-	if err != nil {
-		return store.Tape{}, fmt.Errorf("%w: %s: eviction failed: %w", ErrNoWritableTape, pool.Name, err)
+		RemainingBytes:  remaining,
+		BlockSize:       int64(e.opts.BlockSize),
 	}
-	slog.Info("auto_evict_oldest reclaimed tape", "pool", pool.Name, "volume", t.VolumeTag, "evicted_files", len(evicted))
-	return e.store.GetTapeSummary(ctx, t.VolumeTag)
+	t, err := e.store.PreviewEviction(ctx, pool.ID, opts)
+	if err != nil {
+		return store.Tape{}, fmt.Errorf("%w: %s: %w", ErrNoWritableTape, pool.Name, err)
+	}
+	opts.ExpectedVolumeTag = t.VolumeTag
+	w.eviction = &opts
+	t.NextFileNumber = 0 // Position at BOT before committing the eviction.
+	return t, nil
+}
+
+// Recheck the candidate and the remaining capacity after waiting for a drive.
+// OpenWrite can truncate the medium, so commit immediately before opening it.
+func (w *spanWriter) reclaimTape(ctx context.Context) error {
+	w.e.setStage(ctx, w.task.ID, "evicting_oldest")
+	w.eviction.ProtectedTapes = w.e.sched.pinnedTapes()
+	t, evicted, err := w.e.store.EvictOldestFilesUntilTapeEmpty(ctx, w.pool.ID, *w.eviction)
+	if err != nil {
+		return fmt.Errorf("%w: %s: eviction failed: %w", ErrNoWritableTape, w.pool.Name, err)
+	}
+	slog.Info("auto_evict_oldest reclaimed tape", "pool", w.pool.Name, "volume", t.VolumeTag, "evicted_files", len(evicted))
+	return nil
 }
 
 // timeNow is the engine clock (UTC).

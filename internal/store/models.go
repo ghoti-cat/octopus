@@ -173,31 +173,33 @@ type FileFragment struct {
 	FragmentOffset      int64     `json:"fragment_offset"`
 	SizeBytes           int64     `json:"size_bytes"`
 	CompressedSizeBytes int64     `json:"compressed_size_bytes"`
+	CompressionMeasured bool      `json:"compression_measured"`
 	FragmentSHA256      string    `json:"fragment_sha256"`
 	CreatedAt           time.Time `json:"created_at"`
 }
 
 // FileRecord is an archived object with its fragments and availability.
 type FileRecord struct {
-	ID                string         `json:"id"`
-	PoolID            string         `json:"pool_id"`
-	PoolName          string         `json:"pool_name"`
-	ObjectKey         string         `json:"object_key"`
-	SizeBytes         int64          `json:"size_bytes"`
-	StoredSizeBytes   int64          `json:"stored_size_bytes"`
-	SHA256            string         `json:"sha256"`
-	ContentType       string         `json:"content_type"`
-	Compression       bool           `json:"compression"`
-	Status            string         `json:"status"`
-	Available         bool           `json:"available"`
-	UnavailableReason string         `json:"unavailable_reason"`
-	MissingVolumes    []string       `json:"missing_volumes"`
-	FragmentCount     int            `json:"fragment_count"`
-	VolumeTags        []string       `json:"volume_tags"`
-	Fragments         []FileFragment `json:"fragments"`
-	CreatedAt         time.Time      `json:"created_at"`
-	StoredAt          *time.Time     `json:"stored_at"`
-	DeletedAt         *time.Time     `json:"deleted_at"`
+	ID                  string         `json:"id"`
+	PoolID              string         `json:"pool_id"`
+	PoolName            string         `json:"pool_name"`
+	ObjectKey           string         `json:"object_key"`
+	SizeBytes           int64          `json:"size_bytes"`
+	StoredSizeBytes     int64          `json:"stored_size_bytes"`
+	CompressionMeasured bool           `json:"compression_measured"`
+	SHA256              string         `json:"sha256"`
+	ContentType         string         `json:"content_type"`
+	Compression         bool           `json:"compression"`
+	Status              string         `json:"status"`
+	Available           bool           `json:"available"`
+	UnavailableReason   string         `json:"unavailable_reason"`
+	MissingVolumes      []string       `json:"missing_volumes"`
+	FragmentCount       int            `json:"fragment_count"`
+	VolumeTags          []string       `json:"volume_tags"`
+	Fragments           []FileFragment `json:"fragments"`
+	CreatedAt           time.Time      `json:"created_at"`
+	StoredAt            *time.Time     `json:"stored_at"`
+	DeletedAt           *time.Time     `json:"deleted_at"`
 }
 
 // FileListParams selects files for ListPoolFiles.
@@ -299,8 +301,7 @@ type TaskFilter struct {
 	Limit   int
 }
 
-// EvictOptions constrains which tapes may be recycled by
-// EvictOldestFilesUntilTapeEmpty.
+// EvictOptions constrains FIFO recycling during preview and eviction.
 type EvictOptions struct {
 	// RestrictMedia, when true, restricts candidates to tapes whose media_type
 	// matches an entry in CompatibleMedia (case-insensitive).
@@ -311,6 +312,12 @@ type EvictOptions struct {
 	ProtectedTapes []string
 	// RecycleWritable also allows these partially used tapes to be recycled.
 	RecycleWritable []string
+	// Before evicting live data, the remaining payload must fit at native
+	// capacity. A zero RemainingBytes skips this check.
+	RemainingBytes int64
+	BlockSize      int64
+	// ExpectedVolumeTag requires the candidate selected during preview.
+	ExpectedVolumeTag string
 }
 
 // OperationLog records an audited user or system action.

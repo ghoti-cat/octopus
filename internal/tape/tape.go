@@ -85,12 +85,13 @@ type DriveStatus struct {
 // bytes observed by the drive's hardware compression engine.
 type WriteStats struct {
 	Supported     bool
+	LogPage       byte // SCSI LOG SENSE page, or zero for simulated counters.
 	BytesFromHost int64
 	BytesToMedium int64
 }
 
 // WriteStatsProvider is optionally implemented by drives that expose hardware
-// compression write counters (such as SCSI Data Compression Log Page 0x32).
+// compression write counters.
 type WriteStatsProvider interface {
 	WriteStats(ctx context.Context) (WriteStats, error)
 }

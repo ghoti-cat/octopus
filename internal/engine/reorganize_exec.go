@@ -458,7 +458,7 @@ func (r *reorg) relocate(ctx context.Context, lf store.LiveFragment, src payload
 		shifted := func(ctx context.Context, skip int64) (io.Reader, func(bool) error, error) { return src(ctx, done+skip) }
 		h := hdr
 		h.FragmentOffset += done
-		n, err := r.w.write(ctx, shifted, h, func(p store.FragmentPlacement, _ int64, _ int) error {
+		n, err := r.w.write(ctx, shifted, h, lf.Fragment.SizeBytes-done, func(p store.FragmentPlacement, _ int64, _ int) error {
 			placements = append(placements, p)
 			return nil
 		})
@@ -508,14 +508,14 @@ type destQueue struct {
 
 // current returns the first destination with free space, dropping exhausted
 // or unavailable ones.
-func (q *destQueue) current(ctx context.Context) (store.Tape, error) {
+func (q *destQueue) current(ctx context.Context, emptyFile bool) (store.Tape, error) {
 	for len(q.tags) > 0 {
 		t, err := q.e.store.GetTape(ctx, q.tags[0])
 		if err != nil {
 			return store.Tape{}, err
 		}
 		writable := t.Status == store.TapeStatusBlank ||
-			(t.Status == store.TapeStatusWritable && tapeHasWritableRoom(t, q.compression))
+			(t.Status == store.TapeStatusWritable && tapeHasWritableRoom(t, q.compression, emptyFile))
 		if t.Available && writable {
 			return t, nil
 		}
@@ -525,7 +525,7 @@ func (q *destQueue) current(ctx context.Context) (store.Tape, error) {
 }
 
 func (q *destQueue) has(ctx context.Context) bool {
-	_, err := q.current(ctx)
+	_, err := q.current(ctx, true)
 	return err == nil
 }
 

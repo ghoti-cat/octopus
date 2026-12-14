@@ -45,6 +45,18 @@ var (
 	ErrTruncatedHeader = fmt.Errorf("%w: truncated header block", ErrInvalidHeader)
 )
 
+// HeaderIOError reports how many header bytes were transferred before an I/O failure.
+type HeaderIOError struct {
+	Bytes int
+	Err   error
+}
+
+func (e *HeaderIOError) Error() string {
+	return fmt.Sprintf("tape: header I/O after %d bytes: %v", e.Bytes, e.Err)
+}
+
+func (e *HeaderIOError) Unwrap() error { return e.Err }
+
 // FragmentHeader is the JSON metadata stored in every fragment header block.
 type FragmentHeader struct {
 	Version        int       `json:"version"`
@@ -113,12 +125,12 @@ func DecodeHeader(block []byte) (FragmentHeader, error) {
 // ErrEmptyFile when r is immediately at io.EOF (an empty tape file).
 func ReadHeader(r io.Reader) (FragmentHeader, error) {
 	block := make([]byte, HeaderSize)
-	if _, err := io.ReadFull(r, block); err != nil {
+	if n, err := io.ReadFull(r, block); err != nil {
 		switch {
 		case errors.Is(err, io.EOF):
 			return FragmentHeader{}, ErrEmptyFile
 		case errors.Is(err, io.ErrUnexpectedEOF):
-			return FragmentHeader{}, ErrTruncatedHeader
+			return FragmentHeader{}, &HeaderIOError{Bytes: n, Err: ErrTruncatedHeader}
 		case errors.Is(err, syscall.ENOMEM):
 			return FragmentHeader{}, fmt.Errorf("%w: oversized header block: %w", ErrInvalidHeader, err)
 		default:

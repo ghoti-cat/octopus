@@ -36,13 +36,16 @@ import {
   basenameOfKey,
   errorMessage,
   formatBytes,
-  formatCompressionSummary,
   formatDateTime,
   formatPercent,
   formatSpeed,
   splitBreadcrumbs,
 } from '../../utils/format';
-import { isAbortedError, localizedErrorMessage } from '../../utils/labels';
+import {
+  formatCompressionSummary,
+  isAbortedError,
+  localizedErrorMessage,
+} from '../../utils/labels';
 import { renderWithCode } from '../../utils/renderWithCode';
 import { useAsyncQuery } from '../../utils/usePollingQuery';
 import { FragmentDrawer } from './FragmentDrawer';
@@ -127,7 +130,6 @@ function FileBrowserTable({
           )}
           <TableCell>{t('files.col.name')}</TableCell>
           <TableCell>{t('files.col.size')}</TableCell>
-          <TableCell>{t('files.col.fragments')}</TableCell>
           <TableCell>{t('files.col.availability')}</TableCell>
           <TableCell>{t('files.col.storedAt')}</TableCell>
           <TableCell>{t('common.actions')}</TableCell>
@@ -178,7 +180,6 @@ function FileBrowserTable({
           <TableCell sx={{ whiteSpace: 'nowrap' }}>{formatBytes(folder.total_bytes)}</TableCell>
           <TableCell>—</TableCell>
           <TableCell>—</TableCell>
-          <TableCell>—</TableCell>
           <TableCell sx={{ whiteSpace: 'nowrap' }}>
             {canWrite && (
               <Button
@@ -214,33 +215,44 @@ function FileBrowserTable({
               </TableCell>
             )}
             <TableCell sx={{ minWidth: 220, maxWidth: 420 }}>
-              <Tooltip title={t('files.inspect')}>
-                <Link
-                  component="button"
-                  type="button"
-                  underline="hover"
-                  color="text.primary"
-                  onClick={() => onInspect(file.id)}
-                  sx={{
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    gap: 0.5,
-                    fontWeight: 500,
-                    textAlign: 'left',
-                    overflowWrap: 'anywhere',
-                    wordBreak: 'break-word',
-                  }}
-                >
-                  <InsertDriveFileOutlinedIcon
-                    fontSize="small"
-                    color="action"
+              <Stack direction="row" spacing={1} alignItems="center">
+                <Tooltip title={t('files.inspect')}>
+                  <Link
+                    component="button"
+                    type="button"
+                    underline="hover"
+                    color="text.primary"
+                    onClick={() => onInspect(file.id)}
+                    sx={{
+                      display: 'inline-flex',
+                      minWidth: 0,
+                      alignItems: 'center',
+                      gap: 0.5,
+                      fontWeight: 500,
+                      textAlign: 'left',
+                      overflowWrap: 'anywhere',
+                      wordBreak: 'break-word',
+                    }}
+                  >
+                    <InsertDriveFileOutlinedIcon
+                      fontSize="small"
+                      color="action"
+                      sx={{ flexShrink: 0 }}
+                    />
+                    <span>
+                      {search.trim() ? file.object_key : basenameOfKey(file.object_key, prefix)}
+                    </span>
+                  </Link>
+                </Tooltip>
+                {file.fragment_count > 1 && (
+                  <Chip
+                    size="small"
+                    variant="outlined"
+                    label={t('files.fragmented')}
                     sx={{ flexShrink: 0 }}
                   />
-                  <span>
-                    {search.trim() ? file.object_key : basenameOfKey(file.object_key, prefix)}
-                  </span>
-                </Link>
-              </Tooltip>
+                )}
+              </Stack>
             </TableCell>
             <TableCell sx={{ whiteSpace: 'nowrap' }}>
               <Typography variant="body2" sx={{ fontVariantNumeric: 'tabular-nums' }}>
@@ -253,16 +265,10 @@ function FileBrowserTable({
                   display="block"
                   sx={{ fontVariantNumeric: 'tabular-nums' }}
                 >
-                  {formatCompressionSummary(
-                    file.size_bytes,
-                    file.stored_size_bytes,
-                    (value) => t('files.compressedSize', { value }),
-                    t('files.uncompressed'),
-                  )}
+                  {formatCompressionSummary(t, file, 'list')}
                 </Typography>
               )}
             </TableCell>
-            <TableCell sx={{ whiteSpace: 'nowrap' }}>{file.fragment_count}</TableCell>
             <TableCell sx={{ whiteSpace: 'nowrap' }}>
               <AvailabilityBadge file={file} />
             </TableCell>

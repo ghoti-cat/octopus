@@ -152,9 +152,7 @@ func loadFragments(ctx context.Context, q querier, ids []string, byFile map[stri
 			&r.SizeBytes, &r.CompressedSizeBytes, &r.FragmentSHA256, &created, &r.location, &r.status); err != nil {
 			return err
 		}
-		if r.CompressedSizeBytes <= 0 {
-			r.CompressedSizeBytes = r.SizeBytes
-		}
+		r.resolveCompressionSize()
 		r.CreatedAt = fromNanos(created)
 		byFile[r.FileID] = append(byFile[r.FileID], r)
 	}
@@ -169,10 +167,12 @@ func applyFragments(f *FileRecord, frags []fragmentRow) {
 	damaged := false
 	var next, storedTotal int64
 	contiguous := true
+	measured := f.SizeBytes > 0
 	for _, r := range frags {
 		f.Fragments = append(f.Fragments, r.FileFragment)
 		f.VolumeTags = appendUnique(f.VolumeTags, r.VolumeTag)
 		contiguous = contiguous && r.FragmentOffset == next
+		measured = measured && (r.SizeBytes == 0 || r.CompressionMeasured)
 		next = r.FragmentOffset + r.SizeBytes
 		storedTotal += r.CompressedSizeBytes
 		bad := r.location == LocationOffline || r.status == TapeStatusDamaged
@@ -181,6 +181,8 @@ func applyFragments(f *FileRecord, frags []fragmentRow) {
 		}
 		damaged = damaged || r.status == TapeStatusDamaged
 	}
+	complete := contiguous && next == f.SizeBytes
+	f.CompressionMeasured = complete && measured
 	f.FragmentCount = len(frags)
 	if len(frags) > 0 {
 		f.StoredSizeBytes = storedTotal
@@ -194,7 +196,7 @@ func applyFragments(f *FileRecord, frags []fragmentRow) {
 		f.UnavailableReason = ReasonDamagedTape
 	case len(f.MissingVolumes) > 0:
 		f.UnavailableReason = ReasonMissingTape
-	case !contiguous || next != f.SizeBytes:
+	case !complete:
 		f.UnavailableReason = ReasonMissingFragments
 	default:
 		f.Available = true
@@ -342,11 +344,15 @@ func (s *Store) DiscardArchiveFragments(ctx context.Context, id string) error {
 		if len(tags) == 0 {
 			return fmt.Errorf("%w: no in-progress fragments for file %s", ErrConflict, id)
 		}
-		if _, err := tx.ExecContext(ctx, `DELETE FROM file_fragments WHERE file_id = ?`, id); err != nil {
-			return fmt.Errorf("discard incomplete archive fragments: %w", err)
-		}
-		return recomputeLive(ctx, tx, tags)
+		return discardFragments(ctx, tx, id, tags)
 	})
+}
+
+func discardFragments(ctx context.Context, tx *sql.Tx, id string, tags []string) error {
+	if _, err := tx.ExecContext(ctx, `DELETE FROM file_fragments WHERE file_id = ?`, id); err != nil {
+		return fmt.Errorf("discard incomplete archive fragments: %w", err)
+	}
+	return recomputeLive(ctx, tx, tags)
 }
 
 // MarkFileStored keeps the live counters already recorded during archiving.
@@ -417,9 +423,8 @@ func markDead(ctx context.Context, tx *sql.Tx, status string, now int64, cond st
 	return int(n), recomputeLive(ctx, tx, tags)
 }
 
-// AddFragment records a newly written fragment: the tape's used_bytes grows
-// by SizeBytes + FragmentOverheadBytes, next_file_number advances past
-// TapeFileNumber, and a blank tape becomes writable.
+// AddFragment records a newly written fragment. A zero CompressedSizeBytes
+// means no measurement is available, so tape counters use the logical size.
 func (s *Store) AddFragment(ctx context.Context, frag FileFragment) (FileFragment, error) {
 	err := s.withTx(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		f, err := getFile(ctx, tx, frag.FileID)
@@ -439,6 +444,7 @@ func (s *Store) AddFragment(ctx context.Context, frag FileFragment) (FileFragmen
 		}
 		return nil
 	})
+	frag.resolveCompressionSize()
 	return frag, err
 }
 
@@ -451,6 +457,12 @@ func checkFragmentTape(ctx context.Context, q querier, poolID, tag string) error
 		return fmt.Errorf("%w: tape %s is not in the file's pool", ErrConflict, tag)
 	}
 	return nil
+}
+
+// Retain measurement provenance before applying the numeric API fallback.
+func (f *FileFragment) resolveCompressionSize() {
+	f.CompressionMeasured = f.CompressedSizeBytes > 0
+	f.CompressedSizeBytes = effectiveFragmentBytes(f.SizeBytes, f.CompressedSizeBytes)
 }
 
 func effectiveFragmentBytes(sizeBytes, compressedSizeBytes int64) int64 {
@@ -477,7 +489,7 @@ func insertFragment(ctx context.Context, tx *sql.Tx, frag FileFragment) (int64, 
 	effectiveBytes := effectiveFragmentBytes(frag.SizeBytes, frag.CompressedSizeBytes)
 	res, err := tx.ExecContext(ctx, `INSERT INTO file_fragments (file_id, fragment_index, volume_tag, tape_file_number, fragment_offset, size_bytes, compressed_size_bytes, fragment_sha256, created_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`, frag.FileID, frag.FragmentIndex, frag.VolumeTag, frag.TapeFileNumber,
-		frag.FragmentOffset, frag.SizeBytes, effectiveBytes, frag.FragmentSHA256, toNanos(frag.CreatedAt))
+		frag.FragmentOffset, frag.SizeBytes, frag.CompressedSizeBytes, frag.FragmentSHA256, toNanos(frag.CreatedAt))
 	if err != nil {
 		return 0, fmt.Errorf("insert fragment: %w", err)
 	}
@@ -657,6 +669,25 @@ func (s *Store) SoftDeleteBatch(ctx context.Context, poolID string, fileIDs, pre
 	return n, err
 }
 
+// PreviewEviction returns the current FIFO candidate without changing the catalog.
+// Pass its volume tag as ExpectedVolumeTag when committing the eviction.
+func (s *Store) PreviewEviction(ctx context.Context, poolID string, opts EvictOptions) (Tape, error) {
+	var t Tape
+	err := s.withTx(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		pool, err := getPool(ctx, tx, poolID)
+		if err != nil {
+			return err
+		}
+		first, err := selectEviction(ctx, tx, pool.ID, opts)
+		if err != nil {
+			return err
+		}
+		t, err = getTape(ctx, tx, first.tag)
+		return err
+	})
+	return t, err
+}
+
 // EvictOldestFilesUntilTapeEmpty evicts the pool's oldest stored files
 // (created_at ASC, id ASC) until an eligible, present, healthy tape has
 // no live files, then resets that tape to blank at the end of pool_seq without
@@ -686,9 +717,16 @@ func (s *Store) EvictOldestFilesUntilTapeEmpty(ctx context.Context, poolID strin
 	return tape, evicted, err
 }
 
-func evictUntilEmpty(ctx context.Context, tx *sql.Tx, poolID string, now int64, opts EvictOptions, evicted *[]FileRecord) (string, error) {
+type evictionCandidate struct {
+	tag        string
+	capacity   int64
+	maxCreated sql.NullInt64
+	maxID      sql.NullString
+}
+
+func evictionCandidates(ctx context.Context, tx *sql.Tx, poolID string, opts EvictOptions) ([]evictionCandidate, error) {
 	if opts.RestrictMedia && len(opts.CompatibleMedia) == 0 {
-		return "", fmt.Errorf("%w: no compatible drive available to recycle a tape", ErrNoEvictableTape)
+		return nil, fmt.Errorf("%w: no compatible drive available to recycle a tape", ErrNoEvictableTape)
 	}
 	conds := []string{
 		`t.pool_id = ?`,
@@ -719,7 +757,7 @@ func evictUntilEmpty(ctx context.Context, tx *sql.Tx, poolID string, now int64, 
 		args = append(args, inArgs...)
 	}
 
-	query := `SELECT t.volume_tag, newest.created_at, newest.id
+	query := `SELECT t.volume_tag, t.capacity_bytes, newest.created_at, newest.id
 		FROM tapes t
 		LEFT JOIN (
 			SELECT ff.volume_tag, f.created_at, f.id,
@@ -729,23 +767,58 @@ func evictUntilEmpty(ctx context.Context, tx *sql.Tx, poolID string, now int64, 
 			WHERE f.pool_id = ? AND f.status = 'stored'
 		) newest ON newest.volume_tag = t.volume_tag AND newest.rn = 1
 		WHERE ` + strings.Join(conds, " AND ") + `
-		ORDER BY (newest.created_at IS NOT NULL) ASC, newest.created_at ASC, newest.id ASC, t.pool_seq ASC
-		LIMIT 1`
-	var tag string
-	var maxCreated sql.NullInt64
-	var maxID sql.NullString
-	err := tx.QueryRowContext(ctx, query, append([]any{poolID}, args...)...).Scan(&tag, &maxCreated, &maxID)
-	if errors.Is(err, sql.ErrNoRows) {
-		return "", fmt.Errorf("%w: no eligible online healthy tape to recycle", ErrNoEvictableTape)
-	}
+		ORDER BY (newest.created_at IS NOT NULL) ASC, newest.created_at ASC, newest.id ASC, t.pool_seq ASC, t.volume_tag ASC`
+	return queryAll(ctx, tx, func(rows *sql.Rows) (evictionCandidate, error) {
+		var c evictionCandidate
+		err := rows.Scan(&c.tag, &c.capacity, &c.maxCreated, &c.maxID)
+		return c, err
+	}, query, append([]any{poolID}, args...)...)
+}
+
+func selectEviction(ctx context.Context, tx *sql.Tx, poolID string, opts EvictOptions) (evictionCandidate, error) {
+	candidates, err := evictionCandidates(ctx, tx, poolID, opts)
 	if err != nil {
-		return "", fmt.Errorf("select evictable tape: %w", err)
+		return evictionCandidate{}, fmt.Errorf("select evictable tapes: %w", err)
 	}
-	if !maxCreated.Valid {
-		return tag, nil
+	if len(candidates) == 0 {
+		return evictionCandidate{}, fmt.Errorf("%w: no eligible online healthy tape to recycle", ErrNoEvictableTape)
+	}
+	first := candidates[0]
+	if opts.ExpectedVolumeTag != "" && first.tag != opts.ExpectedVolumeTag {
+		return evictionCandidate{}, fmt.Errorf("%w: FIFO candidate changed from %s to %s", ErrConflict, opts.ExpectedVolumeTag, first.tag)
+	}
+	if !first.maxCreated.Valid || opts.RemainingBytes == 0 {
+		return first, nil
+	}
+	if opts.RemainingBytes < 0 || opts.BlockSize <= 0 {
+		return evictionCandidate{}, fmt.Errorf("%w: invalid remaining bytes or block size", ErrInvalid)
+	}
+	// Only the last fragment may end with a short block. Every preceding
+	// cartridge must fit at least one whole block after its header.
+	remaining := opts.RemainingBytes
+	for _, c := range candidates {
+		payload := c.capacity - FragmentOverheadBytes
+		if remaining <= payload {
+			return first, nil
+		}
+		if payload < opts.BlockSize {
+			break
+		}
+		remaining -= payload / opts.BlockSize * opts.BlockSize
+	}
+	return evictionCandidate{}, fmt.Errorf("%w: %d remaining bytes exceed native FIFO capacity", ErrNoEvictableTape, opts.RemainingBytes)
+}
+
+func evictUntilEmpty(ctx context.Context, tx *sql.Tx, poolID string, now int64, opts EvictOptions, evicted *[]FileRecord) (string, error) {
+	first, err := selectEviction(ctx, tx, poolID, opts)
+	if err != nil {
+		return "", err
+	}
+	if !first.maxCreated.Valid {
+		return first.tag, nil
 	}
 	cutoffCond := `pool_id = ? AND status = 'stored' AND (created_at < ? OR (created_at = ? AND id <= ?))`
-	cutoffArgs := []any{poolID, maxCreated.Int64, maxCreated.Int64, maxID.String}
+	cutoffArgs := []any{poolID, first.maxCreated.Int64, first.maxCreated.Int64, first.maxID.String}
 	files, err := queryFiles(ctx, tx, `WHERE f.pool_id = ? AND f.status = 'stored' AND (f.created_at < ? OR (f.created_at = ? AND f.id <= ?)) ORDER BY f.created_at, f.id`, cutoffArgs...)
 	if err != nil {
 		return "", err
@@ -761,7 +834,7 @@ func evictUntilEmpty(ctx context.Context, tx *sql.Tx, poolID string, now int64, 
 		files[i].DeletedAt = new(evictedAt)
 	}
 	*evicted = append(*evicted, files...)
-	return tag, nil
+	return first.tag, nil
 }
 
 // ListLiveFragmentsOnTape returns fragments of stored files on the tape in
@@ -861,8 +934,8 @@ func checkPlacements(ctx context.Context, q querier, poolID string, size int64, 
 
 // UpsertScannedFragment imports a fragment header read by scan_tape. Missing
 // pools and files are created (files as stored); unassigned tapes join the
-// header's pool at the end of pool_seq. Existing placements are kept except
-// for empty orphan headers. FinishTapeScan records the physical end of data.
+// header's pool at the end of pool_seq. A complete verified copy supersedes
+// incomplete trial writes. FinishTapeScan records the physical end of data.
 func (s *Store) UpsertScannedFragment(ctx context.Context, sf ScannedFragment) error {
 	if sf.FileID == "" || !tape.IsDataVolumeTag(sf.VolumeTag) {
 		return fmt.Errorf("%w: scanned fragment needs a file id and data volume tag", ErrInvalid)
@@ -887,8 +960,12 @@ func (s *Store) UpsertScannedFragment(ctx context.Context, sf ScannedFragment) e
 		if err != nil {
 			return err
 		}
+		// A retry from BOT can leave an abandoned tail fragment on another
+		// tape. Never splice it into the middle of an existing placement.
 		res, err := tx.ExecContext(ctx, `INSERT INTO file_fragments (file_id, fragment_index, volume_tag, tape_file_number, fragment_offset, size_bytes, fragment_sha256, created_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+			SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8
+			WHERE NOT EXISTS (SELECT 1 FROM file_fragments
+				WHERE file_id = ?1 AND fragment_offset < ?5 AND fragment_offset + size_bytes > ?5)
 			ON CONFLICT(file_id, fragment_offset) DO UPDATE SET
 				fragment_index = excluded.fragment_index,
 				volume_tag = excluded.volume_tag,
@@ -956,6 +1033,10 @@ func ensureScannedFile(ctx context.Context, tx *sql.Tx, poolID, key string, sf S
 		return false, fmt.Errorf("%w: file %s belongs to another pool", ErrConflict, sf.FileID)
 	case err == nil:
 		live := status == FileStatusStored || status == FileStatusArchiving
+		if status == FileStatusStored && emptyTag == "" && sf.FragmentOffset == 0 && sf.SizeBytes == sf.TotalFileSize &&
+			sf.FileSHA256 != "" && sf.FragmentSHA256 == sf.FileSHA256 {
+			return true, discardPartialScan(ctx, tx, sf)
+		}
 		if live && emptyTag != "" && sf.SizeBytes > 0 {
 			// Replacing a legacy empty placement may move it to a different tape.
 			_, err = tx.ExecContext(ctx, `UPDATE tapes SET live_fragments = live_fragments - 1 WHERE volume_tag = ?`, emptyTag)
@@ -985,6 +1066,18 @@ func ensureScannedFile(ctx context.Context, tx *sql.Tx, poolID, key string, sf S
 		return false, fmt.Errorf("insert scanned file: %w", err)
 	}
 	return live, nil
+}
+
+// During catalog recovery a discarded tail can be scanned before a complete
+// retry. Replace only partial coverage of exactly the same file and digest.
+func discardPartialScan(ctx context.Context, tx *sql.Tx, sf ScannedFragment) error {
+	tags, err := fileTapes(ctx, tx, `SELECT f.id FROM files f JOIN file_fragments ff ON ff.file_id = f.id
+		WHERE f.id = ? AND f.sha256 = ? AND f.size_bytes = ?
+		GROUP BY f.id HAVING SUM(ff.size_bytes) < f.size_bytes`, sf.FileID, sf.FileSHA256, sf.TotalFileSize)
+	if err != nil || len(tags) == 0 {
+		return err
+	}
+	return discardFragments(ctx, tx, sf.FileID, tags)
 }
 
 // claimScannedKey chooses one visible version regardless of tape scan order.

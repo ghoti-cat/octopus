@@ -1,8 +1,8 @@
 import type { ChipProps } from '@mui/material/Chip';
 import { ApiError } from '../api/client';
-import type { TapeLocationType, TaskStatus } from '../api/types';
+import type { FileFragment, FileRecord, TapeLocationType, TaskStatus } from '../api/types';
 import type { TranslationKey } from '../i18n/en';
-import { errorMessage } from './format';
+import { errorMessage, formatBytes, isEffectivelyCompressed } from './format';
 
 type TranslateFn = (key: TranslationKey, vars?: Record<string, string | number>) => string;
 
@@ -71,6 +71,25 @@ const LOG_ACTION_KEYS: Record<string, TranslationKey> = {
 function lookupLabel(t: TranslateFn, table: Record<string, TranslationKey>, value: string): string {
   const key = table[value];
   return key ? t(key) : value || '—';
+}
+
+export function formatCompressionSummary(
+  t: TranslateFn,
+  item: FileRecord | FileFragment,
+  view: 'list' | 'detail',
+): string {
+  const fragment = 'fragment_index' in item;
+  const stored = fragment ? item.compressed_size_bytes : item.stored_size_bytes;
+  if (!item.compression_measured || stored === undefined || stored <= 0) {
+    return t(fragment ? 'fragments.unknownSize' : 'files.compressionUnavailable');
+  }
+  if (!isEffectivelyCompressed(item.size_bytes, stored)) {
+    return t('files.noSignificantSavings');
+  }
+  const value = formatBytes(stored);
+  if (fragment) return value;
+  const size = view === 'list' ? t('files.compressedSize', { value }) : value;
+  return `${size} · ${(item.size_bytes / stored).toFixed(2)}x`;
 }
 
 export function formatStrategyLabel(t: TranslateFn, strategy: string): string {

@@ -1156,6 +1156,9 @@ func TestAuditStoreHardening(t *testing.T) {
 	must(s.AddFragment(ctx, FileFragment{FileID: compFile.ID, VolumeTag: "AAA003L6", TapeFileNumber: 0, SizeBytes: 1000, CompressedSizeBytes: 400}))
 	check(t, s.MarkFileStored(ctx, compFile.ID))
 	check(t, s.FinishTapeScan(ctx, "AAA003L6", 1, 1000+FragmentOverheadBytes))
+	if got := must(s.GetFile(ctx, compFile.ID)); got.CompressionMeasured || got.Fragments[0].CompressionMeasured || got.StoredSizeBytes != 1000 {
+		t.Fatalf("compression after scan = %+v", got)
+	}
 	if tp := must(s.GetTape(ctx, "AAA003L6")); tp.DeadBytes != 0 || tp.LiveBytes != 1000 {
 		t.Fatalf("compressed tape after scan = live:%d dead:%d, want live:1000 dead:0", tp.LiveBytes, tp.DeadBytes)
 	}

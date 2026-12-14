@@ -23,7 +23,13 @@ import type { TaskStatus } from '../api/types';
 import { useAuth } from '../auth/context';
 import { useI18n } from '../i18n/context';
 import { useTaskTracker, type TrackedTaskItem } from '../tasks/context';
-import { formatBytes, formatPercent, formatSpeed, isActiveTaskStatus } from '../utils/format';
+import {
+  compareTasksOldestFirst,
+  formatBytes,
+  formatPercent,
+  formatSpeed,
+  isActiveTaskStatus,
+} from '../utils/format';
 import { formatStageLabel, statusPaletteColor } from '../utils/labels';
 import { useTaskDownload } from '../utils/useTaskDownload';
 import { TaskTypeChip } from './StatusChip';
@@ -223,7 +229,10 @@ export function TaskToastStack() {
     return null;
   }
 
-  const hasFinished = items.some((item) => !isActiveTaskStatus(item.task.status));
+  const activeItems = items
+    .filter((item) => isActiveTaskStatus(item.task.status))
+    .sort((a, b) => compareTasksOldestFirst(a.task, b.task));
+  const finishedItems = items.filter((item) => !isActiveTaskStatus(item.task.status));
 
   const handleCancel = async (item: TrackedTaskItem) => {
     try {
@@ -282,7 +291,7 @@ export function TaskToastStack() {
             {t('tracker.dockTitle', { count: items.length })}
           </Typography>
           <Stack direction="row" spacing={0.5} alignItems="center">
-            {hasFinished && (
+            {finishedItems.length > 0 && (
               <Button size="small" onClick={clearCompleted} sx={{ py: 0, minWidth: 0 }}>
                 {t('tracker.clearCompleted')}
               </Button>
@@ -312,7 +321,7 @@ export function TaskToastStack() {
               {downloadError}
             </Alert>
           )}
-          {items.map((item) => (
+          {[...activeItems, ...finishedItems].map((item) => (
             <TaskToastCard
               key={item.id}
               item={item}

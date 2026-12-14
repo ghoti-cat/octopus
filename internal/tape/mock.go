@@ -684,10 +684,15 @@ func (w *mockWriter) Close() error {
 		_ = w.compWriter.Close()
 	}
 	w.drive.lib.mu.Lock()
+	defer w.drive.lib.mu.Unlock()
+	// An open without a successful write does not create a tape file.
+	if w.hostWritten == 0 && w.drive.pending && w.drive.fileNumber == w.fileNumber {
+		w.drive.pending = false
+		return errors.Join(w.f.Close(), os.Remove(w.f.Name()))
+	}
 	w.drive.bytesFromHost += w.hostWritten
 	w.drive.bytesToMedium += w.mediumWritten
 	w.drive.lib.setFileMediumSizeLocked(w.volTag, w.fileNumber, w.mediumWritten)
-	w.drive.lib.mu.Unlock()
 	return w.f.Close()
 }
 

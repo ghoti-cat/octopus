@@ -179,7 +179,7 @@ func (s *dispatchSlots) archiveTargets(tapes []store.ArchiveTape) map[string]sto
 		if targets[t.PoolID].VolumeTag != "" || !s.supports(t.MediaType) {
 			continue
 		}
-		if t.Status == store.TapeStatusBlank || tapeHasWritableRoom(t.Tape, t.Compression) {
+		if t.Status == store.TapeStatusBlank || tapeHasWritableRoom(t.Tape, t.Compression, false) {
 			targets[t.PoolID] = t.Tape
 		}
 	}

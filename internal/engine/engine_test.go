@@ -2,6 +2,7 @@ package engine
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -11,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -38,9 +40,11 @@ type rig struct {
 }
 
 type rigConfig struct {
-	tapes  []string
-	drives int
-	root   string // reuse an existing mock library and staging root
+	tapes     []string
+	drives    int
+	root      string // reuse an existing mock library and staging root
+	capacity  int64
+	blockSize int
 }
 
 func newRig(t *testing.T, cfg rigConfig) *rig {
@@ -60,14 +64,14 @@ func newRig(t *testing.T, cfg rigConfig) *rig {
 		drives = append(drives, tape.MockDriveConfig{ID: fmt.Sprintf("drive-%d", i), ChangerAddress: i})
 	}
 	lib, err := tape.NewMockLibrary(tape.MockConfig{
-		RootDir: filepath.Join(root, "mock"), SlotCount: len(cfg.tapes) + 4, TapeCapacityBytes: testCap,
+		RootDir: filepath.Join(root, "mock"), SlotCount: len(cfg.tapes) + 4, TapeCapacityBytes: cmp.Or(cfg.capacity, testCap),
 		InitialTapes: cfg.tapes, Drives: drives,
 	})
 	if err != nil {
 		t.Fatalf("mock library: %v", err)
 	}
 	eng, err := New(st, lib, lib.Drives(), Options{
-		StagingDir: filepath.Join(root, "staging"), BlockSize: testBlock, RestoreRetention: time.Hour,
+		StagingDir: filepath.Join(root, "staging"), BlockSize: cmp.Or(cfg.blockSize, testBlock), RestoreRetention: time.Hour,
 		ProgressInterval: time.Millisecond, PollInterval: 20 * time.Millisecond,
 	})
 	if err != nil {
@@ -827,50 +831,42 @@ func TestScanTapeSkipsTruncatedHeaderWithoutOffByOne(t *testing.T) {
 }
 
 func TestBlankTapeZeroByteENOSPCAbortsInsteadOfEvictionLoop(t *testing.T) {
-	ctx := t.Context()
-	root := t.TempDir()
-	st, err := store.Open(ctx, filepath.Join(root, "octopus.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = st.Close() })
-	// Tape capacity = exactly 4096 B (fits header only, 0 payload bytes -> n==0 ENOSPC on blank tape).
-	lib, err := tape.NewMockLibrary(tape.MockConfig{
-		RootDir: filepath.Join(root, "mock"), SlotCount: 2, TapeCapacityBytes: tape.HeaderSize,
-		InitialTapes: []string{"OCT001L6"}, Drives: []tape.MockDriveConfig{{ID: "drive-0", ChangerAddress: 0}},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	eng, err := New(st, lib, lib.Drives(), Options{
-		StagingDir: filepath.Join(root, "staging"), BlockSize: testBlock, PollInterval: 20 * time.Millisecond,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := eng.Start(ctx); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(eng.Close)
-	p, err := st.CreatePool(ctx, store.PoolInput{Name: "loop", AutoEvictOldest: true, VolumeTags: []string{"OCT001L6"}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	task, _, err := eng.SubmitArchive(ctx, p.ID, "x.bin", "", bytes.NewReader(testData(100, 1)))
-	if err != nil {
-		t.Fatal(err)
-	}
-	rg := &rig{t: t, ctx: ctx, root: root, st: st, lib: lib, eng: eng}
-	failed := rg.wait(task.ID, store.TaskStatusFailed)
-	if failed.ErrorMessage == "" {
-		t.Fatal("expected failure message on 0-byte blank tape ENOSPC")
-	}
-	// Wait for the worker goroutine to complete finish() (including RecordLog)
-	// before inspecting operation logs; failed tasks must emit a system log.
-	eng.Close()
-	logs, err := st.ListLogs(ctx, store.LogFilter{Status: store.TaskStatusFailed})
-	if err != nil || len(logs) == 0 || logs[0].Action != "task.archive" {
-		t.Fatalf("expected system failure log, got %+v, err=%v", logs, err)
+	const tag = "OCT001L6"
+	for _, tt := range []struct {
+		name           string
+		capacity       int64
+		compressedFIFO bool
+		wantHeader     int64
+	}{
+		{"rejected header", 1, true, 0},
+		{"accepted header only", tape.HeaderSize, false, tape.HeaderSize},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			r := newRig(t, rigConfig{tapes: []string{tag}, drives: 1, capacity: tt.capacity})
+			p, err := r.st.CreatePool(r.ctx, store.PoolInput{
+				Name: "loop", AutoEvictOldest: tt.compressedFIFO, Compression: tt.compressedFIFO, VolumeTags: []string{tag},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			task, file, err := r.eng.SubmitArchive(r.ctx, p.ID, "x.bin", "", bytes.NewReader(testData(100, 1)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			failed := r.wait(task.ID, store.TaskStatusFailed)
+			if !strings.Contains(failed.ErrorMessage, "blank tape "+tag+" hit ENOSPC") || r.file(file.ID).FragmentCount != 0 {
+				t.Fatalf("expected blank tape write failure, got %s", failed.ErrorMessage)
+			}
+			if got := r.tape(tag); got.Status != store.TapeStatusFull || got.UsedBytes != tt.wantHeader || got.LiveBytes != 0 {
+				t.Fatalf("unexpected blank tape counters: %+v", got)
+			}
+			// Wait for RecordLog after the worker sets the terminal status.
+			r.eng.Close()
+			logs, err := r.st.ListLogs(r.ctx, store.LogFilter{Status: store.TaskStatusFailed})
+			if err != nil || len(logs) == 0 || logs[0].Action != "task.archive" {
+				t.Fatalf("expected system failure log, got %+v, err=%v", logs, err)
+			}
+		})
 	}
 }
 

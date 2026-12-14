@@ -19,12 +19,8 @@ import { LoadingSpinner } from '../../components/FeedbackAlert';
 import { MonoBadge } from '../../components/MonoBadge';
 import { AvailabilityBadge } from '../../components/StatusChip';
 import { useI18n } from '../../i18n/context';
-import {
-  formatBytes,
-  formatCompressionSummary,
-  isEffectivelyCompressed,
-  shortHash,
-} from '../../utils/format';
+import { formatBytes, shortHash } from '../../utils/format';
+import { formatCompressionSummary } from '../../utils/labels';
 import { useAsyncQuery } from '../../utils/usePollingQuery';
 
 interface FragmentDrawerProps {
@@ -107,12 +103,7 @@ export function FragmentDrawer({ poolName, fileId, onClose }: FragmentDrawerProp
             {detail.compression && detail.status === 'stored' && (
               <MetaField label={t('fragments.storedSize')}>
                 <Typography variant="body2">
-                  {formatCompressionSummary(
-                    detail.size_bytes,
-                    detail.stored_size_bytes,
-                    (value) => value,
-                    t('files.uncompressed'),
-                  )}
+                  {formatCompressionSummary(t, detail, 'detail')}
                 </Typography>
               </MetaField>
             )}
@@ -183,10 +174,7 @@ export function FragmentDrawer({ poolName, fileId, onClose }: FragmentDrawerProp
                       </TableCell>
                       {detail.compression && (
                         <TableCell sx={{ whiteSpace: 'nowrap' }}>
-                          {isEffectivelyCompressed(frag.size_bytes, frag.compressed_size_bytes) &&
-                          frag.compressed_size_bytes !== undefined
-                            ? formatBytes(frag.compressed_size_bytes)
-                            : t('files.uncompressed')}
+                          {formatCompressionSummary(t, frag, 'detail')}
                         </TableCell>
                       )}
                       <TableCell sx={{ whiteSpace: 'nowrap' }}>

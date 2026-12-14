@@ -64,7 +64,7 @@ const poolDetailFixture = {
   ],
 };
 
-function renderFileCatalog(count: number) {
+function renderFileCatalog(count: number, pool = poolDetailFixture.pool) {
   vi.spyOn(window.navigator, 'language', 'get').mockReturnValue('en-US');
   window.localStorage.setItem(API_KEY_STORAGE_KEY, 'oct_admin');
   const keys = new Set(
@@ -75,7 +75,7 @@ function renderFileCatalog(count: number) {
   vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
     const { pathname, searchParams } = new URL(String(input), 'http://localhost');
     if (pathname.endsWith('/auth/me')) return jsonResponse(adminMe);
-    if (pathname.endsWith('/pools/vm-backups')) return jsonResponse(poolDetailFixture);
+    if (pathname.endsWith('/pools/vm-backups')) return jsonResponse({ ...poolDetailFixture, pool });
     if (pathname.endsWith('/folders/delete')) {
       keys.delete('pve/backup-old');
       return jsonResponse({ deleted_count: 1 });
@@ -112,6 +112,21 @@ function renderFileCatalog(count: number) {
 }
 
 describe('pool detail workflows', () => {
+  it.each([
+    { compression: true, fifo: false, labels: ['HW Compression'] },
+    { compression: false, fifo: true, labels: ['Auto-Evict FIFO'] },
+    { compression: true, fifo: true, labels: ['HW Compression', 'Auto-Evict FIFO'] },
+    { compression: false, fifo: false, labels: [] },
+  ])(
+    'shows only enabled policy badges for compression=$compression and FIFO=$fifo',
+    async ({ compression, fifo, labels }) => {
+      renderFileCatalog(0, { ...poolDetailFixture.pool, compression, auto_evict_oldest: fifo });
+      await screen.findByText(poolDetailFixture.pool.description);
+      const badges = screen.queryAllByText(/^(HW Compression|Auto-Evict FIFO)/);
+      expect(badges.map((badge) => badge.textContent)).toEqual(labels);
+    },
+  );
+
   it('paginates files independently of folders and resets the page on search and navigation', async () => {
     const { requests } = renderFileCatalog(201);
     expect(await screen.findByText('Files 1–50 of 201')).toBeInTheDocument();
@@ -226,7 +241,8 @@ describe('pool detail workflows', () => {
     const folderBtn = await screen.findByRole('button', { name: 'pve/' });
     await user.click(folderBtn);
 
-    expect(await screen.findByText('vm-101.vma.zst')).toBeInTheDocument();
+    const fileName = await screen.findByText('vm-101.vma.zst');
+    expect(fileName.closest('td')).toContainElement(screen.getByText('Fragmented'));
     // Only the "Stored" column header should match (no status chip next to filename).
     expect(screen.getAllByText('Stored')).toHaveLength(1);
     expect(screen.getByText('Unavailable')).toBeInTheDocument();
@@ -534,6 +550,12 @@ describe('pool detail workflows', () => {
     const storedCb = screen.getByLabelText('Select readme.txt');
     const stagingCb = screen.getByLabelText('Select uploading.bin');
     expect(stagingCb).toBeDisabled();
+    expect(screen.queryByRole('columnheader', { name: 'Fragments' })).not.toBeInTheDocument();
+    expect(screen.queryByText('Fragmented')).not.toBeInTheDocument();
+    const columnCount = screen.getAllByRole('columnheader').length;
+    for (const checkbox of [folderCb, storedCb, stagingCb]) {
+      expect(checkbox.closest('tr')?.cells).toHaveLength(columnCount);
+    }
 
     await user.click(folderCb);
     await user.click(storedCb);
@@ -553,72 +575,78 @@ describe('pool detail workflows', () => {
     expect(await screen.findByText('Soft-deleted 2 file(s).')).toBeInTheDocument();
   });
 
-  it('shows Uncompressed for incompressible files (1.00x or equal) and ratio only when > 1.00x', async () => {
+  it('distinguishes measured savings, negligible savings and missing compression stats', async () => {
     vi.spyOn(window.navigator, 'language', 'get').mockReturnValue('en-US');
     window.localStorage.setItem(API_KEY_STORAGE_KEY, 'oct_admin');
+    const base = {
+      pool_id: 'p1',
+      pool_name: 'vm-backups',
+      size_bytes: 10_000,
+      compression: true,
+      compression_measured: true,
+      status: 'stored',
+      available: true,
+      missing_volumes: [],
+      fragment_count: 1,
+      created_at: adminMe.created_at,
+    };
+    const mixed = {
+      ...base,
+      id: 'mixed',
+      object_key: 'mixed.bin',
+      compression_measured: false,
+      fragment_count: 3,
+      size_bytes: 30_000,
+      stored_size_bytes: 25_000,
+    };
+    const files = [
+      { ...base, id: 'compressed', object_key: 'logs.txt', stored_size_bytes: 5_000 },
+      { ...base, id: 'negligible', object_key: 'art.procreate', stored_size_bytes: 9_999 },
+      { ...base, id: 'equal', object_key: 'photo.jpg', stored_size_bytes: 10_000 },
+      {
+        ...base,
+        id: 'off',
+        object_key: 'off.bin',
+        compression: false,
+        compression_measured: false,
+      },
+      mixed,
+    ];
+    const fragments = [5_000, 10_000, 10_000].map((size, index) => ({
+      id: index,
+      fragment_index: index,
+      volume_tag: `OCT00${index + 1}L6`,
+      tape_file_number: 0,
+      fragment_offset: 10_000 * index,
+      size_bytes: 10_000,
+      compressed_size_bytes: size,
+      compression_measured: index !== 2,
+      fragment_sha256: 'abc',
+    }));
 
-    vi.spyOn(globalThis, 'fetch').mockImplementation((input) => {
-      const url = String(input);
-      if (url.endsWith('/api/v1/auth/me')) return Promise.resolve(jsonResponse(adminMe));
-      if (url.endsWith('/api/v1/pools/vm-backups')) {
-        return Promise.resolve(jsonResponse(poolDetailFixture));
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const { pathname } = new URL(String(input), 'http://localhost');
+      if (pathname.endsWith('/auth/me')) return jsonResponse(adminMe);
+      if (pathname.endsWith('/pools/vm-backups')) return jsonResponse(poolDetailFixture);
+      if (pathname.endsWith('/files/mixed')) return jsonResponse({ ...mixed, fragments });
+      if (pathname.endsWith('/files')) {
+        return jsonResponse({ prefix: '', folders: [], files, total: files.length });
       }
-      if (url.includes('/api/v1/pools/vm-backups/files')) {
-        return Promise.resolve(
-          jsonResponse({
-            prefix: '',
-            folders: [],
-            files: [
-              {
-                id: 'f-comp',
-                pool_id: 'p1',
-                pool_name: 'vm-backups',
-                object_key: 'logs.txt',
-                size_bytes: 20_000_000,
-                stored_size_bytes: 10_000_000,
-                sha256: 'aaa',
-                content_type: 'text/plain',
-                compression: true,
-                status: 'stored',
-                available: true,
-                unavailable_reason: '',
-                missing_volumes: [],
-                fragment_count: 1,
-                volume_tags: ['OCT001L6'],
-                created_at: '2026-12-08T00:00:00Z',
-              },
-              {
-                id: 'f-incomp',
-                pool_id: 'p1',
-                pool_name: 'vm-backups',
-                object_key: 'art.procreate',
-                size_bytes: 14_300_068,
-                stored_size_bytes: 14_285_416,
-                sha256: 'bbb',
-                content_type: 'application/octet-stream',
-                compression: true,
-                status: 'stored',
-                available: true,
-                unavailable_reason: '',
-                missing_volumes: [],
-                fragment_count: 1,
-                volume_tags: ['OCT001L6'],
-                created_at: '2026-12-08T00:00:00Z',
-              },
-            ],
-            total: 2,
-          }),
-        );
-      }
-      return Promise.resolve(jsonResponse({}, 404));
+      return jsonResponse({}, 404);
     });
 
     renderApp('/pools/vm-backups');
-
     expect(await screen.findByText('logs.txt')).toBeInTheDocument();
-    expect(screen.getByText(/Compressed .* · 2\.00x/)).toBeInTheDocument();
-    expect(screen.getByText('art.procreate')).toBeInTheDocument();
-    expect(screen.getByText('Uncompressed')).toBeInTheDocument();
-    expect(screen.queryByText(/1\.00x/)).not.toBeInTheDocument();
+    expect(screen.getByText('Compressed 4.9 KiB · 2.00x')).toBeInTheDocument();
+    expect(screen.getAllByText('No significant savings')).toHaveLength(2);
+    expect(screen.getByText('Compression stats unavailable')).toBeInTheDocument();
+    expect(screen.queryByText(/Uncompressed|1\.00x|1\.20x/)).not.toBeInTheDocument();
+
+    await userEvent.setup().click(screen.getByText('mixed.bin'));
+    const table = within(await screen.findByRole('table'));
+    expect(screen.getAllByText('Compression stats unavailable')).toHaveLength(2);
+    expect(table.getByText('4.9 KiB')).toBeInTheDocument();
+    expect(table.getByText('No significant savings')).toBeInTheDocument();
+    expect(table.getByText('Unknown')).toBeInTheDocument();
   });
 });

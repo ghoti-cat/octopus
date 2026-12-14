@@ -3,6 +3,8 @@
 package tape
 
 import (
+	"context"
+	"encoding/binary"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -13,10 +15,9 @@ import (
 )
 
 const (
-	sgIOIoctl        = 0x2285
-	sgDxferFromDev   = -3
-	scsiLogSensePage = 0x32
-	sgTimeoutMs      = 10000
+	sgIOIoctl      = 0x2285
+	sgDxferFromDev = -3
+	sgTimeoutMs    = 10000
 )
 
 // sgIOHdr mirrors struct sg_io_hdr from <scsi/sg.h> on 64-bit and 32-bit Linux.
@@ -45,65 +46,86 @@ type sgIOHdr struct {
 	info           uint32
 }
 
-// resolveSGDevice maps a Linux tape device path (e.g. /dev/nst0 or
-// /dev/tape/by-id/...-nst) to its sibling SCSI generic node (/dev/sgX).
-func resolveSGDevice(tapePath string) (string, error) {
-	resolved, err := filepath.EvalSymlinks(tapePath)
+// CheckSGDevice validates the drive's generic device without opening the tape
+// or issuing SCSI commands. A cartridge need not be loaded.
+func (d *LinuxDrive) CheckSGDevice() error {
+	f, err := openDriveSG(d.cfg.Device)
 	if err != nil {
-		return "", err
+		return err
 	}
-	base := filepath.Base(resolved)
-	base = strings.TrimPrefix(base, "n")
-	// Strip mode suffixes such as st0a, st0l, st0m -> st0.
-	base = strings.TrimRight(base, "alm")
-	if strings.HasPrefix(base, "st") {
-		sgDir := filepath.Join("/sys/class/scsi_tape", base, "device", "scsi_generic")
-		if sg, err := findSGInDir(sgDir); err == nil {
-			return sg, nil
-		}
-	}
+	return f.Close()
+}
+
+func charDeviceID(path string) (string, error) {
 	var st unix.Stat_t
-	if err := unix.Stat(resolved, &st); err != nil {
-		return "", err
+	if err := unix.Stat(path, &st); err != nil {
+		return "", &os.PathError{Op: "stat", Path: path, Err: err}
 	}
-	devID := fmt.Sprintf("%d:%d", unix.Major(uint64(st.Rdev)), unix.Minor(uint64(st.Rdev))) //nolint:unconvert // Rdev width differs across arches
-	sgDir := filepath.Join("/sys/dev/char", devID, "device", "scsi_generic")
-	return findSGInDir(sgDir)
+	if st.Mode&unix.S_IFMT != unix.S_IFCHR {
+		return "", fmt.Errorf("%s is not a character device", path)
+	}
+	return fmt.Sprintf("%d:%d", unix.Major(uint64(st.Rdev)), unix.Minor(uint64(st.Rdev))), nil //nolint:unconvert // Rdev width differs across arches
 }
 
-func findSGInDir(sgDir string) (string, error) {
-	entries, err := os.ReadDir(sgDir)
-	if err != nil {
-		return "", err
-	}
-	for _, entry := range entries {
-		if strings.HasPrefix(entry.Name(), "sg") {
-			return filepath.Join("/dev", entry.Name()), nil
-		}
-	}
-	return "", fmt.Errorf("tape: no scsi_generic device under %s", sgDir)
-}
-
-// readCompressionLogPage32 issues a SCSI LOG SENSE for page 0x32 (Data
-// Compression Log Page) via the drive's sibling /dev/sg* node.
-func readCompressionLogPage32(tapePath string) ([]byte, error) {
-	sgPath, err := resolveSGDevice(tapePath)
+// A by-id path bind-mounted in Docker can be a device node rather than a
+// symlink. Resolve the pairing by device number regardless of its filename.
+func openDriveSG(tapePath string) (*os.File, error) {
+	id, err := charDeviceID(tapePath)
 	if err != nil {
 		return nil, err
 	}
-	f, err := os.OpenFile(sgPath, os.O_RDWR, 0)
+	return openPairedSG(filepath.Join("/sys/dev/char", id, "device", "scsi_generic"), "/dev")
+}
+
+func openPairedSG(sgDir, devDir string) (*os.File, error) {
+	entries, err := os.ReadDir(sgDir)
 	if err != nil {
-		f, err = os.OpenFile(sgPath, os.O_RDONLY, 0)
+		return nil, err
+	}
+	for _, entry := range entries {
+		name := entry.Name()
+		if !strings.HasPrefix(name, "sg") {
+			continue
+		}
+		expected, err := os.ReadFile(filepath.Join(sgDir, name, "dev"))
 		if err != nil {
 			return nil, err
 		}
+		path := filepath.Join(devDir, name)
+		actual, err := charDeviceID(path)
+		if err != nil {
+			return nil, err
+		}
+		if want := strings.TrimSpace(string(expected)); actual != want {
+			return nil, fmt.Errorf("%s is device %s, expected %s", path, actual, want)
+		}
+		return os.OpenFile(path, os.O_RDONLY|unix.O_NONBLOCK, 0)
+	}
+	return nil, fmt.Errorf("no paired /dev/sg* device under %s", sgDir)
+}
+
+// Use one generic SCSI descriptor for all page queries in a sample.
+func readDriveWriteStats(ctx context.Context, tapePath string) (WriteStats, error) {
+	f, err := openDriveSG(tapePath)
+	if err != nil {
+		return WriteStats{}, fmt.Errorf("tape: access SCSI generic device for %s: %w", tapePath, err)
 	}
 	defer func() { _ = f.Close() }()
+	st, err := probeWriteStats(ctx, func(page byte) ([]byte, error) {
+		return readLogPage(f, page)
+	})
+	if err != nil {
+		return WriteStats{}, fmt.Errorf("tape: read write counters from %s: %w", f.Name(), err)
+	}
+	return st, nil
+}
 
-	buf := make([]byte, 256)
+func readLogPage(f *os.File, page byte) ([]byte, error) {
+	buf := make([]byte, 4096)
 	sense := make([]byte, 32)
-	// LOG SENSE: opcode=0x4D, PC=01b (cumulative) | page=0x32 => 0x72, allocLen=256.
-	cdb := [10]byte{0x4D, 0x00, 0x40 | scsiLogSensePage, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00}
+	// LOG SENSE with PC=01b requests cumulative values.
+	cdb := [10]byte{0x4D, 0x00, 0x40 | page}
+	binary.BigEndian.PutUint16(cdb[7:9], uint16(len(buf)))
 	hdr := sgIOHdr{
 		interfaceID:    'S',
 		dxferDirection: sgDxferFromDev,
@@ -119,11 +141,11 @@ func readCompressionLogPage32(tapePath string) ([]byte, error) {
 		return nil, err
 	}
 	if hdr.status != 0 || hdr.hostStatus != 0 || hdr.driverStatus != 0 {
-		return nil, fmt.Errorf("tape: scsi log sense 0x32 failed (status=%d host=%d driver=%d)", hdr.status, hdr.hostStatus, hdr.driverStatus)
+		return nil, fmt.Errorf("SCSI status=%d host=%d driver=%d", hdr.status, hdr.hostStatus, hdr.driverStatus)
 	}
 	n := len(buf) - int(hdr.resid)
 	if n < 4 || n > len(buf) {
-		n = len(buf)
+		return nil, fmt.Errorf("invalid LOG SENSE transfer size %d", n)
 	}
 	return buf[:n], nil
 }
