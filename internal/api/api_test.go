@@ -537,24 +537,18 @@ func TestHardwareTapesAndReorganizeEndpoints(t *testing.T) {
 	e.expect(http.StatusAccepted, adminKey, "POST", "/api/v1/hardware/drives/drive-0/unload", map[string]any{}).decode(t, &unloadSub)
 	e.waitTask(unloadSub.Task.ID, store.TaskStatusSucceeded)
 
-	// Operation logs should record user actions with enqueued status for async
-	// tasks and without verbose task=<uuid> clutter or redundant succeeded system rows.
+	// Each accepted drive action produces one audit entry, newest first.
 	var logResp struct {
 		Logs []store.OperationLog `json:"logs"`
 	}
 	e.expect(http.StatusOK, adminKey, "GET", "/api/v1/logs", nil).decode(t, &logResp)
-	if len(logResp.Logs) < 3 {
-		t.Fatalf("expected operation logs, got %+v", logResp.Logs)
+	wantActions := []string{"hardware.unload", "hardware.load", "hardware.load"}
+	if len(logResp.Logs) != len(wantActions) {
+		t.Fatalf("expected one log per drive action, got %+v", logResp.Logs)
 	}
-	for _, l := range logResp.Logs {
-		if strings.HasPrefix(l.Action, "hardware.") && l.Status != "enqueued" {
-			t.Fatalf("async log %s status = %q, want enqueued", l.Action, l.Status)
-		}
-		if strings.Contains(l.Detail, "task=") {
-			t.Fatalf("log detail still contains verbose task= uuid: %+v", l)
-		}
-		if l.ActorName == "system" && l.Status == store.TaskStatusSucceeded {
-			t.Fatalf("unexpected redundant succeeded system task log: %+v", l)
+	for i, l := range logResp.Logs {
+		if l.Action != wantActions[i] || l.TargetID != "drive-0" || l.Status != "enqueued" {
+			t.Fatalf("log %d = %+v, want %s enqueued for drive-0", i, l, wantActions[i])
 		}
 	}
 

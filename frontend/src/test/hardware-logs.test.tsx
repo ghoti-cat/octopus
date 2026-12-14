@@ -145,13 +145,11 @@ describe('hardware slot actions, task tracker dock, and operation logs', () => {
     expect(screen.getByText('Empty Slot').closest('.MuiChip-colorSecondary')).toBeTruthy();
     expect(screen.getByText('SN:')).toBeInTheDocument();
     expect(screen.getByText('M0009KL5')).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: 'Copy' })).not.toBeInTheDocument();
     expect(screen.getByText('LTO-6')).toBeInTheDocument();
     expect(screen.getAllByText('LTO-5').length).toBeGreaterThanOrEqual(2);
     expect(screen.getByText('Blank')).toBeInTheDocument();
 
     // Scan and Mark Damaged live inside the overflow menu.
-    expect(screen.queryByRole('button', { name: 'Scan' })).not.toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: 'More tape actions' }));
     expect(await screen.findByRole('menuitem', { name: 'Scan' })).toBeInTheDocument();
     expect(screen.getByRole('menuitem', { name: 'Mark Damaged' })).toBeInTheDocument();

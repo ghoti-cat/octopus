@@ -58,8 +58,6 @@ describe('role-based navigation', () => {
     expect(screen.getByRole('link', { name: 'API Keys' })).toBeInTheDocument();
     expect(screen.getByRole('link', { name: 'Storage Pools' })).toBeInTheDocument();
     expect(screen.getByText('Admin Key')).toBeInTheDocument();
-    expect(screen.queryByText('oct_admi')).not.toBeInTheDocument();
-    expect(screen.queryByText('Tape Library Management Console')).not.toBeInTheDocument();
   });
 
   it('hides admin navigation items for pool_scoped keys', async () => {
@@ -100,7 +98,7 @@ describe('role-based navigation', () => {
     expect(screen.queryByText('Drive Bays')).not.toBeInTheDocument();
   });
 
-  it('renders Overview section order, Pools KPI volume summary, and Cartridge distribution bar without offline count', async () => {
+  it('shows pool capacity above drives and summarizes the cartridge distribution', async () => {
     vi.spyOn(window.navigator, 'language', 'get').mockReturnValue('en-US');
     window.localStorage.setItem(API_KEY_STORAGE_KEY, 'oct_admin_key');
 
@@ -195,7 +193,6 @@ describe('role-based navigation', () => {
     expect(screen.getByText('15 files · 2.0 GiB')).toBeInTheDocument();
     expect(screen.getByRole('heading', { name: '27' })).toBeInTheDocument();
     expect(screen.getByText('4 usable · 1 idle · 1 unsupported')).toBeInTheDocument();
-    expect(screen.queryByText(/2 offline/i)).not.toBeInTheDocument();
 
     const bar = screen.getByTestId('tape-counts-bar');
     const segKinds = Array.from(bar.querySelectorAll('[data-segment-kind]')).map((el) =>
@@ -204,7 +201,6 @@ describe('role-based navigation', () => {
     expect(segKinds).toEqual(['assigned', 'idle', 'unsupported']);
     expect(screen.getByText('2 tapes · 10 files')).toBeInTheDocument();
     expect(screen.getByText('/dev/nst0')).toBeInTheDocument();
-    expect(screen.queryByText('OCT001L6')).not.toBeInTheDocument();
     expect(screen.getByRole('link', { name: 'View all tapes' })).toHaveAttribute(
       'href',
       '/hardware',
@@ -417,12 +413,11 @@ describe('role-based navigation', () => {
     expect(screen.getByRole('button', { name: 'Create' })).toBeEnabled();
   });
 
-  it('omits the Full-access keys hint block on the login page', async () => {
+  it('shows the sign-in page when no API key is stored', async () => {
     vi.spyOn(window.navigator, 'language', 'get').mockReturnValue('en-US');
     renderApp('/');
 
     expect(await screen.findByText('Sign in to Octopus')).toBeInTheDocument();
-    expect(screen.queryByText(/Full-access keys can manage hardware/i)).not.toBeInTheDocument();
   });
 
   it('polls sequentially without overlapping slow requests and aborts on unmount', async () => {

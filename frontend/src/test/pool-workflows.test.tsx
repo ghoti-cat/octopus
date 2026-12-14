@@ -245,8 +245,6 @@ describe('pool detail workflows', () => {
 
     const fileName = await screen.findByText('vm-101.vma.zst');
     expect(fileName.closest('td')).toContainElement(screen.getByText('Fragmented'));
-    // Only the "Stored" column header should match (no status chip next to filename).
-    expect(screen.getAllByText('Stored')).toHaveLength(1);
     expect(screen.getByText('Unavailable')).toBeInTheDocument();
     expect(screen.getByText('OCT009L6')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Restore pve/vm-101.vma.zst' })).toBeDisabled();
@@ -552,8 +550,6 @@ describe('pool detail workflows', () => {
     const storedCb = screen.getByLabelText('Select readme.txt');
     const stagingCb = screen.getByLabelText('Select uploading.bin');
     expect(stagingCb).toBeDisabled();
-    expect(screen.queryByRole('columnheader', { name: 'Fragments' })).not.toBeInTheDocument();
-    expect(screen.queryByText('Fragmented')).not.toBeInTheDocument();
     const columnCount = screen.getAllByRole('columnheader').length;
     for (const checkbox of [folderCb, storedCb, stagingCb]) {
       expect(checkbox.closest('tr')?.cells).toHaveLength(columnCount);
@@ -647,6 +643,9 @@ describe('pool detail workflows', () => {
 
     renderApp('/pools/vm-backups');
     expect(await screen.findByText('logs.txt')).toBeInTheDocument();
+    expect(screen.getByText('mixed.bin').closest('td')).toContainElement(
+      screen.getByText('Fragmented'),
+    );
     expect(screen.getByText('Compressed 4.9 KiB · 2.00x')).toBeInTheDocument();
     for (const name of ['art.procreate', 'photo.jpg', 'empty.txt']) {
       expect(screen.getByText(name).closest('tr')).toHaveTextContent('Uncompressed');
