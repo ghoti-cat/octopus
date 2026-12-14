@@ -960,12 +960,8 @@ func (s *Store) UpsertScannedFragment(ctx context.Context, sf ScannedFragment) e
 		if err != nil {
 			return err
 		}
-		// A retry from BOT can leave an abandoned tail fragment on another
-		// tape. Never splice it into the middle of an existing placement.
 		res, err := tx.ExecContext(ctx, `INSERT INTO file_fragments (file_id, fragment_index, volume_tag, tape_file_number, fragment_offset, size_bytes, fragment_sha256, created_at)
-			SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8
-			WHERE NOT EXISTS (SELECT 1 FROM file_fragments
-				WHERE file_id = ?1 AND fragment_offset < ?5 AND fragment_offset + size_bytes > ?5)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?)
 			ON CONFLICT(file_id, fragment_offset) DO UPDATE SET
 				fragment_index = excluded.fragment_index,
 				volume_tag = excluded.volume_tag,
@@ -983,7 +979,13 @@ func (s *Store) UpsertScannedFragment(ctx context.Context, sf ScannedFragment) e
 		if err != nil || n == 0 || !live {
 			return err
 		}
-		return addLiveFragment(ctx, tx, sf.VolumeTag, sf.SizeBytes, 0)
+		if err := addLiveFragment(ctx, tx, sf.VolumeTag, sf.SizeBytes, 0); err != nil {
+			return err
+		}
+		if sf.SizeBytes < sf.TotalFileSize {
+			return discardOverlappingScan(ctx, tx, sf)
+		}
+		return nil
 	})
 }
 
@@ -1024,17 +1026,19 @@ func ensureScannedTape(ctx context.Context, tx *sql.Tx, poolID, tag string, now 
 // ensureScannedFile returns whether this fragment contributes to live data.
 // Known file IDs keep their catalog status, including previously deleted versions.
 func ensureScannedFile(ctx context.Context, tx *sql.Tx, poolID, key string, sf ScannedFragment, now time.Time) (bool, error) {
-	var existingPool, status, emptyTag string
-	err := tx.QueryRowContext(ctx, `SELECT f.pool_id, f.status, COALESCE(ff.volume_tag, '')
+	var existingPool, status, digest, emptyTag string
+	var size int64
+	err := tx.QueryRowContext(ctx, `SELECT f.pool_id, f.status, f.size_bytes, f.sha256, COALESCE(ff.volume_tag, '')
 		FROM files f LEFT JOIN file_fragments ff ON ff.file_id = f.id AND ff.fragment_offset = ? AND ff.size_bytes = 0
-		WHERE f.id = ?`, sf.FragmentOffset, sf.FileID).Scan(&existingPool, &status, &emptyTag)
+		WHERE f.id = ?`, sf.FragmentOffset, sf.FileID).Scan(&existingPool, &status, &size, &digest, &emptyTag)
 	switch {
 	case err == nil && existingPool != poolID:
 		return false, fmt.Errorf("%w: file %s belongs to another pool", ErrConflict, sf.FileID)
+	case err == nil && status == FileStatusStored && (size != sf.TotalFileSize || digest != sf.FileSHA256):
+		return false, fmt.Errorf("%w: scanned size or SHA-256 differs for file %s", ErrConflict, sf.FileID)
 	case err == nil:
 		live := status == FileStatusStored || status == FileStatusArchiving
-		if status == FileStatusStored && emptyTag == "" && sf.FragmentOffset == 0 && sf.SizeBytes == sf.TotalFileSize &&
-			sf.FileSHA256 != "" && sf.FragmentSHA256 == sf.FileSHA256 {
+		if status == FileStatusStored && emptyTag == "" && sf.FileSHA256 != "" {
 			return true, discardPartialScan(ctx, tx, sf)
 		}
 		if live && emptyTag != "" && sf.SizeBytes > 0 {
@@ -1068,16 +1072,46 @@ func ensureScannedFile(ctx context.Context, tx *sql.Tx, poolID, key string, sf S
 	return live, nil
 }
 
-// During catalog recovery a discarded tail can be scanned before a complete
-// retry. Replace only partial coverage of exactly the same file and digest.
-func discardPartialScan(ctx context.Context, tx *sql.Tx, sf ScannedFragment) error {
-	tags, err := fileTapes(ctx, tx, `SELECT f.id FROM files f JOIN file_fragments ff ON ff.file_id = f.id
-		WHERE f.id = ? AND f.sha256 = ? AND f.size_bytes = ?
-		GROUP BY f.id HAVING SUM(ff.size_bytes) < f.size_bytes`, sf.FileID, sf.FileSHA256, sf.TotalFileSize)
-	if err != nil || len(tags) == 0 {
-		return err
+// A file has at most one placement per offset. Follow exact boundaries from
+// zero, even when an abandoned trial crosses a boundary of the final write.
+const scannedCoverage = `WITH RECURSIVE coverage(pos) AS (
+	SELECT 0 FROM files WHERE id = ?1 AND status = 'stored'
+	UNION ALL
+	SELECT pos + ff.size_bytes FROM coverage JOIN file_fragments ff
+		ON ff.file_id = ?1 AND ff.fragment_offset = pos
+	WHERE ff.size_bytes > 0 AND ff.size_bytes <= ?2 - pos
+)`
+
+// Keep all candidates until a chain reaches the end of the file. Removing
+// trial rows changes live counters but leaves the physical bytes in use.
+func discardOverlappingScan(ctx context.Context, tx *sql.Tx, sf ScannedFragment) error {
+	tags, err := queryStrings(ctx, tx, scannedCoverage+`
+		DELETE FROM file_fragments WHERE file_id = ?1
+		AND EXISTS (SELECT 1 FROM coverage WHERE pos = ?2)
+		AND fragment_offset NOT IN (SELECT pos FROM coverage WHERE pos < ?2)
+		RETURNING volume_tag`, sf.FileID, sf.TotalFileSize)
+	if err != nil {
+		return fmt.Errorf("discard overlapping scan fragments: %w", err)
 	}
-	return discardFragments(ctx, tx, sf.FileID, tags)
+	return recomputeLive(ctx, tx, tags)
+}
+
+// A verified whole copy replaces incomplete coverage. At a shared offset keep
+// the longer prefix, regardless of which copy was written at the start of a tape.
+func discardPartialScan(ctx context.Context, tx *sql.Tx, sf ScannedFragment) error {
+	whole := sf.FragmentOffset == 0 && sf.SizeBytes == sf.TotalFileSize && sf.FragmentSHA256 == sf.FileSHA256
+	if !whole && sf.SizeBytes >= sf.TotalFileSize {
+		return nil
+	}
+	tags, err := queryStrings(ctx, tx, scannedCoverage+`
+		DELETE FROM file_fragments WHERE file_id = ?1
+		AND NOT EXISTS (SELECT 1 FROM coverage WHERE pos = ?2)
+		AND (?3 OR (fragment_offset = ?4 AND size_bytes < ?5))
+		RETURNING volume_tag`, sf.FileID, sf.TotalFileSize, whole, sf.FragmentOffset, sf.SizeBytes)
+	if err != nil {
+		return fmt.Errorf("replace partial scan fragments: %w", err)
+	}
+	return recomputeLive(ctx, tx, tags)
 }
 
 // claimScannedKey chooses one visible version regardless of tape scan order.

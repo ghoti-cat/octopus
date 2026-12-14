@@ -117,3 +117,77 @@ func TestScanReplacesLegacyEmptyPlacement(t *testing.T) {
 		t.Fatalf("replacement placement = %+v", tp)
 	}
 }
+
+func TestScanSpannedRetryInAnyOrder(t *testing.T) {
+	// A and B hold a 3 TiB retry. C contains an abandoned trial write.
+	const tib = 1 << 40
+	tags := []string{"AAA001L6", "AAA002L6", "AAA003L6"}
+	for _, trial := range []struct {
+		name   string
+		index  int
+		offset int64
+		atBOT  bool
+	}{
+		{"crosses the final split", 2, 3 * tib / 2, false},
+		{"same start as retry", 0, 0, false},
+		{"shorter copy at start of tape", 0, 0, true},
+	} {
+		pieces := []ScannedFragment{
+			{FragmentIndex: 0, SizeBytes: 2 * tib},
+			{FragmentIndex: 1, FragmentOffset: 2 * tib, SizeBytes: tib},
+			{FragmentIndex: trial.index, FragmentOffset: trial.offset, SizeBytes: tib, TapeFileNumber: 1},
+		}
+		if trial.atBOT {
+			pieces[0].TapeFileNumber, pieces[2].TapeFileNumber = 1, 0
+		}
+		var tapes []DiscoveredTape
+		for i, tag := range tags {
+			sf := &pieces[i]
+			sf.VolumeTag, sf.PoolName, sf.FileID, sf.ObjectKey = tag, "vm", "backup", "backup.bin"
+			sf.TotalFileSize, sf.FileSHA256, sf.Compression = 3*tib, "digest", true
+			tapes = append(tapes, DiscoveredTape{VolumeTag: tag, MediaType: "L6",
+				CapacityBytes: 2_500_000_000_000, LocationType: LocationSlot, LocationAddress: i + 1})
+		}
+		for _, order := range []string{"ABC", "ACB", "BAC", "BCA", "CAB", "CBA"} {
+			t.Run(trial.name+"/"+order, func(t *testing.T) {
+				s := newStore(t)
+				ctx := t.Context()
+				check(t, s.SyncDiscoveredTapes(ctx, tapes))
+				for _, letter := range order {
+					sf := pieces[letter-'A']
+					check(t, s.UpsertScannedFragment(ctx, sf))
+					check(t, s.FinishTapeScan(ctx, sf.VolumeTag, sf.TapeFileNumber+1, sf.SizeBytes+FragmentOverheadBytes))
+				}
+				got := must(s.GetFile(ctx, pieces[0].FileID))
+				if !got.Available || got.FragmentCount != 2 || got.Fragments[0].VolumeTag != tags[0] || got.Fragments[1].VolumeTag != tags[1] {
+					t.Fatalf("restored file = %+v", got)
+				}
+				used := pieces[2].SizeBytes + FragmentOverheadBytes
+				if tp := must(s.GetTape(ctx, tags[2])); tp.UsedBytes != used || tp.DeadBytes != used || tp.LiveBytes != 0 || tp.LogicalLiveBytes != 0 {
+					t.Fatalf("trial tape = %+v", tp)
+				}
+			})
+		}
+	}
+}
+
+func TestScanPreservesCompletePlacements(t *testing.T) {
+	s := newStore(t)
+	ctx := t.Context()
+	const a, b, c = "AAA001L6", "AAA002L6", "AAA003L6"
+	syncSlots(t, s, a, b, c)
+	first := ScannedFragment{PoolName: "vm", FileID: "file", ObjectKey: "backup", VolumeTag: a,
+		SizeBytes: 60, TotalFileSize: 100, FileSHA256: "digest", TapeFileNumber: 1}
+	last := first
+	last.VolumeTag, last.FragmentOffset, last.SizeBytes, last.FragmentIndex = b, 60, 40, 1
+	check(t, s.UpsertScannedFragment(ctx, first))
+	check(t, s.UpsertScannedFragment(ctx, last))
+	trial := first
+	trial.VolumeTag, trial.TapeFileNumber, trial.SizeBytes = c, 0, 80
+	check(t, s.UpsertScannedFragment(ctx, trial))
+	trial.FileSHA256 = "different"
+	wantErr(t, s.UpsertScannedFragment(ctx, trial), ErrConflict)
+	if got := must(s.GetFile(ctx, first.FileID)); !got.Available || got.FragmentCount != 2 || got.Fragments[0].VolumeTag != a {
+		t.Fatalf("complete placements = %+v", got)
+	}
+}
