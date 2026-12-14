@@ -3,6 +3,8 @@ import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import * as apiClient from '../api/client';
 import { API_KEY_STORAGE_KEY } from '../auth/context';
+import { enMessages } from '../i18n/en';
+import { zhMessages } from '../i18n/zh';
 import { jsonResponse, renderApp } from './testUtils';
 
 const adminMe = {
@@ -575,7 +577,7 @@ describe('pool detail workflows', () => {
     expect(await screen.findByText('Soft-deleted 2 file(s).')).toBeInTheDocument();
   });
 
-  it('distinguishes measured savings, negligible savings and missing compression stats', async () => {
+  it('keeps the uncompressed label separate from missing compression stats', async () => {
     vi.spyOn(window.navigator, 'language', 'get').mockReturnValue('en-US');
     window.localStorage.setItem(API_KEY_STORAGE_KEY, 'oct_admin');
     const base = {
@@ -603,6 +605,14 @@ describe('pool detail workflows', () => {
       { ...base, id: 'compressed', object_key: 'logs.txt', stored_size_bytes: 5_000 },
       { ...base, id: 'negligible', object_key: 'art.procreate', stored_size_bytes: 9_999 },
       { ...base, id: 'equal', object_key: 'photo.jpg', stored_size_bytes: 10_000 },
+      {
+        ...base,
+        id: 'empty',
+        object_key: 'empty.txt',
+        size_bytes: 0,
+        stored_size_bytes: 0,
+        compression_measured: false,
+      },
       {
         ...base,
         id: 'off',
@@ -638,15 +648,21 @@ describe('pool detail workflows', () => {
     renderApp('/pools/vm-backups');
     expect(await screen.findByText('logs.txt')).toBeInTheDocument();
     expect(screen.getByText('Compressed 4.9 KiB · 2.00x')).toBeInTheDocument();
-    expect(screen.getAllByText('No significant savings')).toHaveLength(2);
-    expect(screen.getByText('Compression stats unavailable')).toBeInTheDocument();
-    expect(screen.queryByText(/Uncompressed|1\.00x|1\.20x/)).not.toBeInTheDocument();
+    for (const name of ['art.procreate', 'photo.jpg', 'empty.txt']) {
+      expect(screen.getByText(name).closest('tr')).toHaveTextContent('Uncompressed');
+    }
+    expect(screen.getByText('mixed.bin').closest('tr')).toHaveTextContent(
+      'Compression stats unavailable',
+    );
 
-    await userEvent.setup().click(screen.getByText('mixed.bin'));
+    const user = userEvent.setup();
+    await user.click(screen.getByRole('button', { name: enMessages['lang.zh'] }));
+    expect(screen.getAllByText(zhMessages['files.uncompressed'])).toHaveLength(3);
+    await user.click(screen.getByText('mixed.bin'));
     const table = within(await screen.findByRole('table'));
-    expect(screen.getAllByText('Compression stats unavailable')).toHaveLength(2);
+    expect(screen.getAllByText(zhMessages['files.compressionUnavailable'])).toHaveLength(2);
     expect(table.getByText('4.9 KiB')).toBeInTheDocument();
-    expect(table.getByText('No significant savings')).toBeInTheDocument();
-    expect(table.getByText('Unknown')).toBeInTheDocument();
+    expect(table.getByText(zhMessages['files.uncompressed'])).toBeInTheDocument();
+    expect(table.getByText(zhMessages['fragments.unknownSize'])).toBeInTheDocument();
   });
 });

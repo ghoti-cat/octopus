@@ -78,13 +78,14 @@ export function formatCompressionSummary(
   item: FileRecord | FileFragment,
   view: 'list' | 'detail',
 ): string {
+  if (item.size_bytes === 0) return t('files.uncompressed');
   const fragment = 'fragment_index' in item;
   const stored = fragment ? item.compressed_size_bytes : item.stored_size_bytes;
   if (!item.compression_measured || stored === undefined || stored <= 0) {
     return t(fragment ? 'fragments.unknownSize' : 'files.compressionUnavailable');
   }
   if (!isEffectivelyCompressed(item.size_bytes, stored)) {
-    return t('files.noSignificantSavings');
+    return t('files.uncompressed');
   }
   const value = formatBytes(stored);
   if (fragment) return value;

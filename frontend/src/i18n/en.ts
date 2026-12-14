@@ -254,7 +254,7 @@ export const enMessages = {
   'files.col.size': 'Size',
   'files.compressedSize': 'Compressed {{value}}',
   'files.compressionUnavailable': 'Compression stats unavailable',
-  'files.noSignificantSavings': 'No significant savings',
+  'files.uncompressed': 'Uncompressed',
   'files.fragmented': 'Fragmented',
   'files.col.availability': 'Availability',
   'files.col.storedAt': 'Stored',

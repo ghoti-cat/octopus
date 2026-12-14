@@ -248,7 +248,7 @@ export const zhMessages: Record<TranslationKey, string> = {
   'files.col.size': '大小',
   'files.compressedSize': '压缩后{{value}}',
   'files.compressionUnavailable': '压缩统计不可用',
-  'files.noSignificantSavings': '无明显节省',
+  'files.uncompressed': '未压缩',
   'files.fragmented': '分片',
   'files.col.availability': '可用性',
   'files.col.storedAt': '归档时间',
