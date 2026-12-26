@@ -63,6 +63,12 @@ type Options struct {
 	// StartupSyncRetryDelay is the base backoff between initial SyncHardware
 	// retries on transient changer errors (default 1s).
 	StartupSyncRetryDelay time.Duration
+	// HardwareRetryInitial is the initial backoff when the changer or drive is
+	// temporarily busy or not ready (default 5s).
+	HardwareRetryInitial time.Duration
+	// HardwareRetryMax caps exponential backoff while waiting for busy
+	// hardware to become ready (default 30s).
+	HardwareRetryMax time.Duration
 }
 
 // Engine schedules and executes tape tasks.
@@ -77,19 +83,22 @@ type Engine struct {
 	snapshotMu  sync.RWMutex
 	lastChanger *tape.ChangerStatus
 
-	mu             sync.Mutex
-	running        map[string]activeTask
-	queue          dispatchQueue
-	lastLogPrune   time.Time
-	multipartMu    sync.Mutex
-	multipartLocks map[string]*uploadLock
-	wake           chan struct{}
-	wg             sync.WaitGroup
-	taskWg         sync.WaitGroup
-	taskCtx        context.Context
-	stopLoop       context.CancelFunc
-	stopTasks      context.CancelFunc
-	shuttingDown   atomic.Bool
+	mu                   sync.Mutex
+	running              map[string]activeTask
+	queue                dispatchQueue
+	lastLogPrune         time.Time
+	hardwareBusyAttempts int
+	hardwareRetryAt      time.Time
+	dispatchStalled      atomic.Bool
+	multipartMu          sync.Mutex
+	multipartLocks       map[string]*uploadLock
+	wake                 chan struct{}
+	wg                   sync.WaitGroup
+	taskWg               sync.WaitGroup
+	taskCtx              context.Context
+	stopLoop             context.CancelFunc
+	stopTasks            context.CancelFunc
+	shuttingDown         atomic.Bool
 
 	// diskSpaceFn overrides diskSpace in tests.
 	diskSpaceFn func(string) (int64, int64, error)
@@ -107,6 +116,8 @@ func New(st *store.Store, changer tape.Changer, drives []tape.Drive, opts Option
 	opts.ProgressInterval = cmp.Or(max(0, opts.ProgressInterval), 500*time.Millisecond)
 	opts.PollInterval = cmp.Or(max(0, opts.PollInterval), 2*time.Second)
 	opts.StartupSyncRetryDelay = cmp.Or(max(0, opts.StartupSyncRetryDelay), time.Second)
+	opts.HardwareRetryInitial = cmp.Or(max(0, opts.HardwareRetryInitial), 5*time.Second)
+	opts.HardwareRetryMax = max(cmp.Or(max(0, opts.HardwareRetryMax), 30*time.Second), opts.HardwareRetryInitial)
 	for _, dir := range []string{uploadsDir, restoresDir, reorgDir, multipartDir} {
 		if err := os.MkdirAll(filepath.Join(opts.StagingDir, dir), 0o750); err != nil {
 			return nil, fmt.Errorf("engine: create staging dir: %w", err)
@@ -358,6 +369,7 @@ func (e *Engine) DeleteTapeConfirmed(ctx context.Context, tag string) ([]store.F
 
 // Wake nudges the dispatcher to look for queued tasks.
 func (e *Engine) Wake() {
+	e.dispatchStalled.Store(false)
 	select {
 	case e.wake <- struct{}{}:
 	default:
@@ -367,8 +379,27 @@ func (e *Engine) Wake() {
 func (e *Engine) loop(ctx context.Context) {
 	ticker := time.NewTicker(e.opts.PollInterval)
 	defer ticker.Stop()
+	var retryTimer *time.Timer
+	var retryCh <-chan time.Time
+	defer func() {
+		if retryTimer != nil {
+			retryTimer.Stop()
+		}
+	}()
 	for {
-		e.dispatch(ctx)
+		retryIn := e.dispatch(ctx)
+		if retryTimer != nil {
+			retryTimer.Stop()
+			retryCh = nil
+		}
+		if retryIn > 0 {
+			if retryTimer == nil {
+				retryTimer = time.NewTimer(retryIn)
+			} else {
+				retryTimer.Reset(retryIn)
+			}
+			retryCh = retryTimer.C
+		}
 		e.cleanupDownloads(ctx)
 		e.cleanupMultipartUploads(ctx)
 		e.cleanupLogs(ctx)
@@ -376,6 +407,7 @@ func (e *Engine) loop(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-e.wake:
+		case <-retryCh:
 		case <-ticker.C:
 		}
 	}

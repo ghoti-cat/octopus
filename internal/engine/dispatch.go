@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"maps"
 	"slices"
+	"time"
 
 	"github.com/ghoti-cat/octopus/internal/store"
 	"github.com/ghoti-cat/octopus/internal/tape"
@@ -246,33 +247,167 @@ func (s *dispatchSlots) ready(tasks []*store.QueuedTask, targets map[string]stor
 	return ready
 }
 
-func (e *Engine) dispatch(ctx context.Context) {
+func (s *dispatchSlots) hasIdleDrive() bool {
+	if len(s.drives) == 0 {
+		return true
+	}
+	for _, d := range s.drives {
+		id := d.ID()
+		if s.isPresent(id) && s.busy[id] == "" {
+			return true
+		}
+	}
+	return false
+}
+
+func (e *Engine) canDispatchAny(tasks []*store.QueuedTask, slots dispatchSlots) bool {
+	idleDrive := slots.hasIdleDrive() || e.cachedChanger() == nil
+	for _, t := range tasks {
+		if t.Type == store.TaskTypeSyncHardware {
+			return true
+		}
+		if (t.Type == store.TaskTypeArchive || t.Type == store.TaskTypeReorganizePool) && slots.writers[t.PoolID] {
+			continue
+		}
+		if (t.Type == store.TaskTypeLoadTape || t.Type == store.TaskTypeUnloadTape) && slots.busy[t.DriveID] != "" {
+			continue
+		}
+		if idleDrive {
+			return true
+		}
+	}
+	return false
+}
+
+func (e *Engine) syncBeforeDispatch(ctx context.Context) (ready bool, retryIn time.Duration) {
+	now := timeNow()
+	e.mu.Lock()
+	retryAt := e.hardwareRetryAt
+	e.mu.Unlock()
+	if !retryAt.IsZero() && now.Before(retryAt) {
+		return false, retryAt.Sub(now)
+	}
+	if !e.changerMu.TryLock() {
+		// A running task is currently performing a robotic move and will
+		// refresh the catalog and wake the dispatcher when it finishes.
+		return false, 0
+	}
+	_, err := e.refreshLocked(ctx)
+	e.changerMu.Unlock()
+	if err == nil {
+		e.mu.Lock()
+		prevAttempts := e.hardwareBusyAttempts
+		e.hardwareBusyAttempts = 0
+		e.hardwareRetryAt = time.Time{}
+		e.mu.Unlock()
+		if prevAttempts > 0 {
+			slog.Info("hardware ready; resuming task dispatch", "previous_attempts", prevAttempts)
+		}
+		return true, 0
+	}
+	if isHardwareBusy(err) {
+		e.mu.Lock()
+		attempt := e.hardwareBusyAttempts
+		delay := e.hardwareRetryDelay(attempt)
+		e.hardwareBusyAttempts++
+		e.hardwareRetryAt = timeNow().Add(delay)
+		e.mu.Unlock()
+		slog.Warn("hardware busy before dispatch; deferring queued tasks", "attempt", attempt+1, "retry_in", delay, "error", err)
+		return false, delay
+	}
+	if ctx.Err() != nil {
+		return false, 0
+	}
+	e.clearHardwareBusy()
+	slog.Warn("pre-task hardware sync failed", "error", err)
+	return true, 0
+}
+
+func (e *Engine) setQueuedStage(ctx context.Context, taskID, stage string) {
+	_, err := e.store.UpdateTask(context.WithoutCancel(ctx), taskID, func(t *store.Task) error {
+		if t.Status != store.TaskStatusQueued || t.Stage == stage {
+			return nil
+		}
+		t.Stage = stage
+		return nil
+	})
+	if err != nil {
+		slog.Warn("update queued task stage", "task", taskID, "stage", stage, "error", err)
+	}
+}
+
+func (e *Engine) markTasksWaitingHardware(ctx context.Context, tasks []*store.QueuedTask) {
+	for _, t := range tasks {
+		if t.Stage != stageWaitingHardware {
+			e.setQueuedStage(ctx, t.ID, stageWaitingHardware)
+		}
+	}
+}
+
+func (e *Engine) dispatch(ctx context.Context) time.Duration {
 	if e.shuttingDown.Load() {
-		return
+		return 0
 	}
 	// Snapshot before querying SQLite: a worker can still be marked queued
 	// while waiting for its first lease and finish before the query returns.
 	e.mu.Lock()
 	active := maps.Clone(e.running)
+	busyAttempts := e.hardwareBusyAttempts
 	e.mu.Unlock()
 	tasks, err := e.store.ListQueuedTasks(ctx)
 	if err != nil {
 		if ctx.Err() == nil {
 			slog.Error("list queued tasks", "error", err)
 		}
-		return
+		return 0
 	}
+	unstarted := filterUnstarted(tasks, active)
+	if len(unstarted) == 0 {
+		e.clearHardwareBusy()
+		e.queue.discardMissing(nil)
+		return 0
+	}
+	slots := e.snapshotSlots(active)
+	if e.canDispatchAny(unstarted, slots) && (busyAttempts > 0 || !e.dispatchStalled.Load()) {
+		ready, retryIn := e.syncBeforeDispatch(ctx)
+		if !ready {
+			if retryIn > 0 {
+				e.markTasksWaitingHardware(ctx, unstarted)
+			}
+			return retryIn
+		}
+		slots = e.snapshotSlots(active)
+	}
+	if !e.dispatchReady(ctx, unstarted, &slots) && e.canDispatchAny(unstarted, slots) {
+		e.dispatchStalled.Store(true)
+	}
+	return 0
+}
+
+func filterUnstarted(tasks []store.QueuedTask, active map[string]activeTask) []*store.QueuedTask {
+	unstarted := make([]*store.QueuedTask, 0, len(tasks))
+	for i := range tasks {
+		if _, ok := active[tasks[i].ID]; !ok {
+			unstarted = append(unstarted, &tasks[i])
+		}
+	}
+	return unstarted
+}
+
+func (e *Engine) snapshotSlots(active map[string]activeTask) dispatchSlots {
 	slots := dispatchSlots{driveSet: e.sched.dispatchSnapshot(), writers: make(map[string]bool)}
 	slots.trackActive(active)
+	return slots
+}
+
+func (e *Engine) dispatchReady(ctx context.Context, unstarted []*store.QueuedTask, slots *dispatchSlots) bool {
 	var pending []*store.QueuedTask
-	queued := make(map[string]bool, len(tasks))
-	for i := range tasks {
-		t := &tasks[i]
-		if _, ok := active[t.ID]; ok {
-			continue
-		}
+	queued := make(map[string]bool, len(unstarted))
+	startedAny := false
+	for _, t := range unstarted {
 		if t.Type == store.TaskTypeSyncHardware {
 			e.startTask(ctx, t.Task, taskSlot{})
+			startedAny = true
 			continue
 		}
 		pending = append(pending, t)
@@ -287,23 +422,30 @@ func (e *Engine) dispatch(ctx context.Context) {
 			if ctx.Err() == nil {
 				slog.Error("list archive candidates", "error", err)
 			}
-			return
+			return startedAny
 		}
 		targets = slots.archiveTargets(tapes)
 	}
 	for len(pending) > 0 && !e.shuttingDown.Load() {
 		job := e.queue.next(slots.ready(pending, targets))
 		if job == nil {
-			return
+			break
 		}
 		i := slices.Index(pending, job.QueuedTask)
 		pending = slices.Delete(pending, i, i+1)
 		slots.reserve(job.ID, job.taskSlot)
 		e.startTask(ctx, job.Task, job.taskSlot)
+		startedAny = true
 		if job.drive == "" {
-			return
+			break
 		}
 	}
+	for _, t := range pending {
+		if t.Stage == stageWaitingHardware {
+			e.setQueuedStage(ctx, t.ID, "queued")
+		}
+	}
+	return startedAny
 }
 
 func (e *Engine) startTask(ctx context.Context, t store.Task, slot taskSlot) {

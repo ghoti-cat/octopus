@@ -155,7 +155,7 @@ func (e *Engine) streamRestoreFile(
 			return "", err
 		}
 		e.setStage(ctx, task.ID, "reading")
-		if err := e.readFragment(ctx, l.drive, file, f, dst, prog.step()); err != nil {
+		if err := e.readFragment(ctx, task.ID, l.drive, file, f, dst, prog.step()); err != nil {
 			return "", err
 		}
 		written += f.SizeBytes
@@ -178,25 +178,27 @@ func (e *Engine) remountForRestore(
 	begin func(string) error,
 ) (*lease, error) {
 	e.unmount(prev)
-	t, err := e.store.GetTapeSummary(ctx, volumeTag)
-	if err != nil {
-		return nil, err
-	}
 	var onClaimed func() error
 	if firstMount {
 		onClaimed = func() error { return begin("loading_tape") }
 	}
-	return e.mount(ctx, taskID, t, true, onClaimed)
+	return e.mountVolume(ctx, taskID, volumeTag, onClaimed)
 }
 
 // readFragment positions the drive at a fragment and streams its verified
 // payload into dst.
-func (e *Engine) readFragment(ctx context.Context, d tape.Drive, file store.FileRecord, f store.FileFragment, dst io.Writer, onProgress func(int64)) error {
-	if err := d.SeekFile(ctx, f.TapeFileNumber); err != nil {
+func (e *Engine) readFragment(ctx context.Context, taskID string, d tape.Drive, file store.FileRecord, f store.FileFragment, dst io.Writer, onProgress func(int64)) error {
+	if err := e.retryDriveOp(ctx, taskID, "reading", func() error {
+		return d.SeekFile(ctx, f.TapeFileNumber)
+	}); err != nil {
 		return fmt.Errorf("engine: seek %s file %d: %w", f.VolumeTag, f.TapeFileNumber, err)
 	}
-	r, err := d.OpenRead(ctx)
-	if err != nil {
+	var r io.ReadCloser
+	if err := e.retryDriveOp(ctx, taskID, "reading", func() error {
+		var oerr error
+		r, oerr = d.OpenRead(ctx)
+		return oerr
+	}); err != nil {
 		return fmt.Errorf("engine: open %s for read: %w", f.VolumeTag, err)
 	}
 	defer func() { _ = r.Close() }()

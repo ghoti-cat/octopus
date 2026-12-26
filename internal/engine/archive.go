@@ -472,16 +472,17 @@ type fragmentWrite struct {
 
 func (w *spanWriter) prepareWrite(ctx context.Context, t store.Tape, h tape.FragmentHeader) (tape.WriteStats, error) {
 	d := w.lease.drive
-	var err error
-	if t.NextFileNumber == 0 {
-		err = d.Rewind(ctx)
-	} else {
-		err = d.SeekFile(ctx, t.NextFileNumber)
-	}
-	if err != nil {
+	if err := w.e.retryDriveOp(ctx, w.task.ID, "loading_tape", func() error {
+		if t.NextFileNumber == 0 {
+			return d.Rewind(ctx)
+		}
+		return d.SeekFile(ctx, t.NextFileNumber)
+	}); err != nil {
 		return tape.WriteStats{}, fmt.Errorf("engine: position %s at file %d: %w", t.VolumeTag, t.NextFileNumber, err)
 	}
-	if err := d.SetCompression(ctx, h.Compression); err != nil {
+	if err := w.e.retryDriveOp(ctx, w.task.ID, "loading_tape", func() error {
+		return d.SetCompression(ctx, h.Compression)
+	}); err != nil {
 		return tape.WriteStats{}, fmt.Errorf("engine: set compression: %w", err)
 	}
 	beforeStats := sampleDriveWriteStats(ctx, d, h.Compression)
@@ -505,8 +506,12 @@ func (w *spanWriter) writeOne(ctx context.Context, t store.Tape, src io.Reader, 
 		return fragmentWrite{}, err
 	}
 	w.e.setStage(ctx, w.task.ID, "writing")
-	out, err := d.OpenWrite(ctx)
-	if err != nil {
+	var out io.WriteCloser
+	if err := w.e.retryDriveOp(ctx, w.task.ID, "writing", func() error {
+		var oerr error
+		out, oerr = d.OpenWrite(ctx)
+		return oerr
+	}); err != nil {
 		return fragmentWrite{}, fmt.Errorf("engine: open %s for write: %w", t.VolumeTag, err)
 	}
 	var stepFn func(int64)
@@ -550,29 +555,44 @@ func (w *spanWriter) writeOne(ctx context.Context, t store.Tape, src io.Reader, 
 }
 
 // nextTape returns the current destination tape, mounted, re-reading its
-// catalog row so that NextFileNumber reflects committed fragments.
+// catalog row so that NextFileNumber reflects committed fragments. When the
+// library is temporarily busy (and noWait is false), it defers indefinitely
+// and re-syncs hardware before re-selecting the destination tape.
 func (w *spanWriter) nextTape(ctx context.Context, remaining int64, compression bool) (store.Tape, error) {
-	w.eviction = nil
-	var t store.Tape
-	var err error
-	if w.dests != nil {
-		t, err = w.dests.current(ctx, compression, remaining == 0)
-	} else {
-		t, err = w.selectWritableTape(ctx, remaining, compression)
-	}
-	if err != nil {
-		return store.Tape{}, err
-	}
-	if w.lease == nil || w.lease.tag != t.VolumeTag {
-		w.e.unmount(w.lease)
-		w.lease = nil
-		l, err := w.e.mount(ctx, w.task.ID, t, !w.noWait, w.onClaimed)
+	attempt := 0
+	for {
+		w.eviction = nil
+		var t store.Tape
+		var err error
+		if w.dests != nil {
+			t, err = w.dests.current(ctx, compression, remaining == 0)
+		} else {
+			t, err = w.selectWritableTape(ctx, remaining, compression)
+		}
 		if err != nil {
 			return store.Tape{}, err
 		}
-		w.lease = l
+		if w.lease != nil && w.lease.tag == t.VolumeTag {
+			return t, nil
+		}
+		w.e.unmount(w.lease)
+		w.lease = nil
+		l, err := w.e.mount(ctx, w.task.ID, t, !w.noWait, w.onClaimed)
+		if err == nil {
+			w.lease = l
+			return t, nil
+		}
+		if w.noWait || !isHardwareBusy(err) {
+			return store.Tape{}, err
+		}
+		if werr := w.e.waitHardwareRetry(ctx, w.task.ID, attempt, err); werr != nil {
+			return store.Tape{}, werr
+		}
+		attempt++
+		if serr := w.e.syncHardwareUntilReady(ctx, w.task.ID, &attempt); serr != nil {
+			return store.Tape{}, serr
+		}
 	}
-	return t, nil
 }
 
 func tapeHasWritableRoom(t store.Tape, compression, emptyFile bool) bool {

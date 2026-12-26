@@ -1223,3 +1223,105 @@ func TestMockDriveCompressedCapacityAlignedWithWriteStats(t *testing.T) {
 		t.Fatalf("WriteStats = %+v, err=%v", ws, err)
 	}
 }
+
+func TestClassifyTransientToolErrors(t *testing.T) {
+	tests := []struct {
+		name          string
+		stderr        string
+		wantTransient bool
+		wantUnitAttn  bool
+	}{
+		{"not ready becoming ready", "mtx: Request Sense: Sense Key=Not Ready\nAdditional Sense Code = 04\nLogical unit is in process of becoming ready", true, false},
+		{"manual intervention", "mtx: Request Sense: Sense Key=Not Ready: Manual intervention required", true, false},
+		{"door open", "mtx: medium changer door open", true, false},
+		{"magazine missing", "mtx: Medium magazine not accessible", true, false},
+		{"unit attention", "mtx: Request Sense: Sense Key=Unit Attention\nNot ready to ready change, medium may have changed", true, true},
+		{"ie accessed", "Import or export element accessed", true, true},
+		{"resource busy", "cannot open SCSI device '/dev/sg2' - Device or resource busy", true, false},
+		{"reservation conflict", "SCSI status: Reservation Conflict", true, false},
+		{"transport full", "Transport Element 0 is Full", true, false},
+		{"illegal request", "mtx: Request Sense: Sense Key=Illegal Request\nSource Element Address 1 is Empty", false, false},
+		{"missing device", "cannot open SCSI device '/dev/sg9' - No such file or directory", false, false},
+		{"permission denied", "cannot open SCSI device '/dev/sg2' - Permission denied", false, false},
+		{"hardware error", "mtx: Request Sense: Sense Key=Hardware Error", false, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := isTransientToolStderr(tt.stderr); got != tt.wantTransient {
+				t.Fatalf("isTransientToolStderr(%q) = %v, want %v", tt.stderr, got, tt.wantTransient)
+			}
+			if got := isUnitAttentionStderr(tt.stderr); got != tt.wantUnitAttn {
+				t.Fatalf("isUnitAttentionStderr(%q) = %v, want %v", tt.stderr, got, tt.wantUnitAttn)
+			}
+		})
+	}
+}
+
+func TestLinuxChangerUnitAttentionRetryAndBusyError(t *testing.T) {
+	dir := t.TempDir()
+	counterFile := filepath.Join(dir, "count")
+	modeFile := filepath.Join(dir, "mode")
+	script := filepath.Join(dir, "fake-mtx")
+	body := `#!/bin/sh
+mode=$(cat "` + modeFile + `")
+count=0
+if [ -f "` + counterFile + `" ]; then
+  count=$(cat "` + counterFile + `")
+fi
+count=$((count + 1))
+echo "$count" > "` + counterFile + `"
+if [ "$mode" = "ua-once" ] && [ "$count" -eq 1 ]; then
+  echo "mtx: Request Sense: Sense Key=Unit Attention" >&2
+  exit 1
+fi
+if [ "$mode" = "not-ready" ]; then
+  echo "mtx: Request Sense: Sense Key=Not Ready (Manual intervention required)" >&2
+  exit 1
+fi
+if [ "$mode" = "illegal" ]; then
+  echo "mtx: Request Sense: Sense Key=Illegal Request" >&2
+  exit 1
+fi
+cat <<'EOF'
+  Storage Changer /dev/sg2:1 Drives, 2 Slots ( 0 Import/Export )
+Data Transfer Element 0:Empty
+      Storage Element 1:Full :VolumeTag=OCT001L6
+      Storage Element 2:Empty
+EOF
+`
+	if err := os.WriteFile(script, []byte(body), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	ch, err := NewLinuxChanger(LinuxChangerConfig{MtxBinary: script, Device: "/dev/sg2", DefaultCapacity: 1024})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. One-shot Unit Attention clears on immediate retry and succeeds.
+	if err := os.WriteFile(modeFile, []byte("ua-once"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	st, err := ch.Status(t.Context())
+	if err != nil {
+		t.Fatalf("Status with one-shot UA failed: %v", err)
+	}
+	if s := st.Slot(1); s == nil || s.VolumeTag != "OCT001L6" {
+		t.Fatalf("slot 1 = %+v, want OCT001L6", s)
+	}
+
+	// 2. Persistent Not Ready wraps ErrDeviceBusy.
+	if err := os.WriteFile(modeFile, []byte("not-ready"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ch.Status(t.Context()); !errors.Is(err, ErrDeviceBusy) {
+		t.Fatalf("Not Ready error = %v, want ErrDeviceBusy", err)
+	}
+
+	// 3. Permanent Illegal Request does not wrap ErrDeviceBusy.
+	if err := os.WriteFile(modeFile, []byte("illegal"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ch.Status(t.Context()); err == nil || errors.Is(err, ErrDeviceBusy) {
+		t.Fatalf("Illegal Request error = %v, want non-busy error", err)
+	}
+}

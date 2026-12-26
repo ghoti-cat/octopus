@@ -30,18 +30,16 @@ func (e *Engine) SubmitScan(ctx context.Context, volumeTag string) (store.Task, 
 // runScan rewinds the cartridge and reads every tape file header until end of
 // data, upserting the discovered pools, files, and fragments.
 func (e *Engine) runScan(ctx context.Context, task store.Task, begin func(string) error) error {
-	t, err := e.store.GetTapeSummary(ctx, task.TargetVolumeTag)
-	if err != nil {
-		return err
-	}
-	l, err := e.mount(ctx, task.ID, t, true, func() error { return begin("loading_tape") })
+	l, err := e.mountVolume(ctx, task.ID, task.TargetVolumeTag, func() error { return begin("loading_tape") })
 	if err != nil {
 		return err
 	}
 	defer e.unmount(l)
 	d := l.drive
-	if err := d.SeekFile(ctx, 0); err != nil {
-		return fmt.Errorf("engine: rewind %s: %w", t.VolumeTag, err)
+	if err := e.retryDriveOp(ctx, task.ID, "loading_tape", func() error {
+		return d.SeekFile(ctx, 0)
+	}); err != nil {
+		return fmt.Errorf("engine: rewind %s: %w", l.tag, err)
 	}
 	e.setStage(ctx, task.ID, "scanning")
 	prog := e.newProgress(ctx, task.ID, 0)
@@ -59,21 +57,21 @@ func (e *Engine) runScan(ctx context.Context, task store.Task, begin func(string
 			if partial, ok := errors.AsType[*tape.HeaderIOError](err); ok {
 				used += int64(partial.Bytes)
 			}
-			slog.Warn("skipping truncated tape file", "volume", t.VolumeTag, "file", fileNo, "error", err)
+			slog.Warn("skipping truncated tape file", "volume", l.tag, "file", fileNo, "error", err)
 			continue // io.ReadFull hit EOF and already advanced past the filemark
 		}
 		if isHeaderError(err) {
-			slog.Warn("skipping tape file with unreadable header", "volume", t.VolumeTag, "file", fileNo, "error", err)
+			slog.Warn("skipping tape file with unreadable header", "volume", l.tag, "file", fileNo, "error", err)
 			if err := d.ForwardSpaceFiles(ctx, 1); err != nil {
-				return fmt.Errorf("engine: skip %s file %d: %w", t.VolumeTag, fileNo, err)
+				return fmt.Errorf("engine: skip %s file %d: %w", l.tag, fileNo, err)
 			}
 			continue
 		}
 		if err != nil {
-			return fmt.Errorf("engine: scan %s file %d: %w", t.VolumeTag, fileNo, err)
+			return fmt.Errorf("engine: scan %s file %d: %w", l.tag, fileNo, err)
 		}
 		if err := e.store.UpsertScannedFragment(ctx, store.ScannedFragment{
-			PoolName: hdr.PoolName, VolumeTag: t.VolumeTag, TapeFileNumber: fileNo, FileID: hdr.FileID,
+			PoolName: hdr.PoolName, VolumeTag: l.tag, TapeFileNumber: fileNo, FileID: hdr.FileID,
 			ObjectKey: hdr.ObjectKey, ContentType: hdr.ContentType, TotalFileSize: hdr.TotalFileSize,
 			FileSHA256: hdr.FileSHA256, FragmentIndex: hdr.FragmentIndex, FragmentOffset: hdr.FragmentOffset,
 			Compression: hdr.Compression, CreatedAt: hdr.CreatedAt, SizeBytes: n, FragmentSHA256: sum,
@@ -83,7 +81,7 @@ func (e *Engine) runScan(ctx context.Context, task store.Task, begin func(string
 		used += n + tape.HeaderSize
 	}
 	prog.flush()
-	return e.store.FinishTapeScan(ctx, t.VolumeTag, fileNo, used)
+	return e.store.FinishTapeScan(ctx, l.tag, fileNo, used)
 }
 
 func (e *Engine) scanFile(ctx context.Context, d tape.Drive, onProgress func(int64)) (tape.FragmentHeader, int64, string, error) {

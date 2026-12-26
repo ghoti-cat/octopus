@@ -4,15 +4,105 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"slices"
+	"syscall"
 	"time"
 
 	"github.com/ghoti-cat/octopus/internal/store"
 	"github.com/ghoti-cat/octopus/internal/tape"
 )
 
-const postMoveRefreshTimeout = 30 * time.Second
+const (
+	postMoveRefreshTimeout = 30 * time.Second
+	stageWaitingHardware   = "waiting_hardware"
+)
+
+func isHardwareBusy(err error) bool {
+	return errors.Is(err, tape.ErrDeviceBusy) || errors.Is(err, syscall.EBUSY) || errors.Is(err, syscall.EAGAIN)
+}
+
+func (e *Engine) hardwareRetryDelay(attempt int) time.Duration {
+	delay := e.opts.HardwareRetryInitial
+	for range min(attempt, 10) {
+		if delay >= e.opts.HardwareRetryMax {
+			return e.opts.HardwareRetryMax
+		}
+		delay *= 2
+	}
+	return min(delay, e.opts.HardwareRetryMax)
+}
+
+func (e *Engine) resetHardwareRetry() {
+	e.mu.Lock()
+	e.hardwareRetryAt = time.Time{}
+	e.mu.Unlock()
+}
+
+func (e *Engine) clearHardwareBusy() {
+	e.mu.Lock()
+	e.hardwareBusyAttempts = 0
+	e.hardwareRetryAt = time.Time{}
+	e.mu.Unlock()
+}
+
+func (e *Engine) waitHardwareRetry(ctx context.Context, taskID string, attempt int, cause error) error {
+	delay := e.hardwareRetryDelay(attempt)
+	if taskID != "" {
+		e.setStage(ctx, taskID, stageWaitingHardware)
+	}
+	slog.Warn("hardware busy; deferring task", "task", taskID, "attempt", attempt+1, "retry_in", delay, "error", cause)
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+	var shutdownCh <-chan struct{}
+	e.mu.Lock()
+	if e.taskCtx != nil {
+		shutdownCh = e.taskCtx.Done()
+	}
+	e.mu.Unlock()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-shutdownCh:
+		return context.Canceled
+	case <-timer.C:
+		return nil
+	}
+}
+
+func (e *Engine) syncHardwareUntilReady(ctx context.Context, taskID string, attempt *int) error {
+	for {
+		_, err := e.SyncHardware(ctx)
+		if err == nil {
+			return nil
+		}
+		if !isHardwareBusy(err) {
+			return err
+		}
+		if werr := e.waitHardwareRetry(ctx, taskID, *attempt, err); werr != nil {
+			return werr
+		}
+		*attempt++
+	}
+}
+
+func (e *Engine) retryDriveOp(ctx context.Context, taskID, stage string, fn func() error) error {
+	attempt := 0
+	for {
+		err := fn()
+		if err == nil || !isHardwareBusy(err) {
+			return err
+		}
+		if werr := e.waitHardwareRetry(ctx, taskID, attempt, err); werr != nil {
+			return werr
+		}
+		attempt++
+		if taskID != "" && stage != "" {
+			e.setStage(ctx, taskID, stage)
+		}
+	}
+}
 
 // DriveState is the API view of one configured drive.
 type DriveState struct {
@@ -98,6 +188,9 @@ func (e *Engine) refreshAfterMoveLocked(ctx context.Context) error {
 	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), postMoveRefreshTimeout)
 	defer cancel()
 	_, err := e.refreshLocked(rctx)
+	if err == nil {
+		e.Wake()
+	}
 	return err
 }
 
@@ -142,6 +235,8 @@ func (e *Engine) refreshLocked(ctx context.Context) (*tape.ChangerStatus, error)
 	if err != nil {
 		return nil, fmt.Errorf("engine: changer status: %w", err)
 	}
+	prev := e.cachedChanger()
+	busy, _ := e.sched.snapshot()
 	e.cacheChanger(st)
 	var found []store.DiscoveredTape
 	add := func(m tape.MediaInfo, loc string, addr int) {
@@ -173,10 +268,39 @@ func (e *Engine) refreshLocked(ctx context.Context) (*tape.ChangerStatus, error)
 		}
 	}
 	e.syncSchedulerHints(st, true)
+	e.closeChangedIdleDrives(prev, st, busy)
 	if err := e.store.SyncDiscoveredTapes(ctx, found); err != nil {
 		return nil, fmt.Errorf("engine: reconcile tapes: %w", err)
 	}
 	return st, nil
+}
+
+func (e *Engine) closeChangedIdleDrives(prev, cur *tape.ChangerStatus, busy map[string]string) {
+	if prev == nil || cur == nil {
+		return
+	}
+	for _, drv := range e.drives {
+		if busy[drv.ID()] != "" {
+			continue
+		}
+		if loadedVolumeTag(prev, drv.ChangerAddress()) == loadedVolumeTag(cur, drv.ChangerAddress()) {
+			continue
+		}
+		if c, ok := drv.(io.Closer); ok {
+			if err := c.Close(); err != nil {
+				slog.Warn("close idle drive after media change", "drive", drv.ID(), "error", err)
+			} else {
+				slog.Info("closed idle drive session after external media change", "drive", drv.ID())
+			}
+		}
+	}
+}
+
+func loadedVolumeTag(st *tape.ChangerStatus, addr int) string {
+	if el := st.Drive(addr); el != nil && el.Full {
+		return el.VolumeTag
+	}
+	return ""
 }
 
 func (e *Engine) driveStates(st *tape.ChangerStatus) []DriveState {
@@ -244,6 +368,30 @@ func (e *Engine) mount(ctx context.Context, taskID string, t store.Tape, block b
 		task.VolumeTag = t.VolumeTag
 	})
 	return &lease{drive: drive, tag: t.VolumeTag}, nil
+}
+
+// mountVolume mounts volumeTag, deferring indefinitely while the changer or
+// drive reports a transient busy/not-ready condition. If hardware recovery
+// reveals the cartridge was removed, it fails with ErrTapeNotInLibrary.
+func (e *Engine) mountVolume(ctx context.Context, taskID, volumeTag string, onClaimed func() error) (*lease, error) {
+	attempt := 0
+	for {
+		t, err := e.store.GetTapeSummary(ctx, volumeTag)
+		if err != nil {
+			return nil, err
+		}
+		l, err := e.mount(ctx, taskID, t, true, onClaimed)
+		if err == nil || !isHardwareBusy(err) {
+			return l, err
+		}
+		if werr := e.waitHardwareRetry(ctx, taskID, attempt, err); werr != nil {
+			return nil, werr
+		}
+		attempt++
+		if serr := e.syncHardwareUntilReady(ctx, taskID, &attempt); serr != nil {
+			return nil, serr
+		}
+	}
 }
 
 // unmount releases a lease. The cartridge stays in the drive until another
@@ -317,6 +465,7 @@ func (e *Engine) locateLocked(ctx context.Context, volumeTag string, moved *bool
 			return 0, err
 		}
 	}
+	*moved = true
 	return 0, fmt.Errorf("%w: %s", ErrTapeNotInLibrary, volumeTag)
 }
 
@@ -376,18 +525,32 @@ func pickUnloadSlot(st *tape.ChangerStatus, source int) int {
 // SubmitSyncHardware queues an asynchronous sync_hardware task that refreshes
 // the changer element map and reconciles tape locations in SQLite.
 func (e *Engine) SubmitSyncHardware(ctx context.Context) (store.Task, error) {
+	e.resetHardwareRetry()
 	return e.createTask(ctx, store.Task{
 		Type:  store.TaskTypeSyncHardware,
 		Stage: "queued",
 	})
 }
 
-func (e *Engine) runSyncHardware(ctx context.Context, _ store.Task, begin func(string) error) error {
+func (e *Engine) runSyncHardware(ctx context.Context, task store.Task, begin func(string) error) error {
 	if err := begin("syncing_hardware"); err != nil {
 		return err
 	}
-	_, err := e.SyncHardware(ctx)
-	return err
+	attempt := 0
+	for {
+		_, err := e.SyncHardware(ctx)
+		if err == nil {
+			return nil
+		}
+		if !isHardwareBusy(err) {
+			return err
+		}
+		if werr := e.waitHardwareRetry(ctx, task.ID, attempt, err); werr != nil {
+			return werr
+		}
+		attempt++
+		e.setStage(ctx, task.ID, "syncing_hardware")
+	}
 }
 
 // SubmitLoadDrive validates the request and queues an asynchronous load_tape
@@ -492,6 +655,7 @@ func (e *Engine) runDriveTask(
 	if task.TargetVolumeTag != "" {
 		wantTags = append(wantTags, task.TargetVolumeTag)
 	}
+	attempt := 0
 	for {
 		drive, locked, err := e.sched.claimDriveAndTapes(ctx, task.ID, task.DriveID, wantTags...)
 		if err != nil {
@@ -505,6 +669,13 @@ func (e *Engine) runDriveTask(
 		e.sched.releaseDriveAndTapes(drive.ID(), task.ID, locked)
 		if len(retryTags) > 0 {
 			wantTags = retryTags
+			continue
+		}
+		if isHardwareBusy(err) {
+			if werr := e.waitHardwareRetry(ctx, task.ID, attempt, err); werr != nil {
+				return werr
+			}
+			attempt++
 			continue
 		}
 		return err

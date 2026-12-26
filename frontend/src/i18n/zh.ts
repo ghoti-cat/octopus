@@ -83,6 +83,7 @@ export const zhMessages: Record<TranslationKey, string> = {
   'taskStage.verifying': '正在校验文件',
   'taskStage.waiting_for_resources': '等待资源',
   'taskStage.waiting_for_drive': '等待驱动器',
+  'taskStage.waiting_hardware': '等待硬件就绪',
   'taskStage.loading_tape': '正在装带',
   'taskStage.unloading_tape': '正在退带',
   'taskStage.syncing_hardware': '正在同步硬件状态',

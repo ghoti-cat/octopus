@@ -21,6 +21,10 @@ var (
 	ErrDriveFull = errors.New("tape: drive full")
 	// ErrInvalidAddress is returned for unknown slot or drive addresses.
 	ErrInvalidAddress = errors.New("tape: invalid element address")
+	// ErrDeviceBusy is returned when the changer or tape drive is temporarily
+	// busy, not ready (e.g. front panel active, door open, inventorying), or
+	// reporting a SCSI unit attention condition.
+	ErrDeviceBusy = errors.New("tape: device busy or not ready")
 )
 
 // SlotStatus is a changer storage element (including import/export slots).

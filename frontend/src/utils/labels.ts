@@ -19,6 +19,7 @@ const STAGE_KEYS: Record<string, TranslationKey> = {
   verifying: 'taskStage.verifying',
   waiting_for_resources: 'taskStage.waiting_for_resources',
   waiting_for_drive: 'taskStage.waiting_for_drive',
+  waiting_hardware: 'taskStage.waiting_hardware',
   loading_tape: 'taskStage.loading_tape',
   unloading_tape: 'taskStage.unloading_tape',
   syncing_hardware: 'taskStage.syncing_hardware',

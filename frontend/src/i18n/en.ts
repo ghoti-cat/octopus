@@ -81,6 +81,7 @@ export const enMessages = {
   'taskStage.verifying': 'Verifying Checksum',
   'taskStage.waiting_for_resources': 'Waiting for Resources',
   'taskStage.waiting_for_drive': 'Waiting for Drive',
+  'taskStage.waiting_hardware': 'Waiting for Hardware',
   'taskStage.loading_tape': 'Loading Cartridge',
   'taskStage.unloading_tape': 'Unloading Cartridge',
   'taskStage.syncing_hardware': 'Syncing Hardware',

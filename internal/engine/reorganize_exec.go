@@ -150,13 +150,9 @@ func (r *reorg) evacuate(ctx context.Context, tag string, stageFirst bool) error
 	if err != nil {
 		return err
 	}
-	src, err := e.store.GetTape(ctx, tag)
-	if err != nil {
-		return err
-	}
 	e.unmount(r.w.lease)
 	r.w.lease = nil
-	srcLease, err := e.mount(ctx, r.task.ID, src, true, nil)
+	srcLease, err := e.mountVolume(ctx, r.task.ID, tag, nil)
 	if err != nil {
 		return err
 	}
@@ -354,7 +350,7 @@ func (r *reorg) moveDirect(ctx context.Context, srcLease *lease, frags []store.L
 	for len(frags) > 0 {
 		r.e.setStage(ctx, r.task.ID, "streaming_drive_to_drive")
 		err := r.relocate(ctx, frags[0], r.directSource(srcLease, frags[0]), nil)
-		if errors.Is(err, errBusy) || errors.Is(err, errNoDest) {
+		if errors.Is(err, errBusy) || errors.Is(err, errNoDest) || isHardwareBusy(err) {
 			slog.Info("drive-to-drive streaming unavailable, falling back to staging", "task", r.task.ID, "reason", err)
 			return frags, nil
 		}
@@ -372,11 +368,17 @@ func (r *reorg) moveDirect(ctx context.Context, srcLease *lease, frags []store.L
 func (r *reorg) directSource(srcLease *lease, lf store.LiveFragment) payloadSource {
 	return func(ctx context.Context, skip int64) (io.Reader, func(bool) error, error) {
 		d := srcLease.drive
-		if err := d.SeekFile(ctx, lf.Fragment.TapeFileNumber); err != nil {
+		if err := r.e.retryDriveOp(ctx, r.task.ID, "streaming_drive_to_drive", func() error {
+			return d.SeekFile(ctx, lf.Fragment.TapeFileNumber)
+		}); err != nil {
 			return nil, nil, fmt.Errorf("engine: seek %s file %d: %w", lf.Fragment.VolumeTag, lf.Fragment.TapeFileNumber, err)
 		}
-		rc, err := d.OpenRead(ctx)
-		if err != nil {
+		var rc io.ReadCloser
+		if err := r.e.retryDriveOp(ctx, r.task.ID, "streaming_drive_to_drive", func() error {
+			var oerr error
+			rc, oerr = d.OpenRead(ctx)
+			return oerr
+		}); err != nil {
 			return nil, nil, fmt.Errorf("engine: open %s for read: %w", lf.Fragment.VolumeTag, err)
 		}
 		pr, pw := io.Pipe()
@@ -425,7 +427,7 @@ func (r *reorg) stageOne(ctx context.Context, srcLease *lease, lf store.LiveFrag
 			err = cerr
 		}
 	}()
-	if err := r.e.readFragment(ctx, srcLease.drive, lf.File, lf.Fragment, f, nil); err != nil {
+	if err := r.e.readFragment(ctx, r.task.ID, srcLease.drive, lf.File, lf.Fragment, f, nil); err != nil {
 		return err
 	}
 	return f.Sync()

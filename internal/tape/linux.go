@@ -176,6 +176,50 @@ func resolveBinary(name string) string {
 	return name
 }
 
+func isBusyErrno(err error) bool {
+	return errors.Is(err, syscall.EBUSY) || errors.Is(err, syscall.EAGAIN)
+}
+
+func isUnitAttentionStderr(detail string) bool {
+	lower := strings.ToLower(detail)
+	return strings.Contains(lower, "unit attention") ||
+		strings.Contains(lower, "medium may have changed") ||
+		strings.Contains(lower, "import or export element accessed")
+}
+
+func isTransientToolStderr(detail string) bool {
+	if isUnitAttentionStderr(detail) {
+		return true
+	}
+	lower := strings.ToLower(detail)
+	for _, needle := range [...]string{
+		"not ready",
+		"becoming ready",
+		"manual intervention",
+		"door open",
+		"magazine",
+		"device or resource busy",
+		"resource temporarily unavailable",
+		"reservation conflict",
+		"status=busy",
+		"scsi busy",
+		"target busy",
+		"is busy",
+	} {
+		if strings.Contains(lower, needle) {
+			return true
+		}
+	}
+	return strings.Contains(lower, "transport element") && strings.Contains(lower, "full")
+}
+
+func wrapBusy(prefix string, err error) error {
+	if isBusyErrno(err) {
+		return fmt.Errorf("%s: %w: %w", prefix, ErrDeviceBusy, err)
+	}
+	return fmt.Errorf("%s: %w", prefix, err)
+}
+
 func runTool(ctx context.Context, timeout time.Duration, binary string, args ...string) (string, error) {
 	if timeout > 0 {
 		var cancel context.CancelFunc
@@ -187,6 +231,9 @@ func runTool(ctx context.Context, timeout time.Duration, binary string, args ...
 		detail := ""
 		if ee, ok := errors.AsType[*exec.ExitError](err); ok {
 			detail = strings.TrimSpace(string(ee.Stderr))
+		}
+		if isBusyErrno(err) || isTransientToolStderr(detail) {
+			return string(out), fmt.Errorf("tape: %s %s: %w: %w %s", binary, strings.Join(args, " "), ErrDeviceBusy, err, detail)
 		}
 		return string(out), fmt.Errorf("tape: %s %s: %w %s", binary, strings.Join(args, " "), err, detail)
 	}
@@ -225,6 +272,11 @@ func (c *LinuxChanger) mtx(ctx context.Context, args ...string) (string, error) 
 
 func (c *LinuxChanger) statusLocked(ctx context.Context) (*ChangerStatus, error) {
 	out, err := c.mtx(ctx, "status")
+	if err != nil && ctx.Err() == nil && isUnitAttentionStderr(err.Error()) {
+		// External front-panel or mail-slot actions typically trigger a one-shot
+		// SCSI Unit Attention that clears on the first command.
+		out, err = c.mtx(ctx, "status")
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -330,11 +382,11 @@ func (d *LinuxDrive) sessionLocked(needWrite bool) (*os.File, error) {
 		ro = true
 	}
 	if err != nil {
-		return nil, fmt.Errorf("tape: open %s: %w", d.cfg.Device, err)
+		return nil, wrapBusy("tape: open "+d.cfg.Device, err)
 	}
 	if err := mtIoctlOp(f, mtSETBLK, 0); err != nil && !errors.Is(err, syscall.ENOTTY) {
 		_ = f.Close()
-		return nil, fmt.Errorf("tape: set variable block mode on %s: %w", d.cfg.Device, err)
+		return nil, wrapBusy("tape: set variable block mode on "+d.cfg.Device, err)
 	}
 	d.f = f
 	d.readOnly = ro
@@ -405,7 +457,10 @@ func (d *LinuxDrive) opLocked(ctx context.Context, op int16, count int) error {
 		return err
 	}
 	if err != nil {
-		return fmt.Errorf("tape: %s %s: %w", d.cfg.Device, args[0], err)
+		if !d.dirtyWrite.Load() {
+			_ = d.closeLocked()
+		}
+		return wrapBusy(fmt.Sprintf("tape: %s %s", d.cfg.Device, args[0]), err)
 	}
 	if op == mtWEOF || op == mtREW || op == mtOFFL || op == mtFSF || op == mtEOM {
 		d.dirtyWrite.Store(false)
@@ -449,7 +504,7 @@ func (d *LinuxDrive) Status(ctx context.Context) (*DriveStatus, error) {
 	case isNoMedium(err):
 		return &DriveStatus{DoorOpen: true}, nil
 	case err != nil:
-		return nil, fmt.Errorf("tape: %s status: %w", d.cfg.Device, err)
+		return nil, wrapBusy("tape: "+d.cfg.Device+" status", err)
 	default:
 		return st.driveStatus(), nil
 	}
@@ -515,7 +570,7 @@ func (d *LinuxDrive) Offline(ctx context.Context) error {
 			return nil
 		}
 		if err != nil {
-			return fmt.Errorf("tape: open %s: %w", d.cfg.Device, err)
+			return wrapBusy("tape: open "+d.cfg.Device, err)
 		}
 		transient = true
 	}
@@ -534,7 +589,7 @@ func (d *LinuxDrive) Offline(ctx context.Context) error {
 	if isNoMedium(err) {
 		err = nil
 	} else if err != nil {
-		err = fmt.Errorf("tape: %s offline: %w", d.cfg.Device, err)
+		err = wrapBusy("tape: "+d.cfg.Device+" offline", err)
 	}
 	return errors.Join(err, d.closeLocked())
 }
