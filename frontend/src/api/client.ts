@@ -437,11 +437,16 @@ export const api = {
     ),
 
   listTasks: (
-    params: { pool?: string; type?: string; status?: string } = {},
+    params: { pool?: string; type?: string; status?: string; limit?: number } = {},
     signal?: AbortSignal,
   ) =>
     apiRequest<{ tasks: Task[] }>(
-      `/tasks${buildQuery({ pool: params.pool, type: params.type, status: params.status })}`,
+      `/tasks${buildQuery({
+        pool: params.pool,
+        type: params.type,
+        status: params.status,
+        limit: params.limit,
+      })}`,
       { signal },
     ).then((res) => res.tasks),
   getTask: (taskId: string, signal?: AbortSignal) =>

@@ -2,7 +2,6 @@ import { useEffect, useMemo, useState } from 'react';
 import Alert from '@mui/material/Alert';
 import Box from '@mui/material/Box';
 import Checkbox from '@mui/material/Checkbox';
-import Chip from '@mui/material/Chip';
 import FormControlLabel from '@mui/material/FormControlLabel';
 import Stack from '@mui/material/Stack';
 import Table from '@mui/material/Table';
@@ -18,7 +17,8 @@ import { useAsyncQuery } from '../utils/usePollingQuery';
 import { useRetainedValue } from '../utils/useRetainedValue';
 import { LoadingSpinner } from './FeedbackAlert';
 import { ModalDialog } from './ModalDialog';
-import { MonoBadge } from './MonoBadge';
+import { MonoBadge, VolumeTagBadge } from './MonoBadge';
+import { StatusPill } from './StatusChip';
 
 interface ConfirmImpactDialogProps {
   open: boolean;
@@ -121,7 +121,7 @@ export function ConfirmImpactDialog({
               <TableHead>
                 <TableRow>
                   <TableCell>{t('impact.col.objectKey')}</TableCell>
-                  <TableCell>{t('impact.col.size')}</TableCell>
+                  <TableCell align="right">{t('impact.col.size')}</TableCell>
                   <TableCell>{t('impact.col.tapes')}</TableCell>
                 </TableRow>
               </TableHead>
@@ -134,9 +134,9 @@ export function ConfirmImpactDialog({
                         <Stack direction="row" spacing={1} alignItems="center" flexWrap="wrap">
                           <MonoBadge value={file.object_key} />
                           {spanned && (
-                            <Chip
-                              size="small"
-                              color="warning"
+                            <StatusPill
+                              tone="warning"
+                              dot={false}
                               label={t('impact.spannedBadge', {
                                 count: Math.max(file.volume_tags.length, file.fragment_count),
                               })}
@@ -144,13 +144,16 @@ export function ConfirmImpactDialog({
                           )}
                         </Stack>
                       </TableCell>
-                      <TableCell sx={{ whiteSpace: 'nowrap' }}>
+                      <TableCell
+                        align="right"
+                        sx={{ whiteSpace: 'nowrap', fontVariantNumeric: 'tabular-nums' }}
+                      >
                         {formatBytes(file.size_bytes)}
                       </TableCell>
                       <TableCell>
                         <Stack direction="row" spacing={0.5} flexWrap="wrap" useFlexGap>
                           {file.volume_tags.map((tag) => (
-                            <MonoBadge
+                            <VolumeTagBadge
                               key={tag}
                               value={tag}
                               tone={tag === shown.volumeTag ? 'error' : 'neutral'}

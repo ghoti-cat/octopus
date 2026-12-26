@@ -1,4 +1,5 @@
 import { useState, type FormEvent } from 'react';
+import { alpha } from '@mui/material/styles';
 import Alert from '@mui/material/Alert';
 import Box from '@mui/material/Box';
 import Button from '@mui/material/Button';
@@ -9,13 +10,15 @@ import InputAdornment from '@mui/material/InputAdornment';
 import Stack from '@mui/material/Stack';
 import TextField from '@mui/material/TextField';
 import Typography from '@mui/material/Typography';
-import LockOutlinedIcon from '@mui/icons-material/LockOutlined';
+import InfoOutlinedIcon from '@mui/icons-material/InfoOutlined';
+import KeyOutlinedIcon from '@mui/icons-material/KeyOutlined';
 import VisibilityOffOutlinedIcon from '@mui/icons-material/VisibilityOffOutlined';
 import VisibilityOutlinedIcon from '@mui/icons-material/VisibilityOutlined';
 import { ApiError } from '../api/client';
 import { useAuth } from '../auth/context';
 import { TopBar } from '../components/TopBar';
 import { useI18n } from '../i18n/context';
+import { MONO_FONT_FAMILY, getOctopusSurfaces } from '../theme/palette';
 
 export function LoginPage() {
   const { signIn } = useAuth();
@@ -45,11 +48,20 @@ export function LoginPage() {
 
   return (
     <Box
-      sx={{
-        minHeight: '100vh',
-        bgcolor: 'background.default',
-        display: 'flex',
-        flexDirection: 'column',
+      sx={(theme) => {
+        const isDark = theme.palette.mode === 'dark';
+        const gridLine = isDark ? 'rgba(148, 163, 184, 0.045)' : 'rgba(15, 23, 42, 0.035)';
+        return {
+          minHeight: '100vh',
+          bgcolor: 'background.default',
+          backgroundImage: `radial-gradient(circle at 50% 0%, ${alpha(
+            theme.palette.primary.main,
+            isDark ? 0.1 : 0.06,
+          )}, transparent 52%), linear-gradient(${gridLine} 1px, transparent 1px), linear-gradient(90deg, ${gridLine} 1px, transparent 1px)`,
+          backgroundSize: '100% 100%, 32px 32px, 32px 32px',
+          display: 'flex',
+          flexDirection: 'column',
+        };
       }}
     >
       <TopBar />
@@ -63,14 +75,47 @@ export function LoginPage() {
           p: 2,
         }}
       >
-        <Card sx={{ width: '100%', maxWidth: 440 }}>
+        <Card
+          sx={(theme) => ({
+            position: 'relative',
+            overflow: 'hidden',
+            width: '100%',
+            maxWidth: 440,
+            boxShadow: getOctopusSurfaces(theme).floatingShadow,
+            '&::before': {
+              content: '""',
+              position: 'absolute',
+              top: 0,
+              left: 0,
+              right: 0,
+              height: 2,
+              background: `linear-gradient(90deg, ${theme.palette.primary.main}, ${theme.palette.info.main})`,
+            },
+          })}
+        >
           <CardContent sx={{ p: 3.5, '&:last-child': { pb: 3.5 } }}>
             <Stack spacing={2.5}>
-              <Stack direction="row" spacing={1.25} alignItems="center">
-                <LockOutlinedIcon color="primary" />
-                <Box>
+              <Stack direction="row" spacing={1.5} alignItems="center">
+                <Box
+                  sx={(theme) => ({
+                    width: 40,
+                    height: 40,
+                    borderRadius: '8px',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    flexShrink: 0,
+                    border: '1px solid',
+                    borderColor: alpha(theme.palette.primary.main, 0.3),
+                    bgcolor: alpha(theme.palette.primary.main, 0.1),
+                    color: 'primary.main',
+                  })}
+                >
+                  <KeyOutlinedIcon fontSize="small" />
+                </Box>
+                <Box sx={{ minWidth: 0 }}>
                   <Typography variant="h5">{t('auth.title')}</Typography>
-                  <Typography variant="body2" color="text.secondary">
+                  <Typography variant="body2" color="text.secondary" sx={{ mt: 0.25 }}>
                     {t('auth.subtitle')}
                   </Typography>
                 </Box>
@@ -90,6 +135,13 @@ export function LoginPage() {
                     autoFocus
                     disabled={submitting}
                     required
+                    sx={{
+                      '& .MuiInputBase-input': {
+                        fontFamily: MONO_FONT_FAMILY,
+                        fontSize: '0.875rem',
+                        letterSpacing: showKey ? '0.015em' : '0.08em',
+                      },
+                    }}
                     slotProps={{
                       input: {
                         endAdornment: (
@@ -124,9 +176,24 @@ export function LoginPage() {
                 </Stack>
               </Box>
 
-              <Alert severity="info" variant="outlined">
-                <Typography variant="caption">{t('auth.firstBootHint')}</Typography>
-              </Alert>
+              <Box
+                sx={(theme) => ({
+                  p: 1.5,
+                  borderRadius: '6px',
+                  border: '1px solid',
+                  borderColor: getOctopusSurfaces(theme).border,
+                  bgcolor: getOctopusSurfaces(theme).recessed,
+                })}
+              >
+                <Stack direction="row" spacing={1} alignItems="flex-start">
+                  <InfoOutlinedIcon
+                    sx={{ fontSize: 16, color: 'info.main', mt: '2px', flexShrink: 0 }}
+                  />
+                  <Typography variant="caption" color="text.secondary" sx={{ lineHeight: 1.45 }}>
+                    {t('auth.firstBootHint')}
+                  </Typography>
+                </Stack>
+              </Box>
             </Stack>
           </CardContent>
         </Card>

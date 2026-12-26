@@ -2,7 +2,6 @@ import { useState, type ReactNode } from 'react';
 import { NavLink } from 'react-router-dom';
 import { alpha } from '@mui/material/styles';
 import Box from '@mui/material/Box';
-import Chip from '@mui/material/Chip';
 import Divider from '@mui/material/Divider';
 import Drawer from '@mui/material/Drawer';
 import IconButton from '@mui/material/IconButton';
@@ -27,6 +26,10 @@ import { useAuth } from '../auth/context';
 import { useI18n } from '../i18n/context';
 import type { TranslationKey } from '../i18n/en';
 import { useNavigationGuard } from '../navigation/context';
+import { useTaskTracker } from '../tasks/context';
+import { MONO_FONT_FAMILY, getOctopusSurfaces } from '../theme/palette';
+import { isActiveTaskStatus } from '../utils/format';
+import { StatusPill } from './StatusChip';
 import { TaskToastStack } from './TaskToastStack';
 import { BrandHeader, SIDEBAR_BRAND_INSET, TopBar } from './TopBar';
 
@@ -34,32 +37,75 @@ interface NavEntry {
   to: string;
   labelKey: TranslationKey;
   icon: ReactNode;
+  section: 'storage' | 'admin';
   adminOnly?: boolean;
+  showActiveTasksBadge?: boolean;
 }
 
 const NAV_ENTRIES: NavEntry[] = [
-  { to: '/', labelKey: 'nav.overview', icon: <DashboardOutlinedIcon fontSize="small" /> },
-  { to: '/pools', labelKey: 'nav.pools', icon: <FolderCopyOutlinedIcon fontSize="small" /> },
-  { to: '/tasks', labelKey: 'nav.tasks', icon: <SyncAltOutlinedIcon fontSize="small" /> },
+  {
+    to: '/',
+    labelKey: 'nav.overview',
+    icon: <DashboardOutlinedIcon sx={{ fontSize: 18 }} />,
+    section: 'storage',
+  },
+  {
+    to: '/pools',
+    labelKey: 'nav.pools',
+    icon: <FolderCopyOutlinedIcon sx={{ fontSize: 18 }} />,
+    section: 'storage',
+  },
+  {
+    to: '/tasks',
+    labelKey: 'nav.tasks',
+    icon: <SyncAltOutlinedIcon sx={{ fontSize: 18 }} />,
+    section: 'storage',
+    showActiveTasksBadge: true,
+  },
   {
     to: '/hardware',
     labelKey: 'nav.hardware',
-    icon: <MemoryOutlinedIcon fontSize="small" />,
+    icon: <MemoryOutlinedIcon sx={{ fontSize: 18 }} />,
+    section: 'admin',
     adminOnly: true,
   },
   {
     to: '/logs',
     labelKey: 'nav.logs',
-    icon: <HistoryOutlinedIcon fontSize="small" />,
+    icon: <HistoryOutlinedIcon sx={{ fontSize: 18 }} />,
+    section: 'admin',
     adminOnly: true,
   },
   {
     to: '/keys',
     labelKey: 'nav.keys',
-    icon: <KeyOutlinedIcon fontSize="small" />,
+    icon: <KeyOutlinedIcon sx={{ fontSize: 18 }} />,
+    section: 'admin',
     adminOnly: true,
   },
 ];
+
+function NavSectionHeader({ label }: { label: string }) {
+  return (
+    <Typography
+      variant="caption"
+      color="text.disabled"
+      sx={{
+        display: 'block',
+        px: 1.25,
+        pt: 1.25,
+        pb: 0.5,
+        fontSize: '0.675rem',
+        fontWeight: 700,
+        letterSpacing: '0.06em',
+        textTransform: 'uppercase',
+        userSelect: 'none',
+      }}
+    >
+      {label}
+    </Typography>
+  );
+}
 
 function SidebarNav({
   showBrand = false,
@@ -70,18 +116,101 @@ function SidebarNav({
 }) {
   const { t } = useI18n();
   const { isFullAccess, me } = useAuth();
+  const { items } = useTaskTracker();
 
-  const visibleEntries = NAV_ENTRIES.filter((item) => !item.adminOnly || isFullAccess);
+  const activeTaskCount = items.filter((item) => isActiveTaskStatus(item.task.status)).length;
+  const storageEntries = NAV_ENTRIES.filter((item) => item.section === 'storage');
+  const adminEntries = isFullAccess ? NAV_ENTRIES.filter((item) => item.section === 'admin') : [];
+
+  const renderEntry = (item: NavEntry) => (
+    <ListItemButton
+      key={item.to}
+      component={NavLink}
+      to={item.to}
+      end={item.to === '/'}
+      onClick={onNavigate}
+      sx={(theme) => ({
+        position: 'relative',
+        borderRadius: '6px',
+        minHeight: 36,
+        py: 0.625,
+        px: 1.25,
+        mb: 0.375,
+        color: 'text.secondary',
+        '& .MuiListItemIcon-root': { color: 'text.secondary' },
+        '& .MuiListItemText-primary': { fontWeight: 500, fontSize: '0.84375rem' },
+        '&.active': {
+          bgcolor: alpha(theme.palette.primary.main, theme.palette.mode === 'dark' ? 0.14 : 0.09),
+          color: theme.palette.mode === 'dark' ? '#f8fafc' : theme.palette.primary.dark,
+          '& .MuiListItemIcon-root': { color: theme.palette.primary.main },
+          '& .MuiListItemText-primary': { fontWeight: 600 },
+          '&::before': {
+            content: '""',
+            position: 'absolute',
+            left: 0,
+            top: 7,
+            bottom: 7,
+            width: 3,
+            borderRadius: '0 2px 2px 0',
+            bgcolor: theme.palette.primary.main,
+          },
+          '&:hover': {
+            bgcolor: alpha(theme.palette.primary.main, theme.palette.mode === 'dark' ? 0.2 : 0.13),
+          },
+        },
+      })}
+    >
+      <ListItemIcon sx={{ minWidth: 28 }}>{item.icon}</ListItemIcon>
+      <ListItemText primary={t(item.labelKey)} />
+      {item.showActiveTasksBadge && activeTaskCount > 0 && (
+        <Box
+          component="span"
+          aria-hidden="true"
+          data-testid="nav-active-tasks-badge"
+          sx={(theme) => ({
+            display: 'inline-flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            minWidth: 20,
+            height: 18,
+            px: 0.625,
+            ml: 0.75,
+            borderRadius: '99px',
+            bgcolor: alpha(theme.palette.info.main, theme.palette.mode === 'dark' ? 0.2 : 0.12),
+            border: '1px solid',
+            borderColor: alpha(theme.palette.info.main, 0.35),
+            color:
+              theme.palette.mode === 'dark' ? theme.palette.info.light : theme.palette.info.dark,
+            fontFamily: MONO_FONT_FAMILY,
+            fontVariantNumeric: 'tabular-nums',
+            fontSize: '0.6875rem',
+            fontWeight: 700,
+            lineHeight: 1,
+          })}
+        >
+          {activeTaskCount}
+        </Box>
+      )}
+    </ListItemButton>
+  );
 
   return (
-    <Box sx={{ display: 'flex', flexDirection: 'column', height: '100%', width: 248 }}>
+    <Box
+      sx={(theme) => ({
+        display: 'flex',
+        flexDirection: 'column',
+        height: '100%',
+        width: 240,
+        bgcolor: getOctopusSurfaces(theme).chrome,
+      })}
+    >
       {showBrand && (
         <>
           <Box
             sx={{
               pl: SIDEBAR_BRAND_INSET,
-              pr: 2.5,
-              height: 56,
+              pr: 2,
+              height: 52,
               display: 'flex',
               alignItems: 'center',
             }}
@@ -91,50 +220,53 @@ function SidebarNav({
           <Divider />
         </>
       )}
-      <List sx={{ px: 1.25, py: 1.5, flex: 1, overflowY: 'auto' }}>
-        {visibleEntries.map((item) => (
-          <ListItemButton
-            key={item.to}
-            component={NavLink}
-            to={item.to}
-            end={item.to === '/'}
-            onClick={onNavigate}
-            sx={(theme) => ({
-              borderRadius: 1.5,
-              mb: 0.5,
-              borderLeft: '3px solid transparent',
-              '& .MuiListItemText-primary': { fontWeight: 500 },
-              '&.active': {
-                bgcolor: alpha(theme.palette.primary.main, 0.14),
-                color: theme.palette.primary.main,
-                borderLeftColor: theme.palette.primary.main,
-                '& .MuiListItemIcon-root': { color: 'inherit' },
-                '& .MuiListItemText-primary': { fontWeight: 600 },
-                '&:hover': { bgcolor: alpha(theme.palette.primary.main, 0.22) },
-              },
-            })}
-          >
-            <ListItemIcon sx={{ minWidth: 27 }}>{item.icon}</ListItemIcon>
-            <ListItemText
-              primary={t(item.labelKey)}
-              primaryTypographyProps={{ variant: 'body2' }}
-            />
-          </ListItemButton>
-        ))}
+
+      <List sx={{ px: 1.25, py: 1, flex: 1, overflowY: 'auto' }}>
+        <NavSectionHeader label={t('nav.section.storage')} />
+        {storageEntries.map(renderEntry)}
+
+        {adminEntries.length > 0 && (
+          <>
+            <Box sx={{ mt: 1 }} />
+            <NavSectionHeader label={t('nav.section.admin')} />
+            {adminEntries.map(renderEntry)}
+          </>
+        )}
       </List>
+
       {me && (
-        <Box sx={{ px: 2, py: 1.5, borderTop: 1, borderColor: 'divider' }}>
+        <Box
+          sx={(theme) => ({
+            px: 1.5,
+            py: 1.25,
+            borderTop: 1,
+            borderColor: 'divider',
+            bgcolor: getOctopusSurfaces(theme).recessed,
+          })}
+        >
           <Stack direction="row" spacing={1} alignItems="center" justifyContent="space-between">
-            <Stack direction="row" spacing={0.5} alignItems="center" sx={{ minWidth: 0, flex: 1 }}>
-              <PersonOutlineIcon fontSize="small" color="action" sx={{ flexShrink: 0 }} />
-              <Typography variant="body2" fontWeight={600} noWrap title={me.name}>
-                {me.name}
-              </Typography>
+            <Stack direction="row" spacing={0.75} alignItems="center" sx={{ minWidth: 0, flex: 1 }}>
+              <PersonOutlineIcon sx={{ fontSize: 17, color: 'text.secondary', flexShrink: 0 }} />
+              <Box sx={{ minWidth: 0 }}>
+                <Typography variant="body2" fontWeight={600} noWrap title={me.name}>
+                  {me.name}
+                </Typography>
+                {me.key_prefix && (
+                  <Typography
+                    variant="caption"
+                    color="text.disabled"
+                    display="block"
+                    noWrap
+                    sx={{ fontFamily: MONO_FONT_FAMILY, fontSize: '0.68rem', lineHeight: 1.2 }}
+                  >
+                    {me.key_prefix}…
+                  </Typography>
+                )}
+              </Box>
             </Stack>
-            <Chip
-              size="small"
-              color={isFullAccess ? 'primary' : 'default'}
-              variant="outlined"
+            <StatusPill
+              tone={isFullAccess ? 'primary' : 'neutral'}
+              dot={false}
               label={isFullAccess ? t('auth.roleFull') : t('auth.roleScoped')}
               sx={{ flexShrink: 0 }}
             />
@@ -168,7 +300,7 @@ export function AppShell({ children }: { children: ReactNode }) {
             onClick={() => setDrawerOpen(true)}
             sx={{ display: { xs: 'inline-flex', md: 'none' } }}
           >
-            <MenuIcon />
+            <MenuIcon fontSize="small" />
           </IconButton>
         }
         trailing={
@@ -178,9 +310,15 @@ export function AppShell({ children }: { children: ReactNode }) {
               onClick={() => confirmNavigation(signOut)}
               aria-label={t('auth.signOut')}
               color="inherit"
-              sx={{ width: 32, height: 32 }}
+              sx={(theme) => ({
+                width: 28,
+                height: 28,
+                borderRadius: '6px',
+                border: '1px solid',
+                borderColor: getOctopusSurfaces(theme).border,
+              })}
             >
-              <LogoutIcon fontSize="small" />
+              <LogoutIcon sx={{ fontSize: 16 }} />
             </IconButton>
           </Tooltip>
         }
@@ -189,14 +327,15 @@ export function AppShell({ children }: { children: ReactNode }) {
       <Box sx={{ display: 'flex', flex: 1, minWidth: 0 }}>
         <Paper
           square
-          sx={{
+          sx={(theme) => ({
             display: { xs: 'none', md: 'block' },
             borderRight: 1,
             borderColor: 'divider',
+            bgcolor: getOctopusSurfaces(theme).chrome,
             flexShrink: 0,
-          }}
+          })}
         >
-          <Box sx={{ position: 'sticky', top: 56, height: 'calc(100vh - 56px)' }}>
+          <Box sx={{ position: 'sticky', top: 52, height: 'calc(100vh - 52px)' }}>
             <SidebarNav />
           </Box>
         </Paper>
@@ -215,7 +354,7 @@ export function AppShell({ children }: { children: ReactNode }) {
             p: { xs: 2, md: 3 },
             flex: 1,
             minWidth: 0,
-            maxWidth: 1440,
+            maxWidth: 1480,
             width: '100%',
             mx: 'auto',
           }}

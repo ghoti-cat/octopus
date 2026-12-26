@@ -14,9 +14,14 @@ interface AsyncQueryResult<T> {
   reload: () => void;
 }
 
+function isDocumentHidden(): boolean {
+  return typeof document !== 'undefined' && document.visibilityState === 'hidden';
+}
+
 /**
  * Runs an async fetcher (optionally polling sequentially at `intervalMs`),
- * aborting in-flight requests on unmount, dependency change, or manual reload.
+ * pausing background polls while the tab is hidden and aborting in-flight
+ * requests on unmount, dependency change, or manual reload.
  */
 export function usePollingQuery<T>(
   fetcher: (signal: AbortSignal) => Promise<T>,
@@ -36,7 +41,9 @@ export function usePollingQuery<T>(
       return undefined;
     }
 
+    const isPolling = intervalMs !== undefined && intervalMs > 0;
     let disposed = false;
+    let inFlight = false;
     let timerId: number | null = null;
     let controller: AbortController | null = null;
 
@@ -48,7 +55,7 @@ export function usePollingQuery<T>(
     };
 
     const scheduleNext = () => {
-      if (intervalMs !== undefined && intervalMs > 0) {
+      if (isPolling && !isDocumentHidden()) {
         timerId = window.setTimeout(poll, intervalMs);
       }
     };
@@ -59,6 +66,7 @@ export function usePollingQuery<T>(
       controller?.abort();
       const current = new AbortController();
       controller = current;
+      inFlight = true;
       if (manual) {
         setLoading(true);
       }
@@ -73,6 +81,9 @@ export function usePollingQuery<T>(
           setError(errorMessage(err));
         }
       } finally {
+        if (controller === current) {
+          inFlight = false;
+        }
         if (!disposed && !current.signal.aborted) {
           setLoading(false);
           scheduleNext();
@@ -82,6 +93,19 @@ export function usePollingQuery<T>(
 
     function poll() {
       void run(false);
+    }
+
+    const handleVisibilityChange = () => {
+      if (disposed || !isPolling) return;
+      if (isDocumentHidden()) {
+        clearTimer();
+      } else if (!inFlight) {
+        poll();
+      }
+    };
+
+    if (isPolling && typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', handleVisibilityChange);
     }
 
     runRef.current = (manual: boolean) => {
@@ -97,6 +121,9 @@ export function usePollingQuery<T>(
     return () => {
       disposed = true;
       runRef.current = null;
+      if (isPolling && typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', handleVisibilityChange);
+      }
       clearTimer();
       controller?.abort();
     };

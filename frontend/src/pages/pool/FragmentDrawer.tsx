@@ -1,7 +1,6 @@
 import { useCallback, type ReactNode } from 'react';
 import Alert from '@mui/material/Alert';
 import Box from '@mui/material/Box';
-import Chip from '@mui/material/Chip';
 import Divider from '@mui/material/Divider';
 import Drawer from '@mui/material/Drawer';
 import IconButton from '@mui/material/IconButton';
@@ -16,9 +15,10 @@ import Typography from '@mui/material/Typography';
 import CloseIcon from '@mui/icons-material/Close';
 import { api } from '../../api/client';
 import { LoadingSpinner } from '../../components/FeedbackAlert';
-import { MonoBadge } from '../../components/MonoBadge';
+import { MonoBadge, VolumeTagBadge } from '../../components/MonoBadge';
 import { AvailabilityBadge } from '../../components/StatusChip';
 import { useI18n } from '../../i18n/context';
+import { MONO_FONT_FAMILY } from '../../theme/palette';
 import { formatBytes, shortHash } from '../../utils/format';
 import { formatCompressionSummary } from '../../utils/labels';
 import { useAsyncQuery } from '../../utils/usePollingQuery';
@@ -98,11 +98,13 @@ export function FragmentDrawer({ poolName, fileId, onClose }: FragmentDrawerProp
 
           <Stack direction="row" spacing={2.5} flexWrap="wrap" useFlexGap>
             <MetaField label={t('common.size')}>
-              <Typography variant="body2">{formatBytes(detail.size_bytes)}</Typography>
+              <Typography variant="body2" sx={{ fontVariantNumeric: 'tabular-nums' }}>
+                {formatBytes(detail.size_bytes)}
+              </Typography>
             </MetaField>
             {detail.compression && detail.status === 'stored' && (
               <MetaField label={t('fragments.storedSize')}>
-                <Typography variant="body2">
+                <Typography variant="body2" sx={{ fontVariantNumeric: 'tabular-nums' }}>
                   {formatCompressionSummary(t, detail, 'detail')}
                 </Typography>
               </MetaField>
@@ -136,19 +138,21 @@ export function FragmentDrawer({ poolName, fileId, onClose }: FragmentDrawerProp
           <Box>
             <Stack direction="row" spacing={1} alignItems="center" sx={{ mb: 1 }}>
               <Typography variant="subtitle2">{t('fragments.tableTitle')}</Typography>
-              <Chip size="small" variant="outlined" label={detail.fragments?.length ?? 0} />
+              <MonoBadge value={String(detail.fragments?.length ?? 0)} />
             </Stack>
-            <TableContainer sx={{ overflowX: 'auto' }}>
+            <TableContainer
+              sx={{ overflowX: 'auto', border: 1, borderColor: 'divider', borderRadius: 1 }}
+            >
               <Table size="small">
                 <TableHead>
                   <TableRow>
-                    <TableCell>{t('fragments.col.index')}</TableCell>
+                    <TableCell align="right">{t('fragments.col.index')}</TableCell>
                     <TableCell>{t('fragments.col.volumeTag')}</TableCell>
-                    <TableCell>{t('fragments.col.tapeFile')}</TableCell>
-                    <TableCell>{t('fragments.col.offset')}</TableCell>
-                    <TableCell>{t('fragments.col.size')}</TableCell>
+                    <TableCell align="right">{t('fragments.col.tapeFile')}</TableCell>
+                    <TableCell align="right">{t('fragments.col.offset')}</TableCell>
+                    <TableCell align="right">{t('fragments.col.size')}</TableCell>
                     {detail.compression && (
-                      <TableCell>{t('fragments.col.compressedSize')}</TableCell>
+                      <TableCell align="right">{t('fragments.col.compressedSize')}</TableCell>
                     )}
                     <TableCell>{t('fragments.col.sha256')}</TableCell>
                   </TableRow>
@@ -156,24 +160,51 @@ export function FragmentDrawer({ poolName, fileId, onClose }: FragmentDrawerProp
                 <TableBody>
                   {(detail.fragments ?? []).map((frag) => (
                     <TableRow key={frag.id}>
-                      <TableCell sx={{ whiteSpace: 'nowrap' }}>{frag.fragment_index}</TableCell>
+                      <TableCell
+                        align="right"
+                        sx={{
+                          whiteSpace: 'nowrap',
+                          fontFamily: MONO_FONT_FAMILY,
+                          fontVariantNumeric: 'tabular-nums',
+                        }}
+                      >
+                        {frag.fragment_index}
+                      </TableCell>
                       <TableCell sx={{ whiteSpace: 'nowrap' }}>
-                        <MonoBadge
+                        <VolumeTagBadge
                           value={frag.volume_tag}
                           tone={
                             detail.missing_volumes.includes(frag.volume_tag) ? 'error' : 'neutral'
                           }
                         />
                       </TableCell>
-                      <TableCell sx={{ whiteSpace: 'nowrap' }}>{frag.tape_file_number}</TableCell>
-                      <TableCell sx={{ whiteSpace: 'nowrap' }}>
+                      <TableCell
+                        align="right"
+                        sx={{
+                          whiteSpace: 'nowrap',
+                          fontFamily: MONO_FONT_FAMILY,
+                          fontVariantNumeric: 'tabular-nums',
+                        }}
+                      >
+                        {frag.tape_file_number}
+                      </TableCell>
+                      <TableCell
+                        align="right"
+                        sx={{ whiteSpace: 'nowrap', fontVariantNumeric: 'tabular-nums' }}
+                      >
                         {formatBytes(frag.fragment_offset)}
                       </TableCell>
-                      <TableCell sx={{ whiteSpace: 'nowrap' }}>
+                      <TableCell
+                        align="right"
+                        sx={{ whiteSpace: 'nowrap', fontVariantNumeric: 'tabular-nums' }}
+                      >
                         {formatBytes(frag.size_bytes)}
                       </TableCell>
                       {detail.compression && (
-                        <TableCell sx={{ whiteSpace: 'nowrap' }}>
+                        <TableCell
+                          align="right"
+                          sx={{ whiteSpace: 'nowrap', fontVariantNumeric: 'tabular-nums' }}
+                        >
                           {formatCompressionSummary(t, frag, 'detail')}
                         </TableCell>
                       )}

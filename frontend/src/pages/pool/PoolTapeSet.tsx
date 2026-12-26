@@ -1,7 +1,6 @@
 import { useCallback, useState } from 'react';
 import Box from '@mui/material/Box';
 import Button from '@mui/material/Button';
-import Chip from '@mui/material/Chip';
 import IconButton from '@mui/material/IconButton';
 import Stack from '@mui/material/Stack';
 import TableCell from '@mui/material/TableCell';
@@ -12,32 +11,30 @@ import AddIcon from '@mui/icons-material/Add';
 import AutoFixHighOutlinedIcon from '@mui/icons-material/AutoFixHighOutlined';
 import RemoveCircleOutlineIcon from '@mui/icons-material/RemoveCircleOutline';
 import { api } from '../../api/client';
-import type { Tape, Task } from '../../api/types';
+import type { Tape } from '../../api/types';
 import { useAuth } from '../../auth/context';
 import { CapacityBar } from '../../components/CapacityBar';
 import { ConfirmImpactDialog } from '../../components/ConfirmImpactDialog';
 import { DataTableCard } from '../../components/DataTableCard';
-import { MonoBadge } from '../../components/MonoBadge';
+import { MonoBadge, VolumeTagBadge } from '../../components/MonoBadge';
 import { TapeStatusChip } from '../../components/StatusChip';
 import { useI18n } from '../../i18n/context';
-import { useTaskTracker } from '../../tasks/context';
-import { formatLocationLabel, formatMediaType } from '../../utils/labels';
+import { MONO_FONT_FAMILY } from '../../theme/palette';
+import { formatLocationLabel } from '../../utils/labels';
+import { MediaGenBadge } from '../hardware/TapeCatalogControls';
 import { AddTapesDialog } from './AddTapesDialog';
-import { ReorganizeDialog } from './ReorganizeDialog';
 
 interface PoolTapeSetProps {
   poolName: string;
   tapes: Tape[];
   onChanged: () => void;
-  onNotify: (message: string, showTaskLink?: boolean) => void;
+  onOpenReorganize: () => void;
 }
 
-export function PoolTapeSet({ poolName, tapes, onChanged, onNotify }: PoolTapeSetProps) {
+export function PoolTapeSet({ poolName, tapes, onChanged, onOpenReorganize }: PoolTapeSetProps) {
   const { t } = useI18n();
   const { isFullAccess } = useAuth();
-  const { trackTask } = useTaskTracker();
   const [addOpen, setAddOpen] = useState(false);
-  const [reorgOpen, setReorgOpen] = useState(false);
   const [removingTag, setRemovingTag] = useState<string | null>(null);
 
   const ordered = [...tapes].sort((a, b) => a.pool_seq - b.pool_seq);
@@ -56,12 +53,6 @@ export function PoolTapeSet({ poolName, tapes, onChanged, onNotify }: PoolTapeSe
     [poolName, removingTag, onChanged],
   );
 
-  const handleReorgStarted = (task: Task) => {
-    trackTask(task, poolName);
-    onNotify(t('reorg.started', { taskId: task.id }), true);
-    onChanged();
-  };
-
   return (
     <Box>
       <Stack
@@ -69,7 +60,7 @@ export function PoolTapeSet({ poolName, tapes, onChanged, onNotify }: PoolTapeSe
         justifyContent="space-between"
         alignItems={{ xs: 'stretch', md: 'center' }}
         spacing={1.5}
-        sx={{ minHeight: 40, mb: 2 }}
+        sx={{ minHeight: 38, mb: 2 }}
       >
         <Typography variant="subtitle1" sx={{ lineHeight: 1.4 }}>
           {t('poolTapes.title')}
@@ -79,9 +70,9 @@ export function PoolTapeSet({ poolName, tapes, onChanged, onNotify }: PoolTapeSe
             <Button
               variant="outlined"
               startIcon={<AutoFixHighOutlinedIcon />}
-              onClick={() => setReorgOpen(true)}
+              onClick={onOpenReorganize}
               disabled={ordered.length === 0}
-              sx={{ height: 36 }}
+              sx={{ height: 34 }}
             >
               {t('poolTapes.reorganizeButton')}
             </Button>
@@ -89,7 +80,7 @@ export function PoolTapeSet({ poolName, tapes, onChanged, onNotify }: PoolTapeSe
               variant="contained"
               startIcon={<AddIcon />}
               onClick={() => setAddOpen(true)}
-              sx={{ height: 36 }}
+              sx={{ height: 34 }}
             >
               {t('poolTapes.addButton')}
             </Button>
@@ -103,33 +94,37 @@ export function PoolTapeSet({ poolName, tapes, onChanged, onNotify }: PoolTapeSe
         emptyMessage={t('poolTapes.empty')}
         head={
           <>
-            <TableCell>{t('poolTapes.col.seq')}</TableCell>
+            <TableCell align="right" sx={{ width: 64 }}>
+              {t('poolTapes.col.seq')}
+            </TableCell>
             <TableCell>{t('poolTapes.col.volumeTag')}</TableCell>
             <TableCell>{t('common.status')}</TableCell>
             <TableCell>{t('poolTapes.col.media')}</TableCell>
             <TableCell>{t('poolTapes.col.location')}</TableCell>
-            <TableCell sx={{ minWidth: 240 }}>{t('poolTapes.col.usage')}</TableCell>
-            <TableCell>{t('poolTapes.col.files')}</TableCell>
-            {isFullAccess && <TableCell>{t('common.actions')}</TableCell>}
+            <TableCell sx={{ minWidth: 250 }}>{t('poolTapes.col.usage')}</TableCell>
+            <TableCell align="right">{t('poolTapes.col.files')}</TableCell>
+            {isFullAccess && <TableCell align="right">{t('common.actions')}</TableCell>}
           </>
         }
       >
         {ordered.map((tape, idx) => (
           <TableRow key={tape.volume_tag} hover>
-            <TableCell sx={{ whiteSpace: 'nowrap' }}>
-              <Chip size="small" variant="outlined" label={`#${tape.pool_seq || idx + 1}`} />
+            <TableCell align="right" sx={{ whiteSpace: 'nowrap' }}>
+              <MonoBadge value={`#${tape.pool_seq || idx + 1}`} />
             </TableCell>
             <TableCell sx={{ whiteSpace: 'nowrap' }}>
-              <MonoBadge value={tape.volume_tag} copyable />
+              <VolumeTagBadge value={tape.volume_tag} copyable />
             </TableCell>
             <TableCell sx={{ whiteSpace: 'nowrap' }}>
               <TapeStatusChip status={tape.status} />
             </TableCell>
-            <TableCell sx={{ whiteSpace: 'nowrap' }}>{formatMediaType(tape.media_type)}</TableCell>
             <TableCell sx={{ whiteSpace: 'nowrap' }}>
+              <MediaGenBadge mediaType={tape.media_type} />
+            </TableCell>
+            <TableCell sx={{ whiteSpace: 'nowrap', fontVariantNumeric: 'tabular-nums' }}>
               {formatLocationLabel(t, tape.location_type, tape.location_address)}
             </TableCell>
-            <TableCell sx={{ minWidth: 240 }}>
+            <TableCell sx={{ minWidth: 250 }}>
               <CapacityBar
                 liveBytes={tape.live_bytes}
                 usedBytes={tape.used_bytes}
@@ -140,9 +135,18 @@ export function PoolTapeSet({ poolName, tapes, onChanged, onNotify }: PoolTapeSe
                 compact
               />
             </TableCell>
-            <TableCell sx={{ whiteSpace: 'nowrap' }}>{tape.next_file_number}</TableCell>
+            <TableCell
+              align="right"
+              sx={{
+                whiteSpace: 'nowrap',
+                fontFamily: MONO_FONT_FAMILY,
+                fontVariantNumeric: 'tabular-nums',
+              }}
+            >
+              {tape.next_file_number}
+            </TableCell>
             {isFullAccess && (
-              <TableCell sx={{ whiteSpace: 'nowrap' }}>
+              <TableCell align="right" sx={{ whiteSpace: 'nowrap' }}>
                 <Tooltip title={t('common.remove')}>
                   <IconButton
                     size="small"
@@ -164,13 +168,6 @@ export function PoolTapeSet({ poolName, tapes, onChanged, onNotify }: PoolTapeSe
         poolName={poolName}
         onClose={() => setAddOpen(false)}
         onAdded={onChanged}
-      />
-
-      <ReorganizeDialog
-        open={reorgOpen}
-        poolName={poolName}
-        onClose={() => setReorgOpen(false)}
-        onStarted={handleReorgStarted}
       />
 
       <ConfirmImpactDialog

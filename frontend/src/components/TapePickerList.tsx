@@ -10,7 +10,7 @@ import { useI18n } from '../i18n/context';
 import { formatBytes } from '../utils/format';
 import { formatLocationLabel, formatMediaType } from '../utils/labels';
 import { LoadingSpinner } from './FeedbackAlert';
-import { MonoBadge } from './MonoBadge';
+import { VolumeTagBadge } from './MonoBadge';
 import { TapeStatusChip } from './StatusChip';
 
 interface TapePickerListProps {
@@ -69,11 +69,20 @@ export function TapePickerList({
             <ListItemText
               primary={
                 <Stack direction="row" spacing={1} alignItems="center">
-                  <MonoBadge value={tape.volume_tag} />
+                  <VolumeTagBadge value={tape.volume_tag} />
                   <TapeStatusChip status={tape.status} />
                 </Stack>
               }
-              secondary={`${formatMediaType(tape.media_type)} · ${formatBytes(tape.capacity_bytes)} · ${formatLocationLabel(t, tape.location_type, tape.location_address)}`}
+              secondary={
+                <Typography
+                  component="span"
+                  variant="caption"
+                  color="text.secondary"
+                  sx={{ fontVariantNumeric: 'tabular-nums' }}
+                >
+                  {`${formatMediaType(tape.media_type)} · ${formatBytes(tape.capacity_bytes)} · ${formatLocationLabel(t, tape.location_type, tape.location_address)}`}
+                </Typography>
+              }
             />
           </ListItemButton>
         );

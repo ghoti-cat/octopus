@@ -13,8 +13,13 @@ import {
 
 const MAX_TRACKED_TASKS = 8;
 const POLL_INTERVAL_MS = 1500;
+const BATCH_LIST_LIMIT = 50;
 const AUTO_DISMISS_MS = 30_000;
 const RESUME_GRACE_MS = 3_000;
+
+function isDocumentHidden(): boolean {
+  return typeof document !== 'undefined' && document.visibilityState === 'hidden';
+}
 
 function shouldAutoDismiss(task: Task): boolean {
   if (task.status === 'cancelled') return true;
@@ -116,6 +121,57 @@ function mergePolledTasks(
   return { next, newlyFinished };
 }
 
+async function fetchIndividualTasks(
+  ids: string[],
+  signal: AbortSignal,
+  updatedById: Map<string, Task>,
+  missingIds: Set<string>,
+): Promise<void> {
+  const results = await Promise.allSettled(ids.map((id) => api.getTask(id, signal)));
+  for (let i = 0; i < ids.length; i += 1) {
+    const id = ids[i];
+    const res = results[i];
+    if (!id || !res) continue;
+    if (res.status === 'fulfilled') {
+      updatedById.set(id, res.value);
+    } else if (res.reason instanceof ApiError && res.reason.status === 404) {
+      missingIds.add(id);
+    }
+  }
+}
+
+async function fetchActiveTaskUpdates(
+  activeIds: string[],
+  signal: AbortSignal,
+): Promise<{ updatedById: Map<string, Task>; missingIds: Set<string> }> {
+  const updatedById = new Map<string, Task>();
+  const missingIds = new Set<string>();
+  let unresolvedIds = activeIds;
+
+  if (activeIds.length > 1) {
+    try {
+      const listed = await api.listTasks({ limit: BATCH_LIST_LIMIT }, signal);
+      const listedById = new Map(listed.map((tk) => [tk.id, tk]));
+      unresolvedIds = activeIds.filter((id) => {
+        const found = listedById.get(id);
+        if (found) {
+          updatedById.set(id, found);
+          return false;
+        }
+        return true;
+      });
+    } catch {
+      unresolvedIds = activeIds;
+    }
+  }
+
+  if (!signal.aborted && unresolvedIds.length > 0) {
+    await fetchIndividualTasks(unresolvedIds, signal, updatedById, missingIds);
+  }
+
+  return { updatedById, missingIds };
+}
+
 export function TaskTrackerProvider({ children }: { children: ReactNode }) {
   const { me, loading } = useAuth();
   const [items, setItems] = useState<TrackedTaskItem[]>(() => loadStoredItems());
@@ -210,54 +266,82 @@ export function TaskTrackerProvider({ children }: { children: ReactNode }) {
   const hasActive = items.some((item) => isActiveTaskStatus(item.task.status));
 
   useEffect(() => {
-    if (!me || !hasActive) return;
+    if (!me || !hasActive) return undefined;
 
     let cancelled = false;
+    let inFlight = false;
     let timer: ReturnType<typeof setTimeout> | null = null;
     let controller: AbortController | null = null;
 
-    const pollOnce = async () => {
-      const activeIds = itemsRef.current
-        .filter((item) => isActiveTaskStatus(item.task.status))
-        .map((item) => item.id);
-      if (activeIds.length === 0 || cancelled) return;
-
-      controller = new AbortController();
-      const { signal } = controller;
-      const results = await Promise.allSettled(activeIds.map((id) => api.getTask(id, signal)));
-      if (cancelled) return;
-
-      const updatedById = new Map<string, Task>();
-      const missingIds = new Set<string>();
-      for (let i = 0; i < activeIds.length; i += 1) {
-        const id = activeIds[i];
-        const res = results[i];
-        if (!id || !res) continue;
-        if (res.status === 'fulfilled') {
-          updatedById.set(id, res.value);
-        } else if (res.reason instanceof ApiError && res.reason.status === 404) {
-          missingIds.add(id);
-        }
+    const clearTimer = () => {
+      if (timer !== null) {
+        clearTimeout(timer);
+        timer = null;
       }
+    };
 
-      if (updatedById.size > 0 || missingIds.size > 0) {
-        const { newlyFinished } = mergePolledTasks(itemsRef.current, updatedById, missingIds);
-        setItems((prev) => mergePolledTasks(prev, updatedById, missingIds).next);
-        for (const finished of newlyFinished) {
-          notifyFinished(finished);
-        }
-      }
-
-      if (!cancelled) {
+    const scheduleNext = () => {
+      if (!cancelled && !isDocumentHidden()) {
         timer = setTimeout(() => void pollOnce(), POLL_INTERVAL_MS);
       }
     };
 
-    timer = setTimeout(() => void pollOnce(), POLL_INTERVAL_MS);
+    const pollOnce = async () => {
+      if (cancelled || inFlight) return;
+      const activeIds = itemsRef.current
+        .filter((item) => isActiveTaskStatus(item.task.status))
+        .map((item) => item.id);
+      if (activeIds.length === 0) return;
+
+      clearTimer();
+      inFlight = true;
+      const current = new AbortController();
+      controller = current;
+
+      try {
+        const { updatedById, missingIds } = await fetchActiveTaskUpdates(activeIds, current.signal);
+        if (
+          !cancelled &&
+          !current.signal.aborted &&
+          (updatedById.size > 0 || missingIds.size > 0)
+        ) {
+          const { newlyFinished } = mergePolledTasks(itemsRef.current, updatedById, missingIds);
+          setItems((prev) => mergePolledTasks(prev, updatedById, missingIds).next);
+          for (const finished of newlyFinished) {
+            notifyFinished(finished);
+          }
+        }
+      } finally {
+        if (controller === current) {
+          inFlight = false;
+        }
+        if (!cancelled && !current.signal.aborted) {
+          scheduleNext();
+        }
+      }
+    };
+
+    const handleVisibilityChange = () => {
+      if (cancelled) return;
+      if (isDocumentHidden()) {
+        clearTimer();
+      } else if (!inFlight) {
+        void pollOnce();
+      }
+    };
+
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', handleVisibilityChange);
+    }
+
+    scheduleNext();
 
     return () => {
       cancelled = true;
-      if (timer !== null) clearTimeout(timer);
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', handleVisibilityChange);
+      }
+      clearTimer();
       controller?.abort();
     };
   }, [me, hasActive, notifyFinished]);

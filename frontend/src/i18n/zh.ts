@@ -10,6 +10,8 @@ export const zhMessages: Record<TranslationKey, string> = {
   'nav.logs': '操作日志',
   'nav.keys': 'API密钥',
   'nav.openMenu': '打开导航菜单',
+  'nav.section.storage': '存储与任务',
+  'nav.section.admin': '系统与管理',
 
   // Theme & Language
   'theme.label': '主题',
@@ -84,6 +86,7 @@ export const zhMessages: Record<TranslationKey, string> = {
   'taskStage.waiting_for_resources': '等待资源',
   'taskStage.waiting_for_drive': '等待驱动器',
   'taskStage.waiting_hardware': '等待硬件就绪',
+  'taskStage.planning': '正在规划重整',
   'taskStage.loading_tape': '正在装带',
   'taskStage.unloading_tape': '正在退带',
   'taskStage.syncing_hardware': '正在同步硬件状态',
@@ -102,7 +105,7 @@ export const zhMessages: Record<TranslationKey, string> = {
   'taskStage.failed': '已失败',
 
   // Tape Locations
-  'location.slot': '槽位#{{address}}',
+  'location.slot': '槽位 #{{address}}',
   'location.drive': '驱动器#{{address}}',
   'location.import_export': '进出口槽#{{address}}',
   'location.offline': '离线',
@@ -175,6 +178,12 @@ export const zhMessages: Record<TranslationKey, string> = {
   'poolDetail.stat.liveCompressed': '占用{{used}}（原始{{original}} · {{ratio}}x）',
   'poolDetail.stat.dead': '可回收{{value}}',
   'poolDetail.stat.free': '可用{{value}}',
+  'poolDetail.metric.capacity': '存储池总容量',
+  'poolDetail.metric.utilized': '已使用{{pct}}%',
+  'poolDetail.metric.liveData': '有效数据',
+  'poolDetail.metric.logicalRatio': '原始{{original}} · {{ratio}}x',
+  'poolDetail.metric.reclaimable': '可回收空间',
+  'poolDetail.metric.inventory': '目录统计',
 
   // Tape Set
   'poolTapes.title': '磁带集',
@@ -356,7 +365,7 @@ export const zhMessages: Record<TranslationKey, string> = {
   'hardware.unload': '退带',
   'hardware.noCompatibleDrive': '无兼容驱动器',
   'hardware.slotsTitle': '磁带槽位',
-  'hardware.slotNumber': '槽位{{slot}}',
+  'hardware.slotNumber': '槽位 #{{slot}}',
   'hardware.slotIE': '进出口槽',
   'hardware.slotEmpty': '空槽位',
   'hardware.unsupportedUnlabeled': '无标签（不支持）',
@@ -373,6 +382,20 @@ export const zhMessages: Record<TranslationKey, string> = {
   'hardware.unmarkDamaged': '清除损坏',
   'hardware.deleteTape': '删除',
   'hardware.moreActions': '更多磁带操作',
+  'hardware.chassis.drives': '在线驱动器',
+  'hardware.chassis.drivesSummary': '{{busy}}繁忙 · {{loaded}}已装带 / 共{{total}}台',
+  'hardware.chassis.slots': '槽位占用',
+  'hardware.chassis.slotsSummary': '{{occupied}}占用 · {{empty}}空闲',
+  'hardware.chassis.mailslots': '进出口槽',
+  'hardware.chassis.unsupported': '不支持介质',
+  'hardware.elementAddr': '单元 #{{address}}',
+  'hardware.fromSlot': '来自槽位 #{{slot}}',
+  'hardware.filter.searchPlaceholder': '按条码、存储池或槽位筛选…',
+  'hardware.filter.searchAria': '筛选磁带槽位',
+  'hardware.filter.occupied': '已占用',
+  'hardware.filter.empty': '空槽',
+  'hardware.filter.unsupported': '不支持',
+  'hardware.slotsFilterEmpty': '没有符合当前筛选条件的磁带槽位。',
 
   // Task Tracker Dock
   'tracker.dockTitle': '跟踪任务（{{count}}）',

@@ -1,7 +1,6 @@
 import { useCallback, useState } from 'react';
 import Alert from '@mui/material/Alert';
 import Box from '@mui/material/Box';
-import Chip from '@mui/material/Chip';
 import FormControlLabel from '@mui/material/FormControlLabel';
 import Paper from '@mui/material/Paper';
 import Stack from '@mui/material/Stack';
@@ -11,7 +10,7 @@ import { api } from '../../api/client';
 import type { Task } from '../../api/types';
 import { LoadingSpinner } from '../../components/FeedbackAlert';
 import { ModalDialog } from '../../components/ModalDialog';
-import { MonoBadge } from '../../components/MonoBadge';
+import { MonoBadge, VolumeTagBadge } from '../../components/MonoBadge';
 import { useI18n } from '../../i18n/context';
 import { accessibleToneColor } from '../../theme/palette';
 import { errorMessage, formatBytes } from '../../utils/format';
@@ -32,7 +31,7 @@ function TapeTagList({
 }: {
   label: string;
   tags: string[];
-  tone?: 'neutral' | 'primary' | 'warning';
+  tone?: 'neutral' | 'warning';
 }) {
   const { t } = useI18n();
   return (
@@ -47,7 +46,7 @@ function TapeTagList({
       ) : (
         <Stack direction="row" spacing={0.75} flexWrap="wrap" useFlexGap>
           {tags.map((tag) => (
-            <MonoBadge key={tag} value={tag} tone={tone} />
+            <VolumeTagBadge key={tag} value={tag} tone={tone} />
           ))}
         </Stack>
       )}
@@ -164,6 +163,7 @@ export function ReorganizeDialog({ open, poolName, onClose, onStarted }: Reorgan
                     variant="subtitle2"
                     sx={(theme) => ({
                       mt: 0.25,
+                      fontVariantNumeric: 'tabular-nums',
                       color:
                         metric.tone === 'default'
                           ? undefined
@@ -176,7 +176,7 @@ export function ReorganizeDialog({ open, poolName, onClose, onStarted }: Reorgan
               ))}
             </Box>
 
-            <TapeTagList label={t('reorg.zeroIoTapes')} tags={plan.zero_io_tapes} tone="primary" />
+            <TapeTagList label={t('reorg.zeroIoTapes')} tags={plan.zero_io_tapes} />
             <TapeTagList label={t('reorg.sourceTapes')} tags={plan.source_tapes} tone="warning" />
             <TapeTagList label={t('reorg.targetTapes')} tags={plan.target_tapes} />
 
@@ -192,7 +192,7 @@ export function ReorganizeDialog({ open, poolName, onClose, onStarted }: Reorgan
                 </Typography>
                 <Stack direction="row" spacing={0.75} flexWrap="wrap" useFlexGap>
                   {plan.proposed_pool_seq.map((tag, idx) => (
-                    <Chip key={tag} size="small" variant="outlined" label={`#${idx + 1} ${tag}`} />
+                    <MonoBadge key={tag} value={`#${idx + 1} ${tag}`} />
                   ))}
                 </Stack>
               </Box>

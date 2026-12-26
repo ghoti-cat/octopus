@@ -8,6 +8,8 @@ export const enMessages = {
   'nav.logs': 'Operation Logs',
   'nav.keys': 'API Keys',
   'nav.openMenu': 'Open navigation menu',
+  'nav.section.storage': 'Storage',
+  'nav.section.admin': 'Administration',
 
   // Theme & Language
   'theme.label': 'Theme',
@@ -82,6 +84,7 @@ export const enMessages = {
   'taskStage.waiting_for_resources': 'Waiting for Resources',
   'taskStage.waiting_for_drive': 'Waiting for Drive',
   'taskStage.waiting_hardware': 'Waiting for Hardware',
+  'taskStage.planning': 'Planning Reorganization',
   'taskStage.loading_tape': 'Loading Cartridge',
   'taskStage.unloading_tape': 'Unloading Cartridge',
   'taskStage.syncing_hardware': 'Syncing Hardware',
@@ -175,6 +178,12 @@ export const enMessages = {
   'poolDetail.stat.liveCompressed': 'Live {{used}} (Original {{original}} · {{ratio}}x)',
   'poolDetail.stat.dead': 'Reclaimable {{value}}',
   'poolDetail.stat.free': 'Free {{value}}',
+  'poolDetail.metric.capacity': 'Pool Capacity',
+  'poolDetail.metric.utilized': '{{pct}}% utilized',
+  'poolDetail.metric.liveData': 'Live Data',
+  'poolDetail.metric.logicalRatio': 'Logical {{original}} · {{ratio}}x',
+  'poolDetail.metric.reclaimable': 'Reclaimable Space',
+  'poolDetail.metric.inventory': 'Catalog Inventory',
 
   // Tape Set
   'poolTapes.title': 'Tape Set',
@@ -381,6 +390,20 @@ export const enMessages = {
   'hardware.unmarkDamaged': 'Clear Damaged',
   'hardware.deleteTape': 'Delete',
   'hardware.moreActions': 'More tape actions',
+  'hardware.chassis.drives': 'Active Drives',
+  'hardware.chassis.drivesSummary': '{{busy}} busy · {{loaded}} loaded of {{total}}',
+  'hardware.chassis.slots': 'Slot Occupancy',
+  'hardware.chassis.slotsSummary': '{{occupied}} occupied · {{empty}} empty',
+  'hardware.chassis.mailslots': 'I/E Mailslots',
+  'hardware.chassis.unsupported': 'Unsupported Media',
+  'hardware.elementAddr': 'Elem #{{address}}',
+  'hardware.fromSlot': 'From Slot #{{slot}}',
+  'hardware.filter.searchPlaceholder': 'Filter by barcode, pool, or slot…',
+  'hardware.filter.searchAria': 'Filter tape slots',
+  'hardware.filter.occupied': 'Occupied',
+  'hardware.filter.empty': 'Empty',
+  'hardware.filter.unsupported': 'Unsupported',
+  'hardware.slotsFilterEmpty': 'No tape slots match the active filter.',
 
   // Task Tracker Dock
   'tracker.dockTitle': 'Tracked Tasks ({{count}})',

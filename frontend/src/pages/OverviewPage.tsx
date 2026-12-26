@@ -6,21 +6,18 @@ import Card from '@mui/material/Card';
 import CardActionArea from '@mui/material/CardActionArea';
 import CardContent from '@mui/material/CardContent';
 import LinearProgress from '@mui/material/LinearProgress';
-import Paper from '@mui/material/Paper';
 import Stack from '@mui/material/Stack';
-import Tooltip from '@mui/material/Tooltip';
 import Typography from '@mui/material/Typography';
 import { api } from '../api/client';
 import type { TapeCounts } from '../api/types';
 import { useAuth } from '../auth/context';
 import { CapacityBar } from '../components/CapacityBar';
 import { EmptyState, FeedbackAlert, LoadingSpinner } from '../components/FeedbackAlert';
-import { MonoBadge } from '../components/MonoBadge';
 import { PageHeader } from '../components/PageHeader';
 import { RefreshButton } from '../components/RefreshButton';
 import { SectionCard } from '../components/SectionCard';
 import { SegmentedBar } from '../components/SegmentedBar';
-import { DriveStatusChip } from '../components/StatusChip';
+import { PoolPolicyChips } from '../components/StatusChip';
 import { TasksTable } from '../components/TasksTable';
 import { useI18n } from '../i18n/context';
 import {
@@ -31,6 +28,7 @@ import {
 } from '../utils/format';
 import { usePollingQuery } from '../utils/usePollingQuery';
 import { useTaskDownload } from '../utils/useTaskDownload';
+import { DriveBayCard } from './hardware/DriveBayCard';
 
 function KpiCard({
   label,
@@ -51,10 +49,20 @@ function KpiCard({
           display: 'flex',
           flexDirection: 'column',
           justifyContent: 'space-between',
+          gap: 0.75,
         }}
       >
         <Box>
-          <Typography variant="caption" color="text.secondary" sx={{ textTransform: 'uppercase' }}>
+          <Typography
+            variant="caption"
+            color="text.secondary"
+            sx={{
+              fontSize: '0.6875rem',
+              fontWeight: 600,
+              letterSpacing: '0.05em',
+              textTransform: 'uppercase',
+            }}
+          >
             {label}
           </Typography>
           <Typography variant="h4" sx={{ mt: 0.75, mb: 1, fontVariantNumeric: 'tabular-nums' }}>
@@ -62,8 +70,12 @@ function KpiCard({
           </Typography>
           {bar}
         </Box>
-        <Typography variant="caption" color="text.secondary">
-          {footer}
+        <Typography
+          variant="caption"
+          color="text.secondary"
+          sx={{ fontVariantNumeric: 'tabular-nums' }}
+        >
+          {footer.replace(/(\d)\s+(B|KiB|MiB|GiB|TiB|PiB)\b/g, '$1\u00A0$2')}
         </Typography>
       </CardContent>
     </Card>
@@ -85,7 +97,7 @@ function TapeCountsBar({
       key: 'assigned',
       kind: 'assigned',
       value: assigned,
-      color: 'primary.main',
+      color: 'info.main',
       tooltip: t('overview.kpi.tapesAssigned', { count: assigned }),
     },
     {
@@ -100,6 +112,7 @@ function TapeCountsBar({
       kind: 'unsupported',
       value: counts.unsupported,
       color: 'warning.main',
+      hatched: true,
       tooltip: t('overview.kpi.tapesUnsupported', { count: counts.unsupported }),
     },
   ];
@@ -109,7 +122,7 @@ function TapeCountsBar({
       testId="tape-counts-bar"
       segments={segments}
       total={counts.total}
-      height={6}
+      height={5}
       sx={{ mb: 1 }}
     />
   );
@@ -213,7 +226,8 @@ export function OverviewPage() {
                 <LinearProgress
                   variant="determinate"
                   value={stagingPct}
-                  sx={{ height: 6, borderRadius: 99, mb: 1 }}
+                  color="info"
+                  sx={{ height: 5, borderRadius: '3px', mb: 1 }}
                 />
               }
               footer={t('overview.kpi.stagingDetail', {
@@ -247,7 +261,8 @@ export function OverviewPage() {
                     sx={{
                       height: '100%',
                       minWidth: 0,
-                      borderRadius: 1.5,
+                      borderRadius: '8px',
+                      transition: 'border-color 150ms ease',
                       '&:hover': { borderColor: 'primary.main' },
                     }}
                   >
@@ -261,6 +276,7 @@ export function OverviewPage() {
                         flexDirection: 'column',
                         alignItems: 'stretch',
                         justifyContent: 'space-between',
+                        gap: 1.25,
                       }}
                     >
                       <Stack
@@ -268,15 +284,30 @@ export function OverviewPage() {
                         justifyContent="space-between"
                         alignItems="center"
                         spacing={1}
-                        sx={{ mb: 1 }}
+                        flexWrap="wrap"
+                        useFlexGap
                       >
-                        <Typography
-                          variant="subtitle1"
-                          sx={{ overflowWrap: 'anywhere', minWidth: 0 }}
+                        <Stack
+                          direction="row"
+                          spacing={0.75}
+                          alignItems="center"
+                          flexWrap="wrap"
+                          useFlexGap
+                          sx={{ minWidth: 0 }}
                         >
-                          {pool.name}
-                        </Typography>
-                        <Typography variant="caption" color="text.secondary" sx={{ flexShrink: 0 }}>
+                          <Typography
+                            variant="subtitle1"
+                            sx={{ overflowWrap: 'anywhere', minWidth: 0 }}
+                          >
+                            {pool.name}
+                          </Typography>
+                          <PoolPolicyChips pool={pool} />
+                        </Stack>
+                        <Typography
+                          variant="caption"
+                          color="text.secondary"
+                          sx={{ flexShrink: 0, fontVariantNumeric: 'tabular-nums' }}
+                        >
                           {t('pools.countsSummary', {
                             tapes: pool.tape_count,
                             files: pool.file_count,
@@ -312,41 +343,12 @@ export function OverviewPage() {
                 sx={{
                   display: 'grid',
                   gap: 1.5,
-                  gridTemplateColumns: { xs: '1fr', sm: 'repeat(2, minmax(0, 1fr))' },
+                  gridTemplateColumns: { xs: '1fr', md: 'repeat(2, minmax(0, 1fr))' },
                   gridAutoRows: '1fr',
                 }}
               >
                 {data.drives.map((drv) => (
-                  <Paper
-                    key={drv.id}
-                    variant="outlined"
-                    sx={{
-                      height: '100%',
-                      minWidth: 0,
-                      p: 1.5,
-                      borderRadius: 1.5,
-                      display: 'flex',
-                      flexDirection: 'column',
-                      justifyContent: 'space-between',
-                      gap: 1,
-                    }}
-                  >
-                    <Stack
-                      direction="row"
-                      justifyContent="space-between"
-                      alignItems="center"
-                      spacing={1}
-                      sx={{ minWidth: 0 }}
-                    >
-                      <MonoBadge value={drv.id} tone="primary" />
-                      <DriveStatusChip busy={drv.busy} sx={{ flexShrink: 0 }} />
-                    </Stack>
-                    <Tooltip title={drv.device}>
-                      <Typography variant="caption" color="text.secondary" display="block" noWrap>
-                        {drv.device}
-                      </Typography>
-                    </Tooltip>
-                  </Paper>
+                  <DriveBayCard key={drv.id} drive={drv} compact />
                 ))}
               </Box>
             </SectionCard>

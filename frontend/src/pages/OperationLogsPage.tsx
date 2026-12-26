@@ -1,6 +1,5 @@
 import { useCallback, useState } from 'react';
 import Box from '@mui/material/Box';
-import Chip from '@mui/material/Chip';
 import FormControl from '@mui/material/FormControl';
 import InputLabel from '@mui/material/InputLabel';
 import MenuItem from '@mui/material/MenuItem';
@@ -13,13 +12,16 @@ import Typography from '@mui/material/Typography';
 import { api } from '../api/client';
 import { DataTableCard } from '../components/DataTableCard';
 import { FeedbackAlert } from '../components/FeedbackAlert';
-import { InlineCode, MonoBadge } from '../components/MonoBadge';
+import { InlineCode, MonoBadge, VolumeTagBadge } from '../components/MonoBadge';
 import { PageHeader } from '../components/PageHeader';
 import { RefreshButton } from '../components/RefreshButton';
 import { SearchTextField } from '../components/SearchTextField';
+import { StatusPill } from '../components/StatusChip';
 import { useI18n } from '../i18n/context';
+import { MONO_FONT_FAMILY, getOctopusSurfaces } from '../theme/palette';
 import { formatDateTime } from '../utils/format';
-import { formatLogAction, statusChipColor } from '../utils/labels';
+import { formatLogAction, statusTone } from '../utils/labels';
+import { useDebouncedValue } from '../utils/useDebouncedValue';
 import { usePollingQuery } from '../utils/usePollingQuery';
 
 type LogStatus = 'enqueued' | 'succeeded' | 'failed' | 'cancelled';
@@ -30,18 +32,19 @@ export function OperationLogsPage() {
   const { locale, t } = useI18n();
   const [statusFilter, setStatusFilter] = useState('');
   const [query, setQuery] = useState('');
+  const debouncedQuery = useDebouncedValue(query.trim(), 250);
 
   const fetchLogs = useCallback(
     (signal: AbortSignal) =>
       api.listLogs(
         {
           status: statusFilter || undefined,
-          q: query.trim() || undefined,
+          q: debouncedQuery || undefined,
           limit: 200,
         },
         signal,
       ),
-    [statusFilter, query],
+    [statusFilter, debouncedQuery],
   );
 
   const { data: logs, loading, error, clearError, reload } = usePollingQuery(fetchLogs, 5000);
@@ -56,7 +59,7 @@ export function OperationLogsPage() {
 
   const renderTarget = (targetType: string, targetId: string) => {
     if (!targetId) return '—';
-    if (targetType === 'tape') return <MonoBadge prefix="SN:" value={targetId} />;
+    if (targetType === 'tape') return <VolumeTagBadge prefix="SN:" value={targetId} />;
     if (targetType === 'drive') return <MonoBadge value={targetId} tone="primary" />;
     return <InlineCode value={targetId} />;
   };
@@ -83,7 +86,7 @@ export function OperationLogsPage() {
           ariaLabel={t('logs.searchAria')}
           value={query}
           onChange={setQuery}
-          sx={{ minWidth: 260 }}
+          sx={{ minWidth: 310 }}
         />
         <FormControl size="small" sx={{ minWidth: 160 }}>
           <InputLabel>{t('logs.filterStatus')}</InputLabel>
@@ -103,7 +106,8 @@ export function OperationLogsPage() {
       </Stack>
 
       <DataTableCard
-        loading={logs === null}
+        loading={logs === null && loading}
+        refreshing={logs !== null && loading}
         empty={logs !== null && logs.length === 0}
         emptyMessage={t('logs.empty')}
         head={
@@ -122,7 +126,15 @@ export function OperationLogsPage() {
             entry.actor_name === 'system' ? t('logs.actorSystem') : entry.actor_name || '—';
           return (
             <TableRow key={entry.id} hover>
-              <TableCell sx={{ whiteSpace: 'nowrap' }}>
+              <TableCell
+                sx={{
+                  whiteSpace: 'nowrap',
+                  fontFamily: MONO_FONT_FAMILY,
+                  fontVariantNumeric: 'tabular-nums',
+                  fontSize: '0.75rem',
+                  color: 'text.secondary',
+                }}
+              >
                 {formatDateTime(entry.created_at, locale)}
               </TableCell>
               <TableCell sx={{ whiteSpace: 'nowrap' }}>
@@ -131,22 +143,43 @@ export function OperationLogsPage() {
                 </Typography>
               </TableCell>
               <TableCell sx={{ whiteSpace: 'nowrap' }}>
-                <Chip size="small" variant="outlined" label={formatLogAction(t, entry.action)} />
+                <Box
+                  component="span"
+                  sx={(theme) => ({
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    height: 21,
+                    px: 0.75,
+                    borderRadius: '5px',
+                    border: '1px solid',
+                    borderColor: getOctopusSurfaces(theme).border,
+                    fontSize: '0.72rem',
+                    fontWeight: 600,
+                    whiteSpace: 'nowrap',
+                  })}
+                >
+                  {formatLogAction(t, entry.action)}
+                </Box>
               </TableCell>
               <TableCell sx={{ maxWidth: 280 }}>
                 {renderTarget(entry.target_type, entry.target_id)}
               </TableCell>
               <TableCell sx={{ whiteSpace: 'nowrap' }}>
-                <Chip
-                  size="small"
-                  color={statusChipColor(entry.status === 'queued' ? 'enqueued' : entry.status)}
+                <StatusPill
+                  tone={statusTone(entry.status === 'queued' ? 'enqueued' : entry.status)}
                   label={formatLogStatus(entry.status)}
                 />
               </TableCell>
               <TableCell sx={{ maxWidth: 320 }}>
                 {entry.detail ? (
                   <Tooltip title={entry.detail}>
-                    <Typography variant="caption" color="text.secondary" noWrap display="block">
+                    <Typography
+                      variant="caption"
+                      color="text.secondary"
+                      noWrap
+                      display="block"
+                      sx={{ fontFamily: MONO_FONT_FAMILY, fontSize: '0.73rem' }}
+                    >
                       {entry.detail}
                     </Typography>
                   </Tooltip>

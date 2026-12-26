@@ -5,16 +5,17 @@ import Stack from '@mui/material/Stack';
 import Toolbar from '@mui/material/Toolbar';
 import Typography from '@mui/material/Typography';
 import { useI18n } from '../i18n/context';
+import { getOctopusSurfaces } from '../theme/palette';
 import { ThemeLangControls } from './ThemeLangControls';
 
-// Center the 26px logo on the sidebar icons, 39px from the left edge.
-export const SIDEBAR_BRAND_INSET = '26px';
+// Align desktop brand logo consistently across LoginPage and AppShell.
+export const SIDEBAR_BRAND_INSET = '20px';
 
 export function BrandHeader({ compact = false }: { compact?: boolean }) {
   const { t } = useI18n();
-  const iconSize = compact ? 24 : 26;
+  const iconSize = compact ? 22 : 24;
   return (
-    <Stack direction="row" spacing={0.75} alignItems="center">
+    <Stack direction="row" spacing={1} alignItems="center">
       <Box
         component="img"
         src="/favicon.svg"
@@ -23,8 +24,8 @@ export function BrandHeader({ compact = false }: { compact?: boolean }) {
       />
       <Typography
         variant={compact ? 'subtitle1' : 'h6'}
-        color="primary"
-        sx={{ fontWeight: 800, letterSpacing: '-0.02em', lineHeight: 1 }}
+        color="text.primary"
+        sx={{ fontWeight: 700, letterSpacing: '-0.025em', lineHeight: 1 }}
       >
         {t('app.name')}
       </Typography>
@@ -43,20 +44,20 @@ export function TopBar({ leading, trailing }: TopBarProps) {
       position="sticky"
       color="inherit"
       elevation={0}
-      sx={{
+      sx={(theme) => ({
         borderBottom: 1,
         borderColor: 'divider',
-        bgcolor: 'background.paper',
-      }}
+        bgcolor: getOctopusSurfaces(theme).chrome,
+      })}
     >
       <Toolbar
         variant="dense"
         disableGutters
         sx={{
-          height: 56,
-          minHeight: 56,
-          pl: leading ? { xs: 1.5, md: SIDEBAR_BRAND_INSET } : 1.5,
-          pr: { xs: 2, md: 2.5 },
+          height: 52,
+          minHeight: 52,
+          pl: { xs: leading ? 1.5 : 2, md: SIDEBAR_BRAND_INSET },
+          pr: { xs: 1.5, md: 2.5 },
           justifyContent: 'space-between',
           gap: 1.5,
         }}
@@ -66,7 +67,7 @@ export function TopBar({ leading, trailing }: TopBarProps) {
           <BrandHeader />
         </Stack>
 
-        <Stack direction="row" spacing={1.25} alignItems="center">
+        <Stack direction="row" spacing={1} alignItems="center">
           <ThemeLangControls />
           {trailing}
         </Stack>

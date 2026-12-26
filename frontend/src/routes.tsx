@@ -1,7 +1,7 @@
 import { Navigate, type RouteObject } from 'react-router-dom';
 import { RequireFullAccess, RootLayout } from './components/RouteLayout';
 import { ApiKeysPage } from './pages/ApiKeysPage';
-import { HardwarePage } from './pages/HardwarePage';
+import { HardwarePage } from './pages/hardware/HardwarePage';
 import { OperationLogsPage } from './pages/OperationLogsPage';
 import { OverviewPage } from './pages/OverviewPage';
 import { PoolsPage } from './pages/PoolsPage';

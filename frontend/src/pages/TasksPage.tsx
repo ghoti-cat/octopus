@@ -122,7 +122,7 @@ export function TasksPage() {
           value={view}
           onChange={handleViewChange}
           aria-label={t('tasks.title')}
-          sx={{ '& .MuiToggleButton-root': { height: 40, py: 0 } }}
+          sx={{ '& .MuiToggleButton-root': { height: 36, py: 0 } }}
         >
           <ToggleButton value="active">{t('tasks.viewActive')}</ToggleButton>
           <ToggleButton value="history">{t('tasks.viewHistory')}</ToggleButton>
@@ -162,7 +162,8 @@ export function TasksPage() {
       </Stack>
 
       <TasksTable
-        loading={tasks === null}
+        loading={tasks === null && loading}
+        refreshing={tasks !== null && loading}
         tasks={visibleTasks}
         emptyMessage={view === 'history' ? t('tasks.emptyHistory') : t('tasks.empty')}
         onDownload={downloadTask}

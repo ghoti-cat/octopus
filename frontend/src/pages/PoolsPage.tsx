@@ -23,6 +23,7 @@ import { PageHeader } from '../components/PageHeader';
 import { RefreshButton } from '../components/RefreshButton';
 import { PoolPolicyChips } from '../components/StatusChip';
 import { useI18n } from '../i18n/context';
+import { MONO_FONT_FAMILY } from '../theme/palette';
 import { errorMessage } from '../utils/format';
 import { renderWithCode } from '../utils/renderWithCode';
 import { useAsyncQuery } from '../utils/usePollingQuery';
@@ -96,16 +97,17 @@ export function PoolsPage() {
 
       <DataTableCard
         loading={loading && pools.length === 0}
+        refreshing={loading && pools.length > 0}
         empty={pools.length === 0}
         emptyMessage={isFullAccess ? t('overview.noPools') : t('pools.empty')}
         head={
           <>
             <TableCell>{t('pools.col.name')}</TableCell>
             <TableCell>{t('pools.col.policies')}</TableCell>
-            <TableCell>{t('pools.col.tapes')}</TableCell>
-            <TableCell>{t('pools.col.files')}</TableCell>
-            <TableCell sx={{ minWidth: 240 }}>{t('pools.col.capacity')}</TableCell>
-            {isFullAccess && <TableCell>{t('common.actions')}</TableCell>}
+            <TableCell align="right">{t('pools.col.tapes')}</TableCell>
+            <TableCell align="right">{t('pools.col.files')}</TableCell>
+            <TableCell sx={{ minWidth: 250 }}>{t('pools.col.capacity')}</TableCell>
+            {isFullAccess && <TableCell align="right">{t('common.actions')}</TableCell>}
           </>
         }
       >
@@ -140,9 +142,27 @@ export function PoolsPage() {
                 '—'
               )}
             </TableCell>
-            <TableCell sx={{ whiteSpace: 'nowrap' }}>{pool.tape_count}</TableCell>
-            <TableCell sx={{ whiteSpace: 'nowrap' }}>{pool.file_count}</TableCell>
-            <TableCell sx={{ minWidth: 240 }}>
+            <TableCell
+              align="right"
+              sx={{
+                whiteSpace: 'nowrap',
+                fontFamily: MONO_FONT_FAMILY,
+                fontVariantNumeric: 'tabular-nums',
+              }}
+            >
+              {pool.tape_count}
+            </TableCell>
+            <TableCell
+              align="right"
+              sx={{
+                whiteSpace: 'nowrap',
+                fontFamily: MONO_FONT_FAMILY,
+                fontVariantNumeric: 'tabular-nums',
+              }}
+            >
+              {pool.file_count}
+            </TableCell>
+            <TableCell sx={{ minWidth: 250 }}>
               <CapacityBar
                 liveBytes={pool.live_bytes}
                 usedBytes={pool.used_bytes}
@@ -153,7 +173,7 @@ export function PoolsPage() {
               />
             </TableCell>
             {isFullAccess && (
-              <TableCell sx={{ whiteSpace: 'nowrap' }}>
+              <TableCell align="right" sx={{ whiteSpace: 'nowrap' }}>
                 <Tooltip title={t('common.edit')}>
                   <IconButton
                     size="small"

@@ -24,6 +24,14 @@ const emptyOverview = {
   tape_counts: { total: 2, usable: 2, assigned: 1, idle: 1, unsupported: 0, offline: 0 },
 };
 
+function TrackerTestWrapper({ children }: { children: ReactNode }) {
+  return (
+    <AuthProvider>
+      <TaskTrackerProvider>{children}</TaskTrackerProvider>
+    </AuthProvider>
+  );
+}
+
 describe('role-based navigation', () => {
   it('shows Hardware & Tapes and API Keys links for full_access keys', async () => {
     vi.spyOn(window.navigator, 'language', 'get').mockReturnValue('en-US');
@@ -201,6 +209,8 @@ describe('role-based navigation', () => {
     expect(segKinds).toEqual(['assigned', 'idle', 'unsupported']);
     expect(screen.getByText('2 tapes · 10 files')).toBeInTheDocument();
     expect(screen.getByText('/dev/nst0')).toBeInTheDocument();
+    expect(screen.getByText('OCT001L6')).toBeInTheDocument();
+    expect(screen.getByText('From Slot #1')).toBeInTheDocument();
     expect(screen.getByRole('link', { name: 'View all tapes' })).toHaveAttribute(
       'href',
       '/hardware',
@@ -247,6 +257,7 @@ describe('role-based navigation', () => {
       'latest.zip',
       'failed.zip',
     ]);
+    expect(screen.getByTestId('nav-active-tasks-badge')).toHaveTextContent('3');
   });
 
   it('preserves tracked tasks across refresh while auth validates, supports dock collapse and history view', async () => {
@@ -472,6 +483,131 @@ describe('role-based navigation', () => {
     }
   });
 
+  it('pauses background polling while document is hidden and refreshes when visible', async () => {
+    vi.useFakeTimers();
+    try {
+      let calls = 0;
+      const fetcher = () => {
+        calls += 1;
+        return Promise.resolve(calls);
+      };
+
+      const { unmount } = renderHook(() => usePollingQuery(fetcher, 1000));
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(calls).toBe(1);
+
+      vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden');
+      document.dispatchEvent(new Event('visibilitychange'));
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(4000);
+      });
+      expect(calls).toBe(1);
+
+      vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
+      await act(async () => {
+        document.dispatchEvent(new Event('visibilitychange'));
+        await Promise.resolve();
+      });
+      expect(calls).toBe(2);
+      unmount();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('batches multiple active tracked task polls through listTasks', async () => {
+    vi.useFakeTimers();
+    try {
+      window.localStorage.setItem(API_KEY_STORAGE_KEY, 'oct_admin_key');
+      const requestedUrls: string[] = [];
+
+      vi.spyOn(globalThis, 'fetch').mockImplementation((input) => {
+        const url = String(input);
+        requestedUrls.push(url);
+        if (url.endsWith('/api/v1/auth/me')) {
+          return Promise.resolve(
+            jsonResponse({
+              id: 'k1',
+              name: 'Admin Key',
+              key_prefix: 'oct_admi',
+              role: 'full_access',
+              permissions: [],
+              created_at: '2026-12-08T00:00:00Z',
+            }),
+          );
+        }
+        if (url.includes('/api/v1/tasks?limit=50')) {
+          return Promise.resolve(
+            jsonResponse({
+              tasks: [
+                {
+                  id: 't1',
+                  type: 'archive',
+                  status: 'succeeded',
+                  stage: 'completed',
+                  progress_bytes: 10,
+                  total_bytes: 10,
+                  speed_bps: 0,
+                  created_at: '2026-12-08T12:00:00Z',
+                  updated_at: '2026-12-08T12:01:00Z',
+                },
+                {
+                  id: 't2',
+                  type: 'archive',
+                  status: 'running',
+                  stage: 'writing',
+                  progress_bytes: 5,
+                  total_bytes: 10,
+                  speed_bps: 100,
+                  created_at: '2026-12-08T12:00:00Z',
+                  updated_at: '2026-12-08T12:01:00Z',
+                },
+              ],
+            }),
+          );
+        }
+        return Promise.resolve(jsonResponse({}, 404));
+      });
+
+      const { result, unmount } = renderHook(() => useTaskTracker(), {
+        wrapper: TrackerTestWrapper,
+      });
+      await act(async () => {
+        await Promise.resolve();
+      });
+
+      act(() => {
+        for (const id of ['t1', 't2']) {
+          result.current.trackTask({
+            id,
+            type: 'archive',
+            status: 'running',
+            stage: 'writing',
+            progress_bytes: 0,
+            total_bytes: 10,
+            speed_bps: 0,
+            created_at: '2026-12-08T12:00:00Z',
+            updated_at: '2026-12-08T12:00:00Z',
+          });
+        }
+      });
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1500);
+      });
+
+      expect(requestedUrls.some((u) => u.includes('/api/v1/tasks?limit=50'))).toBe(true);
+      expect(requestedUrls.some((u) => u.endsWith('/api/v1/tasks/t1'))).toBe(false);
+      expect(result.current.items.find((i) => i.id === 't1')?.task.status).toBe('succeeded');
+      unmount();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('auto-dismisses succeeded non-download and cancelled tracked tasks after 30s while keeping download_ready and failed tasks pinned', async () => {
     vi.useFakeTimers();
     try {
@@ -519,13 +655,7 @@ describe('role-based navigation', () => {
         return Promise.resolve(jsonResponse({}, 404));
       });
 
-      const wrapper = ({ children }: { children: ReactNode }) => (
-        <AuthProvider>
-          <TaskTrackerProvider>{children}</TaskTrackerProvider>
-        </AuthProvider>
-      );
-
-      const { result } = renderHook(() => useTaskTracker(), { wrapper });
+      const { result } = renderHook(() => useTaskTracker(), { wrapper: TrackerTestWrapper });
       await act(async () => {
         await Promise.resolve();
       });

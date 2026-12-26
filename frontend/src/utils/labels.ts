@@ -1,4 +1,3 @@
-import type { ChipProps } from '@mui/material/Chip';
 import { ApiError } from '../api/client';
 import type { FileFragment, FileRecord, TapeLocationType, TaskStatus } from '../api/types';
 import type { TranslationKey } from '../i18n/en';
@@ -20,6 +19,7 @@ const STAGE_KEYS: Record<string, TranslationKey> = {
   waiting_for_resources: 'taskStage.waiting_for_resources',
   waiting_for_drive: 'taskStage.waiting_for_drive',
   waiting_hardware: 'taskStage.waiting_hardware',
+  planning: 'taskStage.planning',
   loading_tape: 'taskStage.loading_tape',
   unloading_tape: 'taskStage.unloading_tape',
   syncing_hardware: 'taskStage.syncing_hardware',
@@ -139,8 +139,10 @@ export function formatLogAction(t: TranslateFn, action: string): string {
   return lookupLabel(t, LOG_ACTION_KEYS, action);
 }
 
-const STATUS_COLORS: Record<string, ChipProps['color']> = {
-  queued: 'default',
+export type StatusTone = 'neutral' | 'primary' | 'info' | 'success' | 'warning' | 'error';
+
+const STATUS_TONES: Record<string, StatusTone> = {
+  queued: 'neutral',
   enqueued: 'info',
   running: 'info',
   succeeded: 'success',
@@ -148,16 +150,16 @@ const STATUS_COLORS: Record<string, ChipProps['color']> = {
   cancelled: 'warning',
 };
 
-export function statusChipColor(status: string): ChipProps['color'] {
-  return STATUS_COLORS[status] ?? 'default';
+export function statusTone(status: string): StatusTone {
+  return STATUS_TONES[status] ?? 'neutral';
 }
 
 export function statusPaletteColor(status: TaskStatus): string {
-  const color = STATUS_COLORS[status];
-  if (!color || color === 'default') {
-    return 'divider';
+  const tone = STATUS_TONES[status];
+  if (!tone || tone === 'neutral') {
+    return 'text.disabled';
   }
-  return `${color}.main`;
+  return `${tone}.main`;
 }
 
 export function isAbortedError(err: unknown): boolean {

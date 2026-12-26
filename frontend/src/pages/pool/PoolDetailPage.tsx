@@ -4,8 +4,6 @@ import Alert from '@mui/material/Alert';
 import Box from '@mui/material/Box';
 import Button from '@mui/material/Button';
 import Card from '@mui/material/Card';
-import CardContent from '@mui/material/CardContent';
-import Chip from '@mui/material/Chip';
 import Stack from '@mui/material/Stack';
 import Tab from '@mui/material/Tab';
 import Tabs from '@mui/material/Tabs';
@@ -22,6 +20,8 @@ import { RefreshButton } from '../../components/RefreshButton';
 import { PoolPolicyChips } from '../../components/StatusChip';
 import { useI18n } from '../../i18n/context';
 import { useOnTaskFinished, useTaskTracker } from '../../tasks/context';
+import { MONO_FONT_FAMILY, accessibleToneColor, getOctopusSurfaces } from '../../theme/palette';
+import { formatBytes, formatPercent, isEffectivelyCompressed } from '../../utils/format';
 import { useAsyncQuery } from '../../utils/usePollingQuery';
 import { PoolFormDialog } from '../PoolFormDialog';
 import { PoolFileBrowser } from './PoolFileBrowser';
@@ -33,7 +33,80 @@ interface NoticeState {
   showTaskLink: boolean;
 }
 
-function PoolSummaryCard({
+function TelemetryCell({
+  label,
+  value,
+  sublabel,
+  accentTone,
+  action,
+  hasRightBorder,
+}: {
+  label: string;
+  value: string;
+  sublabel?: string;
+  accentTone?: 'warning' | 'info';
+  action?: ReactNode;
+  hasRightBorder?: boolean;
+}) {
+  return (
+    <Box
+      sx={{
+        p: 1.75,
+        minWidth: 0,
+        borderColor: 'divider',
+        borderBottom: { xs: 1, lg: 0 },
+        borderRight: { lg: hasRightBorder ? 1 : 0 },
+        display: 'flex',
+        flexDirection: 'column',
+        justifyContent: 'space-between',
+        gap: 0.5,
+      }}
+    >
+      <Typography
+        variant="caption"
+        color="text.secondary"
+        sx={{
+          fontSize: '0.6875rem',
+          fontWeight: 600,
+          letterSpacing: '0.05em',
+          textTransform: 'uppercase',
+        }}
+      >
+        {label}
+      </Typography>
+      <Stack
+        direction="row"
+        justifyContent="space-between"
+        alignItems="center"
+        spacing={1}
+        flexWrap="wrap"
+        useFlexGap
+      >
+        <Typography
+          variant="h6"
+          sx={(theme) => ({
+            fontVariantNumeric: 'tabular-nums',
+            color: accentTone ? accessibleToneColor(theme, accentTone) : 'text.primary',
+          })}
+        >
+          {value}
+        </Typography>
+        {action}
+      </Stack>
+      {sublabel && (
+        <Typography
+          variant="caption"
+          color="text.secondary"
+          sx={{ fontVariantNumeric: 'tabular-nums' }}
+        >
+          {sublabel}
+        </Typography>
+      )}
+    </Box>
+  );
+}
+
+function PoolTelemetryStrip({
   pool,
   isFullAccess,
   onOpenReorg,
@@ -43,52 +116,90 @@ function PoolSummaryCard({
   onOpenReorg: () => void;
 }) {
   const { t } = useI18n();
-  return (
-    <Card sx={{ mb: 3 }}>
-      <CardContent sx={{ py: 1.75, '&:last-child': { pb: 1.75 } }}>
-        <Stack
-          direction={{ xs: 'column', md: 'row' }}
-          justifyContent="space-between"
-          alignItems={{ xs: 'flex-start', md: 'center' }}
-          spacing={2}
-        >
-          <Typography variant="body2" color="text.secondary" sx={{ lineHeight: 1.4 }}>
-            {t('pools.countsSummary', {
-              tapes: pool.tape_count,
-              files: pool.file_count,
-            })}
-          </Typography>
+  const pct = formatPercent(pool.used_bytes, pool.total_capacity_bytes);
+  const compressed =
+    pool.logical_live_bytes !== undefined &&
+    isEffectivelyCompressed(pool.logical_live_bytes, pool.live_bytes);
 
-          <Stack
-            direction={{ xs: 'column', sm: 'row' }}
-            spacing={1.5}
-            alignItems={{ xs: 'flex-start', sm: 'center' }}
-            flexWrap="wrap"
-            useFlexGap
-            sx={{ width: { xs: '100%', md: 'auto' } }}
-          >
-            <CapacityBar
-              liveBytes={pool.live_bytes}
-              usedBytes={pool.used_bytes}
-              logicalLiveBytes={pool.logical_live_bytes}
-              deadBytes={pool.dead_bytes}
-              totalBytes={pool.total_capacity_bytes}
-              inline
-            />
-            {isFullAccess && pool.dead_bytes > 0 && (
+  return (
+    <Card sx={{ mb: 3, overflow: 'hidden' }}>
+      <Box
+        sx={{
+          display: 'grid',
+          gridTemplateColumns: {
+            xs: '1fr',
+            sm: 'repeat(2, minmax(0, 1fr))',
+            lg: 'repeat(4, minmax(0, 1fr))',
+          },
+        }}
+      >
+        <TelemetryCell
+          label={t('poolDetail.metric.capacity')}
+          value={formatBytes(pool.total_capacity_bytes)}
+          sublabel={t('poolDetail.metric.utilized', { pct })}
+          hasRightBorder
+        />
+        <TelemetryCell
+          label={t('poolDetail.metric.liveData')}
+          value={formatBytes(pool.live_bytes)}
+          sublabel={
+            compressed && pool.logical_live_bytes !== undefined
+              ? t('poolDetail.metric.logicalRatio', {
+                  original: formatBytes(pool.logical_live_bytes),
+                  ratio: (pool.logical_live_bytes / pool.live_bytes).toFixed(2),
+                })
+              : undefined
+          }
+          accentTone="info"
+          hasRightBorder
+        />
+        <TelemetryCell
+          label={t('poolDetail.metric.reclaimable')}
+          value={formatBytes(pool.dead_bytes)}
+          accentTone={pool.dead_bytes > 0 ? 'warning' : undefined}
+          action={
+            isFullAccess && pool.dead_bytes > 0 ? (
               <Button
                 size="small"
                 variant="outlined"
                 color="warning"
-                startIcon={<AutoFixHighOutlinedIcon />}
+                startIcon={<AutoFixHighOutlinedIcon sx={{ fontSize: 15 }} />}
                 onClick={onOpenReorg}
+                sx={{ height: 26, px: 1, fontSize: '0.73rem' }}
               >
                 {t('poolDetail.reorgShortcut')}
               </Button>
-            )}
-          </Stack>
-        </Stack>
-      </CardContent>
+            ) : undefined
+          }
+          hasRightBorder
+        />
+        <TelemetryCell
+          label={t('poolDetail.metric.inventory')}
+          value={t('pools.countsSummary', {
+            tapes: pool.tape_count,
+            files: pool.file_count,
+          })}
+        />
+      </Box>
+
+      <Box
+        sx={(theme) => ({
+          px: 2,
+          py: 1.375,
+          borderTop: 1,
+          borderColor: 'divider',
+          bgcolor: getOctopusSurfaces(theme).elevated,
+        })}
+      >
+        <CapacityBar
+          liveBytes={pool.live_bytes}
+          usedBytes={pool.used_bytes}
+          logicalLiveBytes={pool.logical_live_bytes}
+          deadBytes={pool.dead_bytes}
+          totalBytes={pool.total_capacity_bytes}
+          showSummaryHeader={false}
+        />
+      </Box>
     </Card>
   );
 }
@@ -208,7 +319,7 @@ export function PoolDetailPage() {
       ) : (
         <>
           {pool && (
-            <PoolSummaryCard
+            <PoolTelemetryStrip
               pool={pool}
               isFullAccess={isFullAccess}
               onOpenReorg={() => setReorgOpen(true)}
@@ -229,15 +340,30 @@ export function PoolDetailPage() {
                 value="tapes"
                 label={t('poolDetail.tab.tapes')}
                 icon={
-                  <Chip
+                  <Box
                     component="span"
-                    size="small"
-                    variant="outlined"
-                    label={detail?.tapes.length ?? 0}
-                  />
+                    sx={(theme) => ({
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      minWidth: 20,
+                      height: 19,
+                      px: 0.65,
+                      borderRadius: '4px',
+                      border: '1px solid',
+                      borderColor: getOctopusSurfaces(theme).borderStrong,
+                      bgcolor: getOctopusSurfaces(theme).recessed,
+                      fontFamily: MONO_FONT_FAMILY,
+                      fontVariantNumeric: 'tabular-nums',
+                      fontSize: '0.6875rem',
+                      fontWeight: 600,
+                    })}
+                  >
+                    {detail?.tapes.length ?? 0}
+                  </Box>
                 }
                 iconPosition="end"
-                sx={{ minHeight: 48, '& .MuiTab-iconWrapper': { ml: 0.75, mr: 0 } }}
+                sx={{ minHeight: 42, '& .MuiTab-iconWrapper': { ml: 0.75, mr: 0 } }}
               />
             </Tabs>
           </Box>
@@ -249,7 +375,7 @@ export function PoolDetailPage() {
               poolName={decodedName}
               tapes={detail?.tapes ?? []}
               onChanged={reload}
-              onNotify={handleNotify}
+              onOpenReorganize={() => setReorgOpen(true)}
             />
           )}
         </>

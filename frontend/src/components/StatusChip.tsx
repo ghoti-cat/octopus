@@ -1,4 +1,6 @@
-import Chip, { type ChipProps } from '@mui/material/Chip';
+import type { ReactNode } from 'react';
+import { alpha, keyframes, type SxProps, type Theme } from '@mui/material/styles';
+import Box from '@mui/material/Box';
 import Stack from '@mui/material/Stack';
 import Tooltip from '@mui/material/Tooltip';
 import Typography from '@mui/material/Typography';
@@ -6,10 +8,95 @@ import HourglassTopOutlinedIcon from '@mui/icons-material/HourglassTopOutlined';
 import WarningAmberOutlinedIcon from '@mui/icons-material/WarningAmberOutlined';
 import type { FileRecord, Pool, TapeStatus, TaskStatus, TaskType } from '../api/types';
 import { useI18n } from '../i18n/context';
-import { formatStageLabel, statusChipColor } from '../utils/labels';
+import { MONO_FONT_FAMILY, accessibleToneColor, getOctopusSurfaces } from '../theme/palette';
+import { formatStageLabel, statusTone, type StatusTone } from '../utils/labels';
 
-const TAPE_COLORS: Record<TapeStatus, ChipProps['color']> = {
-  blank: 'default',
+const statusPulse = keyframes`
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.45; transform: scale(0.86); }
+`;
+
+interface StatusPillProps {
+  label: ReactNode;
+  tone?: StatusTone;
+  dot?: boolean;
+  pulse?: boolean;
+  icon?: ReactNode;
+  sx?: SxProps<Theme>;
+}
+
+export function StatusPill({
+  label,
+  tone = 'neutral',
+  dot = true,
+  pulse = false,
+  icon,
+  sx,
+}: StatusPillProps) {
+  const baseSx: SxProps<Theme> = (theme) => {
+    const isDark = theme.palette.mode === 'dark';
+    const surfaces = getOctopusSurfaces(theme);
+    const isNeutral = tone === 'neutral';
+    const mainColor = isNeutral ? theme.palette.secondary.main : theme.palette[tone].main;
+    const fgColor = isNeutral ? theme.palette.text.secondary : accessibleToneColor(theme, tone);
+    const borderAlpha = isDark ? 0.32 : 0.25;
+    const bgAlpha = isDark ? 0.13 : 0.08;
+
+    return {
+      display: 'inline-flex',
+      alignItems: 'center',
+      gap: 0.625,
+      height: 22,
+      px: 0.875,
+      borderRadius: '6px',
+      border: '1px solid',
+      borderColor: isNeutral ? surfaces.borderStrong : alpha(mainColor, borderAlpha),
+      bgcolor: isNeutral ? surfaces.recessed : alpha(mainColor, bgAlpha),
+      color: fgColor,
+      fontSize: '0.72rem',
+      fontWeight: 600,
+      letterSpacing: '0.01em',
+      lineHeight: 1,
+      whiteSpace: 'nowrap',
+      userSelect: 'none',
+    };
+  };
+
+  const mergedSx: SxProps<Theme> = sx
+    ? ([baseSx, ...(Array.isArray(sx) ? sx : [sx])] as SxProps<Theme>)
+    : baseSx;
+
+  return (
+    <Box component="span" sx={mergedSx}>
+      {icon ? (
+        <Box component="span" sx={{ display: 'inline-flex', alignItems: 'center', flexShrink: 0 }}>
+          {icon}
+        </Box>
+      ) : (
+        dot && (
+          <Box
+            component="span"
+            aria-hidden="true"
+            sx={(theme) => ({
+              width: 6,
+              height: 6,
+              borderRadius: '50%',
+              flexShrink: 0,
+              bgcolor: tone === 'neutral' ? theme.palette.text.disabled : theme.palette[tone].main,
+              ...(pulse && {
+                animation: `${statusPulse} 1.6s ease-in-out infinite`,
+              }),
+            })}
+          />
+        )
+      )}
+      <span>{label}</span>
+    </Box>
+  );
+}
+
+const TAPE_TONES: Record<TapeStatus, StatusTone> = {
+  blank: 'neutral',
   writable: 'success',
   full: 'info',
   damaged: 'error',
@@ -21,21 +108,21 @@ export function PoolPolicyChips({ pool }: { pool: Pool }) {
   return (
     <>
       {pool.compression && (
-        <Chip size="small" color="primary" label={t('pools.policy.compression')} />
+        <StatusPill tone="primary" dot={false} label={t('pools.policy.compression')} />
       )}
       {pool.auto_evict_oldest && (
-        <Chip size="small" color="warning" label={t('pools.policy.autoEvict')} />
+        <StatusPill tone="warning" dot={false} label={t('pools.policy.autoEvict')} />
       )}
     </>
   );
 }
 
-export function DriveStatusChip({ busy, sx }: { busy: boolean; sx?: ChipProps['sx'] }) {
+export function DriveStatusChip({ busy, sx }: { busy: boolean; sx?: SxProps<Theme> }) {
   const { t } = useI18n();
   return (
-    <Chip
-      size="small"
-      color={busy ? 'info' : 'default'}
+    <StatusPill
+      tone={busy ? 'info' : 'neutral'}
+      pulse={busy}
       label={busy ? t('overview.driveBusy') : t('overview.driveIdle')}
       sx={sx}
     />
@@ -44,24 +131,42 @@ export function DriveStatusChip({ busy, sx }: { busy: boolean; sx?: ChipProps['s
 
 export function TapeStatusChip({ status }: { status: TapeStatus }) {
   const { t } = useI18n();
-  return (
-    <Chip
-      size="small"
-      color={TAPE_COLORS[status] ?? 'default'}
-      variant={status === 'blank' ? 'outlined' : 'filled'}
-      label={t(`status.tape.${status}`)}
-    />
-  );
+  return <StatusPill tone={TAPE_TONES[status] ?? 'neutral'} label={t(`status.tape.${status}`)} />;
 }
 
 export function TaskStatusChip({ status }: { status: TaskStatus }) {
   const { t } = useI18n();
-  return <Chip size="small" color={statusChipColor(status)} label={t(`status.task.${status}`)} />;
+  return (
+    <StatusPill
+      tone={statusTone(status)}
+      pulse={status === 'running'}
+      label={t(`status.task.${status}`)}
+    />
+  );
 }
 
 export function TaskTypeChip({ type }: { type: TaskType }) {
   const { t } = useI18n();
-  return <Chip size="small" variant="outlined" label={t(`taskType.${type}`)} />;
+  return (
+    <Box
+      component="span"
+      sx={(theme) => ({
+        display: 'inline-flex',
+        alignItems: 'center',
+        height: 21,
+        px: 0.75,
+        borderRadius: '5px',
+        border: '1px solid',
+        borderColor: getOctopusSurfaces(theme).border,
+        color: 'text.primary',
+        fontSize: '0.72rem',
+        fontWeight: 600,
+        whiteSpace: 'nowrap',
+      })}
+    >
+      {t(`taskType.${type}`)}
+    </Box>
+  );
 }
 
 export function TaskStageChip({ stage }: { stage: string }) {
@@ -69,7 +174,15 @@ export function TaskStageChip({ stage }: { stage: string }) {
   if (!stage) {
     return <>—</>;
   }
-  return <Chip size="small" variant="outlined" label={formatStageLabel(t, stage)} />;
+  return (
+    <Typography
+      component="span"
+      variant="caption"
+      sx={{ color: 'text.secondary', fontWeight: 500, whiteSpace: 'nowrap' }}
+    >
+      {formatStageLabel(t, stage)}
+    </Typography>
+  );
 }
 
 export function AvailabilityBadge({
@@ -81,43 +194,46 @@ export function AvailabilityBadge({
 }) {
   const { t } = useI18n();
   if (file.status === 'deleted') {
-    return <Chip size="small" color="default" variant="outlined" label={t('files.deleted')} />;
+    return <StatusPill tone="neutral" label={t('files.deleted')} />;
   }
   if (file.status === 'evicted') {
     return (
       <Tooltip title={t('files.evictedTooltip')}>
-        <Chip size="small" color="warning" variant="outlined" label={t('files.evicted')} />
+        <span>
+          <StatusPill tone="warning" label={t('files.evicted')} />
+        </span>
       </Tooltip>
     );
   }
   if (file.status === 'staging' || file.status === 'archiving') {
     return (
       <Tooltip title={t('files.pendingArchiveTooltip')}>
-        <Chip
-          size="small"
-          color="info"
-          variant="outlined"
-          icon={<HourglassTopOutlinedIcon sx={{ fontSize: 15 }} />}
-          label={t('files.pendingArchive')}
-        />
+        <span>
+          <StatusPill
+            tone="info"
+            pulse
+            icon={<HourglassTopOutlinedIcon sx={{ fontSize: 13 }} />}
+            label={t('files.pendingArchive')}
+          />
+        </span>
       </Tooltip>
     );
   }
   if (file.status === 'failed') {
     return (
       <Tooltip title={t('files.archiveFailedTooltip')}>
-        <Chip
-          size="small"
-          color="error"
-          variant="outlined"
-          icon={<WarningAmberOutlinedIcon sx={{ fontSize: 15 }} />}
-          label={t('files.archiveFailed')}
-        />
+        <span>
+          <StatusPill
+            tone="error"
+            icon={<WarningAmberOutlinedIcon sx={{ fontSize: 13 }} />}
+            label={t('files.archiveFailed')}
+          />
+        </span>
       </Tooltip>
     );
   }
   if (file.available) {
-    return <Chip size="small" color="success" variant="outlined" label={t('files.available')} />;
+    return <StatusPill tone="success" label={t('files.available')} />;
   }
   const missingList = file.missing_volumes.join(', ');
   const tooltip =
@@ -126,15 +242,18 @@ export function AvailabilityBadge({
       : t('files.unavailableTooltip', { volumes: missingList || '—' });
   return (
     <Tooltip title={tooltip}>
-      <Stack direction="row" spacing={0.5} alignItems="center" flexWrap="wrap">
-        <Chip
-          size="small"
-          color="error"
-          icon={<WarningAmberOutlinedIcon sx={{ fontSize: 15 }} />}
+      <Stack direction="row" spacing={0.625} alignItems="center" flexWrap="wrap">
+        <StatusPill
+          tone="error"
+          icon={<WarningAmberOutlinedIcon sx={{ fontSize: 13 }} />}
           label={t('files.unavailable')}
         />
         {showMissingVolumes && missingList && (
-          <Typography variant="caption" color="error.main">
+          <Typography
+            variant="caption"
+            color="error.main"
+            sx={{ fontFamily: MONO_FONT_FAMILY, fontWeight: 600 }}
+          >
             {missingList}
           </Typography>
         )}

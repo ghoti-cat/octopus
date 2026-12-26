@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ChangeEvent, type DragEvent } from 'react';
+import { useEffect, useState, type ChangeEvent, type DragEvent } from 'react';
 import Box from '@mui/material/Box';
 import Button from '@mui/material/Button';
 import LinearProgress from '@mui/material/LinearProgress';
@@ -6,14 +6,13 @@ import Stack from '@mui/material/Stack';
 import TextField from '@mui/material/TextField';
 import Typography from '@mui/material/Typography';
 import CloudUploadOutlinedIcon from '@mui/icons-material/CloudUploadOutlined';
-import { uploadPoolFile, type UploadHandle, type UploadProgress } from '../../api/client';
 import type { Task } from '../../api/types';
 import { ModalDialog } from '../../components/ModalDialog';
 import { useI18n } from '../../i18n/context';
-import { useBlockNavigation } from '../../navigation/context';
+import { MONO_FONT_FAMILY, getOctopusSurfaces } from '../../theme/palette';
 import { formatBytes, formatPercent, formatSpeed } from '../../utils/format';
-import { isAbortedError, localizedErrorMessage } from '../../utils/labels';
 import { renderWithCode } from '../../utils/renderWithCode';
+import { usePoolUpload } from './usePoolUpload';
 
 interface UploadFileDialogProps {
   open: boolean;
@@ -34,30 +33,17 @@ export function UploadFileDialog({
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [objectKey, setObjectKey] = useState('');
   const [dragging, setDragging] = useState(false);
-  const [uploading, setUploading] = useState(false);
-  const [progress, setProgress] = useState<UploadProgress | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const handleRef = useRef<UploadHandle | null>(null);
 
-  useBlockNavigation(uploading);
-
-  useEffect(
-    () => () => {
-      handleRef.current?.abort();
-    },
-    [],
-  );
+  const { uploading, activeUpload, uploadError, clearUploadError, cancelUpload, uploadFiles } =
+    usePoolUpload(poolName);
 
   useEffect(() => {
     if (!open) return;
     setSelectedFile(null);
     setObjectKey(currentPrefix);
     setDragging(false);
-    setUploading(false);
-    setProgress(null);
-    setError(null);
-    handleRef.current = null;
-  }, [open, currentPrefix]);
+    clearUploadError();
+  }, [open, currentPrefix, clearUploadError]);
 
   const applyFile = (file: File | null) => {
     setSelectedFile(file);
@@ -90,27 +76,15 @@ export function UploadFileDialog({
   const handleStart = async () => {
     const trimmedKey = objectKey.trim();
     if (!selectedFile || !trimmedKey) return;
-    setUploading(true);
-    setError(null);
-    setProgress({ loaded: 0, total: selectedFile.size, speedBps: 0 });
-    const handle = uploadPoolFile(poolName, trimmedKey, selectedFile, (next) => {
-      setProgress(next);
-    });
-    handleRef.current = handle;
-    try {
-      const res = await handle.promise;
-      onUploaded(trimmedKey, res.task);
+    const completed = await uploadFiles([{ file: selectedFile, objectKey: trimmedKey }]);
+    const first = completed[0];
+    if (first) {
+      onUploaded(first.objectKey, first.task);
       onClose();
-    } catch (err: unknown) {
-      if (!isAbortedError(err)) {
-        setError(localizedErrorMessage(err, t));
-      }
-    } finally {
-      handleRef.current = null;
-      setUploading(false);
     }
   };
 
+  const progress = activeUpload?.progress ?? null;
   const pct = progress ? formatPercent(progress.loaded, progress.total) : 0;
 
   return (
@@ -118,12 +92,12 @@ export function UploadFileDialog({
       open={open}
       title={t('upload.title', { pool: poolName })}
       busy={uploading}
-      error={error}
+      error={uploadError}
       onClose={onClose}
       actions={
         <>
           {uploading ? (
-            <Button color="warning" onClick={() => handleRef.current?.abort()}>
+            <Button color="warning" onClick={cancelUpload}>
               {t('upload.cancelUpload')}
             </Button>
           ) : (
@@ -149,15 +123,15 @@ export function UploadFileDialog({
           onDragOver={onDragOver}
           onDragLeave={onDragLeave}
           onDrop={onDrop}
-          sx={{
+          sx={(theme) => ({
             p: 2.5,
-            border: '2px dashed',
-            borderColor: dragging ? 'primary.main' : 'divider',
-            borderRadius: 1.5,
-            bgcolor: dragging ? 'action.hover' : 'transparent',
+            border: '1px dashed',
+            borderColor: dragging ? 'primary.main' : getOctopusSurfaces(theme).borderStrong,
+            borderRadius: '6px',
+            bgcolor: dragging ? 'action.hover' : getOctopusSurfaces(theme).recessed,
             textAlign: 'center',
             transition: 'border-color 150ms ease, background-color 150ms ease',
-          }}
+          })}
         >
           <Stack spacing={1} alignItems="center">
             <Button
@@ -172,7 +146,12 @@ export function UploadFileDialog({
             <Typography
               variant="caption"
               color="text.secondary"
-              sx={{ overflowWrap: 'anywhere', wordBreak: 'break-word', maxWidth: '100%' }}
+              sx={{
+                overflowWrap: 'anywhere',
+                wordBreak: 'break-word',
+                maxWidth: '100%',
+                fontVariantNumeric: 'tabular-nums',
+              }}
             >
               {selectedFile
                 ? `${selectedFile.name} · ${formatBytes(selectedFile.size)}`
@@ -192,6 +171,7 @@ export function UploadFileDialog({
           disabled={uploading}
           fullWidth
           required
+          sx={{ '& .MuiInputBase-input': { fontFamily: MONO_FONT_FAMILY, fontSize: '0.84rem' } }}
         />
 
         {uploading && progress && (
@@ -199,9 +179,14 @@ export function UploadFileDialog({
             <LinearProgress
               variant="determinate"
               value={pct}
-              sx={{ height: 8, borderRadius: 99, mb: 0.75 }}
+              color="info"
+              sx={{ height: 5, borderRadius: '3px', mb: 0.75 }}
             />
-            <Typography variant="caption" color="text.secondary">
+            <Typography
+              variant="caption"
+              color="text.secondary"
+              sx={{ fontVariantNumeric: 'tabular-nums' }}
+            >
               {t('upload.uploading', {
                 loaded: formatBytes(progress.loaded),
                 total: formatBytes(progress.total),

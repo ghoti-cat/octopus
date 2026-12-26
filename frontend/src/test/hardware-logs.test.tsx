@@ -142,12 +142,21 @@ describe('hardware slot actions, task tracker dock, and operation logs', () => {
     expect(await screen.findByText('Tape Slots')).toBeInTheDocument();
     expect(screen.getByText('Slot 1')).toBeInTheDocument();
     expect(screen.getByText('Slot 2')).toBeInTheDocument();
-    expect(screen.getByText('Empty Slot').closest('.MuiChip-colorSecondary')).toBeTruthy();
+    const emptySlotEl = screen.getByText('Empty Slot');
+    expect(emptySlotEl).toBeInTheDocument();
+    expect(emptySlotEl.closest('.MuiChip-colorSecondary')).toBeNull();
     expect(screen.getByText('SN:')).toBeInTheDocument();
     expect(screen.getByText('M0009KL5')).toBeInTheDocument();
     expect(screen.getByText('LTO-6')).toBeInTheDocument();
     expect(screen.getAllByText('LTO-5').length).toBeGreaterThanOrEqual(2);
     expect(screen.getByText('Blank')).toBeInTheDocument();
+
+    // Client-side slot status filter narrows the slot matrix cleanly.
+    await user.click(screen.getByRole('button', { name: 'Empty (1)' }));
+    expect(screen.queryByText('Slot 1')).not.toBeInTheDocument();
+    expect(screen.getByText('Slot 2')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'All (2)' }));
+    expect(screen.getByText('Slot 1')).toBeInTheDocument();
 
     // Scan and Mark Damaged live inside the overflow menu.
     await user.click(screen.getByRole('button', { name: 'More tape actions' }));

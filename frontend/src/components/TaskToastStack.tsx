@@ -1,5 +1,6 @@
 import { useEffect, useState, type FocusEvent } from 'react';
 import { Link as RouterLink } from 'react-router-dom';
+import { alpha, keyframes } from '@mui/material/styles';
 import Alert from '@mui/material/Alert';
 import Box from '@mui/material/Box';
 import Button from '@mui/material/Button';
@@ -23,6 +24,7 @@ import type { TaskStatus } from '../api/types';
 import { useAuth } from '../auth/context';
 import { useI18n } from '../i18n/context';
 import { useTaskTracker, type TrackedTaskItem } from '../tasks/context';
+import { MONO_FONT_FAMILY, getOctopusSurfaces } from '../theme/palette';
 import {
   compareTasksOldestFirst,
   formatBytes,
@@ -34,7 +36,10 @@ import { formatStageLabel, statusPaletteColor } from '../utils/labels';
 import { useTaskDownload } from '../utils/useTaskDownload';
 import { TaskTypeChip } from './StatusChip';
 
-const DARK_TOAST_SURFACE = '#211b33';
+const syncSpin = keyframes`
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+`;
 
 function TaskStatusIcon({ status }: { status: TaskStatus }) {
   const { t } = useI18n();
@@ -43,20 +48,29 @@ function TaskStatusIcon({ status }: { status: TaskStatus }) {
   const icon = (() => {
     switch (status) {
       case 'running':
-        return <SyncIcon sx={{ fontSize: 18, color: 'info.main', display: 'block' }} />;
+        return (
+          <SyncIcon
+            sx={{
+              fontSize: 17,
+              color: 'info.main',
+              display: 'block',
+              animation: `${syncSpin} 1.4s linear infinite`,
+            }}
+          />
+        );
       case 'succeeded':
         return (
-          <CheckCircleOutlineIcon sx={{ fontSize: 18, color: 'success.main', display: 'block' }} />
+          <CheckCircleOutlineIcon sx={{ fontSize: 17, color: 'success.main', display: 'block' }} />
         );
       case 'failed':
-        return <ErrorOutlineIcon sx={{ fontSize: 18, color: 'error.main', display: 'block' }} />;
+        return <ErrorOutlineIcon sx={{ fontSize: 17, color: 'error.main', display: 'block' }} />;
       case 'cancelled':
         return (
-          <CancelOutlinedIcon sx={{ fontSize: 18, color: 'warning.main', display: 'block' }} />
+          <CancelOutlinedIcon sx={{ fontSize: 17, color: 'warning.main', display: 'block' }} />
         );
       default:
         return (
-          <ScheduleOutlinedIcon sx={{ fontSize: 18, color: 'text.secondary', display: 'block' }} />
+          <ScheduleOutlinedIcon sx={{ fontSize: 17, color: 'text.secondary', display: 'block' }} />
         );
     }
   })();
@@ -106,15 +120,31 @@ function TaskToastCard({
   return (
     <Paper
       elevation={0}
-      sx={(theme) => ({
-        p: 1.5,
-        border: 1,
-        borderColor: statusPaletteColor(task.status),
-        borderLeftWidth: 4,
-        borderRadius: 1.5,
-        bgcolor:
-          theme.palette.mode === 'dark' ? DARK_TOAST_SURFACE : theme.palette.background.paper,
-      })}
+      sx={(theme) => {
+        const surfaces = getOctopusSurfaces(theme);
+        const isDark = theme.palette.mode === 'dark';
+        return {
+          position: 'relative',
+          overflow: 'hidden',
+          p: 1.5,
+          pl: 1.875,
+          border: '1px solid',
+          borderColor: surfaces.border,
+          borderRadius: '8px',
+          bgcolor: alpha(surfaces.overlay, isDark ? 0.94 : 0.96),
+          backdropFilter: 'blur(12px)',
+          boxShadow: surfaces.floatingShadow,
+          '&::before': {
+            content: '""',
+            position: 'absolute',
+            left: 0,
+            top: 0,
+            bottom: 0,
+            width: 3,
+            bgcolor: statusPaletteColor(task.status),
+          },
+        };
+      }}
     >
       <Stack spacing={1}>
         <Stack direction="row" justifyContent="space-between" alignItems="center" spacing={1}>
@@ -129,12 +159,18 @@ function TaskToastCard({
               onClick={onDismiss}
               sx={{ p: 0.25 }}
             >
-              <CloseIcon fontSize="small" />
+              <CloseIcon sx={{ fontSize: 16 }} />
             </IconButton>
           </Tooltip>
         </Stack>
 
-        <Typography variant="body2" fontWeight={600} noWrap title={item.label}>
+        <Typography
+          variant="body2"
+          fontWeight={600}
+          noWrap
+          title={item.label}
+          sx={{ fontFamily: MONO_FONT_FAMILY, fontSize: '0.78rem' }}
+        >
           {item.label}
         </Typography>
 
@@ -143,7 +179,8 @@ function TaskToastCard({
             <LinearProgress
               variant={hasBytes ? 'determinate' : 'indeterminate'}
               value={hasBytes ? pct : undefined}
-              sx={{ height: 5, borderRadius: 99, mb: 0.5 }}
+              color="info"
+              sx={{ height: 4, borderRadius: '2px', mb: 0.625 }}
             />
             <Stack
               direction="row"
@@ -160,7 +197,7 @@ function TaskToastCard({
                 <Typography
                   variant="caption"
                   color="text.secondary"
-                  sx={{ fontVariantNumeric: 'tabular-nums' }}
+                  sx={{ fontFamily: MONO_FONT_FAMILY, fontVariantNumeric: 'tabular-nums' }}
                 >
                   {formatBytes(task.progress_bytes)} / {formatBytes(task.total_bytes)} ·{' '}
                   {formatSpeed(task.speed_bps)}
@@ -263,9 +300,9 @@ export function TaskToastStack() {
         right: { xs: 12, sm: 20 },
         bottom: { xs: 12, sm: 20 },
         zIndex: theme.zIndex.modal,
-        width: 340,
+        width: 348,
         maxWidth: 'calc(100vw - 24px)',
-        maxHeight: '70vh',
+        maxHeight: '72vh',
         display: 'flex',
         flexDirection: 'column',
         gap: 1,
@@ -274,20 +311,30 @@ export function TaskToastStack() {
     >
       <Paper
         elevation={0}
-        sx={(theme) => ({
-          px: 1.5,
-          py: 0.75,
-          border: 1,
-          borderColor: 'divider',
-          borderRadius: 1.5,
-          flexShrink: 0,
-          pointerEvents: 'auto',
-          bgcolor:
-            theme.palette.mode === 'dark' ? DARK_TOAST_SURFACE : theme.palette.background.paper,
-        })}
+        sx={(theme) => {
+          const surfaces = getOctopusSurfaces(theme);
+          const isDark = theme.palette.mode === 'dark';
+          return {
+            px: 1.5,
+            py: 0.75,
+            border: '1px solid',
+            borderColor: surfaces.border,
+            borderRadius: '8px',
+            flexShrink: 0,
+            pointerEvents: 'auto',
+            bgcolor: alpha(surfaces.overlay, isDark ? 0.94 : 0.96),
+            backdropFilter: 'blur(12px)',
+            boxShadow: surfaces.floatingShadow,
+          };
+        }}
       >
         <Stack direction="row" justifyContent="space-between" alignItems="center" spacing={1}>
-          <Typography variant="caption" fontWeight={700} color="text.secondary">
+          <Typography
+            variant="caption"
+            fontWeight={700}
+            color="text.secondary"
+            sx={{ fontVariantNumeric: 'tabular-nums', letterSpacing: '0.02em' }}
+          >
             {t('tracker.dockTitle', { count: items.length })}
           </Typography>
           <Stack direction="row" spacing={0.5} alignItems="center">
@@ -315,7 +362,17 @@ export function TaskToastStack() {
       </Paper>
 
       {!collapsed && (
-        <Stack spacing={1} sx={{ overflowY: 'auto', minHeight: 0, pointerEvents: 'auto' }}>
+        <Stack
+          spacing={1}
+          sx={{
+            overflowY: 'auto',
+            minHeight: 0,
+            pb: 0.5,
+            px: 0.25,
+            mx: -0.25,
+            pointerEvents: 'auto',
+          }}
+        >
           {downloadError && (
             <Alert severity="error" onClose={clearDownloadError} sx={{ py: 0.5 }}>
               {downloadError}
