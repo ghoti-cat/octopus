@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"time"
 
 	"github.com/ghoti-cat/octopus/internal/store"
 	"github.com/ghoti-cat/octopus/internal/tape"
@@ -37,7 +38,7 @@ func (e *Engine) SubmitRestore(ctx context.Context, poolID, fileID string) (stor
 	}
 	return e.createTask(ctx, store.Task{
 		Type: store.TaskTypeRestore, PoolID: file.PoolID, FileID: file.ID, ObjectKey: file.ObjectKey,
-		TotalBytes: file.SizeBytes, Stage: "queued",
+		TotalBytes: file.SizeBytes, Stage: stageQueued,
 	})
 }
 
@@ -88,7 +89,7 @@ func (e *Engine) runRestore(ctx context.Context, task store.Task, begin func(str
 		_ = os.Remove(path)
 		return fmt.Errorf("%w: file SHA-256 %s, expected %s", ErrVerifyFailed, sumHex, file.SHA256)
 	}
-	expires := timeNow().Add(e.opts.RestoreRetention)
+	expires := time.Now().UTC().Add(e.opts.RestoreRetention)
 	e.updateTask(ctx, task.ID, func(t *store.Task) {
 		t.StagingPath = path
 		t.DownloadExpiresAt = &expires
@@ -134,7 +135,7 @@ func (e *Engine) streamRestoreFile(
 		return nil
 	}
 	if len(frags) == 0 {
-		if err := begin("reading"); err != nil {
+		if err := begin(stageReading); err != nil {
 			return "", err
 		}
 		if err := openOut(); err != nil {
@@ -154,7 +155,7 @@ func (e *Engine) streamRestoreFile(
 		if err := openOut(); err != nil {
 			return "", err
 		}
-		e.setStage(ctx, task.ID, "reading")
+		e.setStage(ctx, task.ID, stageReading)
 		if err := e.readFragment(ctx, task.ID, l.drive, file, f, dst, prog.step()); err != nil {
 			return "", err
 		}
@@ -180,7 +181,7 @@ func (e *Engine) remountForRestore(
 	e.unmount(prev)
 	var onClaimed func() error
 	if firstMount {
-		onClaimed = func() error { return begin("loading_tape") }
+		onClaimed = func() error { return begin(stageLoadingTape) }
 	}
 	return e.mountVolume(ctx, taskID, volumeTag, onClaimed)
 }
@@ -188,13 +189,13 @@ func (e *Engine) remountForRestore(
 // readFragment positions the drive at a fragment and streams its verified
 // payload into dst.
 func (e *Engine) readFragment(ctx context.Context, taskID string, d tape.Drive, file store.FileRecord, f store.FileFragment, dst io.Writer, onProgress func(int64)) error {
-	if err := e.retryDriveOp(ctx, taskID, "reading", func() error {
+	if err := e.retryDriveOp(ctx, taskID, func() error {
 		return d.SeekFile(ctx, f.TapeFileNumber)
 	}); err != nil {
 		return fmt.Errorf("engine: seek %s file %d: %w", f.VolumeTag, f.TapeFileNumber, err)
 	}
 	var r io.ReadCloser
-	if err := e.retryDriveOp(ctx, taskID, "reading", func() error {
+	if err := e.retryDriveOp(ctx, taskID, func() error {
 		var oerr error
 		r, oerr = d.OpenRead(ctx)
 		return oerr

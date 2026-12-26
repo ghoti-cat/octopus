@@ -174,6 +174,47 @@ id = "d1"
 device = "b"`, "changer_address 0 is duplicated"},
 		{"missing changer", `[hardware]
 driver = "linux"`, "changer_device"},
+		{"blank mtx_binary", `[hardware]
+driver = "linux"
+changer_device = "/dev/sg2"
+mtx_binary = "   "
+[[hardware.drives]]
+id = "d0"
+device = "/dev/nst0"`, "hardware.mtx_binary"},
+		{"blank mt_binary", `[hardware]
+driver = "linux"
+changer_device = "/dev/sg2"
+mt_binary = "   "
+[[hardware.drives]]
+id = "d0"
+device = "/dev/nst0"`, "hardware.mt_binary"},
+		{"blank drive id", `[hardware]
+driver = "mock"
+[[hardware.drives]]
+id = "   "
+device = "mock-nst0"`, "hardware.drives[0].id is required"},
+		{"blank drive device", `[hardware]
+driver = "mock"
+[[hardware.drives]]
+id = "d0"
+device = "   "`, "hardware.drives[0].device is required"},
+		{"trimmed duplicate drive id", `[hardware]
+driver = "mock"
+[[hardware.drives]]
+id = "d0"
+device = "a"
+[[hardware.drives]]
+id = " d0 "
+changer_address = 1
+device = "b"`, "id \"d0\" is duplicated"},
+		{"mock initial_tapes exceeds slot_count", `[hardware]
+driver = "mock"
+[hardware.mock]
+slot_count = 2
+initial_tapes = ["OCT001L6", "OCT002L6", "OCT003L6"]
+[[hardware.drives]]
+id = "d0"
+device = "mock-nst0"`, "hardware.mock.initial_tapes"},
 		{"bad toml", `[hardware`, "parse toml"},
 	}
 	for _, tt := range tests {

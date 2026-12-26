@@ -4,15 +4,12 @@ import (
 	"cmp"
 	"context"
 	"database/sql"
-	"errors"
 	"fmt"
 	"slices"
 	"strings"
-	"time"
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/ghoti-cat/octopus/internal/tape"
 	"github.com/google/uuid"
 )
 
@@ -56,6 +53,12 @@ func normalizePrefix(prefix string) (string, error) {
 		return "", err
 	}
 	return strings.Join(segs, "/") + "/", nil
+}
+
+// prefixRange returns the half-open [low, high) key range matching a
+// normalized non-empty folder prefix ending in '/'.
+func prefixRange(prefix string) (string, string) {
+	return prefix, strings.TrimSuffix(prefix, "/") + "0"
 }
 
 func cleanSegments(p string) ([]string, error) {
@@ -218,7 +221,7 @@ func (s *Store) HasActiveFile(ctx context.Context, poolID, objectKey string) (bo
 	if err != nil {
 		return false, err
 	}
-	pool, err := getPool(ctx, s.db, poolID)
+	pool, err := lookupPool(ctx, s.db, poolID)
 	if err != nil {
 		return false, err
 	}
@@ -232,7 +235,7 @@ func activeFileConflictErr(key, poolName string) error {
 // CheckUploadTarget resolves poolID (id or name), normalizes objectKey, and
 // verifies no active (staging, archiving, or stored) file with that key exists.
 func (s *Store) CheckUploadTarget(ctx context.Context, poolID, objectKey string) (Pool, string, error) {
-	pool, err := getPool(ctx, s.db, poolID)
+	pool, err := lookupPool(ctx, s.db, poolID)
 	if err != nil {
 		return Pool{}, "", err
 	}
@@ -262,7 +265,7 @@ func (s *Store) CreateFile(ctx context.Context, in FileRecord) (FileRecord, erro
 	}
 	var out FileRecord
 	err = s.withTx(ctx, func(ctx context.Context, tx *sql.Tx) error {
-		pool, err := getPool(ctx, tx, in.PoolID)
+		pool, err := lookupPool(ctx, tx, in.PoolID)
 		if err != nil {
 			return err
 		}
@@ -511,7 +514,7 @@ func (s *Store) ListPoolFiles(ctx context.Context, p FileListParams) (FileListRe
 	if err != nil {
 		return FileListResult{}, err
 	}
-	pool, err := getPool(ctx, s.db, p.PoolID)
+	pool, err := lookupPool(ctx, s.db, p.PoolID)
 	if err != nil {
 		return FileListResult{}, err
 	}
@@ -519,9 +522,9 @@ func (s *Store) ListPoolFiles(ctx context.Context, p FileListParams) (FileListRe
 	where := `WHERE f.pool_id = ?`
 	args := []any{pool.ID}
 	if prefix != "" {
-		// Normalized prefixes end in '/'. Its binary successor is '0'.
+		low, high := prefixRange(prefix)
 		where += ` AND f.object_key >= ? AND f.object_key < ?`
-		args = append(args, prefix, strings.TrimSuffix(prefix, "/")+"0")
+		args = append(args, low, high)
 	}
 	if !p.IncludeDeleted {
 		where += ` AND f.status NOT IN ('deleted','evicted')`
@@ -597,31 +600,64 @@ func normalizeBatchPrefixes(prefixes []string) ([]string, error) {
 }
 
 func validateBatchFileIDs(ctx context.Context, q querier, pool Pool, fileIDs []string) ([]string, error) {
-	explicitIDs := make([]string, 0, len(fileIDs))
+	uniqueIDs := make([]string, 0, len(fileIDs))
 	seen := make(map[string]bool, len(fileIDs))
 	for _, raw := range fileIDs {
 		fid := strings.TrimSpace(raw)
 		if fid == "" {
 			return nil, fmt.Errorf("%w: file_id is empty", ErrInvalid)
 		}
-		if seen[fid] {
-			continue
+		if !seen[fid] {
+			seen[fid] = true
+			uniqueIDs = append(uniqueIDs, fid)
 		}
-		seen[fid] = true
-		f, err := getFile(ctx, q, fid)
+	}
+	if len(uniqueIDs) == 0 {
+		return nil, nil
+	}
+	type fileMeta struct {
+		poolID string
+		status string
+	}
+	found := make(map[string]fileMeta, len(uniqueIDs))
+	for chunk := range slices.Chunk(uniqueIDs, fragmentChunk) {
+		clause, args := inClause("id", chunk)
+		rows, err := q.QueryContext(ctx, `SELECT id, pool_id, status FROM files WHERE `+clause, args...)
 		if err != nil {
 			return nil, err
 		}
-		if f.PoolID != pool.ID {
+		for rows.Next() {
+			var id string
+			var m fileMeta
+			if err := rows.Scan(&id, &m.poolID, &m.status); err != nil {
+				_ = rows.Close()
+				return nil, err
+			}
+			found[id] = m
+		}
+		if err := rows.Close(); err != nil {
+			return nil, err
+		}
+		if err := rows.Err(); err != nil {
+			return nil, err
+		}
+	}
+	explicitIDs := make([]string, 0, len(uniqueIDs))
+	for _, fid := range uniqueIDs {
+		m, ok := found[fid]
+		if !ok {
+			return nil, fmt.Errorf("file %s: %w", fid, ErrNotFound)
+		}
+		if m.poolID != pool.ID {
 			return nil, fmt.Errorf("file %s in pool %q: %w", fid, pool.Name, ErrNotFound)
 		}
-		switch f.Status {
+		switch m.status {
 		case FileStatusStaging, FileStatusArchiving:
-			return nil, fmt.Errorf("%w: file %s is still %s", ErrConflict, fid, f.Status)
+			return nil, fmt.Errorf("%w: file %s is still %s", ErrConflict, fid, m.status)
 		case FileStatusDeleted, FileStatusEvicted:
 			continue
 		}
-		explicitIDs = append(explicitIDs, f.ID)
+		explicitIDs = append(explicitIDs, fid)
 	}
 	return explicitIDs, nil
 }
@@ -640,7 +676,7 @@ func (s *Store) SoftDeleteBatch(ctx context.Context, poolID string, fileIDs, pre
 	}
 	var n int
 	err = s.withTx(ctx, func(ctx context.Context, tx *sql.Tx) error {
-		pool, err := getPool(ctx, tx, poolID)
+		pool, err := lookupPool(ctx, tx, poolID)
 		if err != nil {
 			return err
 		}
@@ -656,8 +692,9 @@ func (s *Store) SoftDeleteBatch(ctx context.Context, poolID string, fileIDs, pre
 			args = append(args, inArgs...)
 		}
 		for _, norm := range normPrefixes {
-			parts = append(parts, `substr(object_key, 1, ?) = ?`)
-			args = append(args, utf8.RuneCountInString(norm), norm)
+			low, high := prefixRange(norm)
+			parts = append(parts, `(object_key >= ? AND object_key < ?)`)
+			args = append(args, low, high)
 		}
 		if len(parts) == 0 {
 			return nil
@@ -667,174 +704,6 @@ func (s *Store) SoftDeleteBatch(ctx context.Context, poolID string, fileIDs, pre
 		return err
 	})
 	return n, err
-}
-
-// PreviewEviction returns the current FIFO candidate without changing the catalog.
-// Pass its volume tag as ExpectedVolumeTag when committing the eviction.
-func (s *Store) PreviewEviction(ctx context.Context, poolID string, opts EvictOptions) (Tape, error) {
-	var t Tape
-	err := s.withTx(ctx, func(ctx context.Context, tx *sql.Tx) error {
-		pool, err := getPool(ctx, tx, poolID)
-		if err != nil {
-			return err
-		}
-		first, err := selectEviction(ctx, tx, pool.ID, opts)
-		if err != nil {
-			return err
-		}
-		t, err = getTape(ctx, tx, first.tag)
-		return err
-	})
-	return t, err
-}
-
-// EvictOldestFilesUntilTapeEmpty evicts the pool's oldest stored files
-// (created_at ASC, id ASC) until an eligible, present, healthy tape has
-// no live files, then resets that tape to blank at the end of pool_seq without
-// any tape I/O. It returns the reset tape and the evicted files.
-func (s *Store) EvictOldestFilesUntilTapeEmpty(ctx context.Context, poolID string, opts ...EvictOptions) (Tape, []FileRecord, error) {
-	var opt EvictOptions
-	if len(opts) > 0 {
-		opt = opts[0]
-	}
-	var tape Tape
-	evicted := []FileRecord{}
-	err := s.withTx(ctx, func(ctx context.Context, tx *sql.Tx) error {
-		pool, err := getPool(ctx, tx, poolID)
-		if err != nil {
-			return err
-		}
-		tag, err := evictUntilEmpty(ctx, tx, pool.ID, s.now().UnixNano(), opt, &evicted)
-		if err != nil {
-			return err
-		}
-		if err := resetTapeBlank(ctx, tx, tag, true, s.now().UnixNano()); err != nil {
-			return err
-		}
-		tape, err = getTape(ctx, tx, tag)
-		return err
-	})
-	return tape, evicted, err
-}
-
-type evictionCandidate struct {
-	tag        string
-	capacity   int64
-	maxCreated sql.NullInt64
-	maxID      sql.NullString
-}
-
-func evictionCandidates(ctx context.Context, tx *sql.Tx, poolID string, opts EvictOptions) ([]evictionCandidate, error) {
-	if opts.RestrictMedia && len(opts.CompatibleMedia) == 0 {
-		return nil, fmt.Errorf("%w: no compatible drive available to recycle a tape", ErrNoEvictableTape)
-	}
-	conds := []string{
-		`t.pool_id = ?`,
-		`t.location_type != 'offline'`,
-		`NOT EXISTS (SELECT 1 FROM file_fragments ff JOIN files f ON f.id = ff.file_id
-			WHERE ff.volume_tag = t.volume_tag AND f.status IN ('staging','archiving'))`,
-	}
-	args := []any{poolID}
-	status := `t.status = 'full'`
-	if len(opts.RecycleWritable) > 0 {
-		clause, inArgs := inClause("t.volume_tag", opts.RecycleWritable)
-		status = "(" + status + " OR (t.status = 'writable' AND " + clause + "))"
-		args = append(args, inArgs...)
-	}
-	conds = append(conds, status)
-	if opts.RestrictMedia {
-		upper := make([]string, len(opts.CompatibleMedia))
-		for i, m := range opts.CompatibleMedia {
-			upper[i] = strings.ToUpper(m)
-		}
-		clause, inArgs := inClause("UPPER(t.media_type)", upper)
-		conds = append(conds, clause)
-		args = append(args, inArgs...)
-	}
-	if len(opts.ProtectedTapes) > 0 {
-		clause, inArgs := inClause("t.volume_tag NOT", opts.ProtectedTapes)
-		conds = append(conds, clause)
-		args = append(args, inArgs...)
-	}
-
-	query := `SELECT t.volume_tag, t.capacity_bytes, newest.created_at, newest.id
-		FROM tapes t
-		LEFT JOIN (
-			SELECT ff.volume_tag, f.created_at, f.id,
-				ROW_NUMBER() OVER (PARTITION BY ff.volume_tag ORDER BY f.created_at DESC, f.id DESC) AS rn
-			FROM file_fragments ff
-			JOIN files f ON f.id = ff.file_id
-			WHERE f.pool_id = ? AND f.status = 'stored'
-		) newest ON newest.volume_tag = t.volume_tag AND newest.rn = 1
-		WHERE ` + strings.Join(conds, " AND ") + `
-		ORDER BY (newest.created_at IS NOT NULL) ASC, newest.created_at ASC, newest.id ASC, t.pool_seq ASC, t.volume_tag ASC`
-	return queryAll(ctx, tx, func(rows *sql.Rows) (evictionCandidate, error) {
-		var c evictionCandidate
-		err := rows.Scan(&c.tag, &c.capacity, &c.maxCreated, &c.maxID)
-		return c, err
-	}, query, append([]any{poolID}, args...)...)
-}
-
-func selectEviction(ctx context.Context, tx *sql.Tx, poolID string, opts EvictOptions) (evictionCandidate, error) {
-	candidates, err := evictionCandidates(ctx, tx, poolID, opts)
-	if err != nil {
-		return evictionCandidate{}, fmt.Errorf("select evictable tapes: %w", err)
-	}
-	if len(candidates) == 0 {
-		return evictionCandidate{}, fmt.Errorf("%w: no eligible online healthy tape to recycle", ErrNoEvictableTape)
-	}
-	first := candidates[0]
-	if opts.ExpectedVolumeTag != "" && first.tag != opts.ExpectedVolumeTag {
-		return evictionCandidate{}, fmt.Errorf("%w: FIFO candidate changed from %s to %s", ErrConflict, opts.ExpectedVolumeTag, first.tag)
-	}
-	if !first.maxCreated.Valid || opts.RemainingBytes == 0 {
-		return first, nil
-	}
-	if opts.RemainingBytes < 0 || opts.BlockSize <= 0 {
-		return evictionCandidate{}, fmt.Errorf("%w: invalid remaining bytes or block size", ErrInvalid)
-	}
-	// Only the last fragment may end with a short block. Every preceding
-	// cartridge must fit at least one whole block after its header.
-	remaining := opts.RemainingBytes
-	for _, c := range candidates {
-		payload := c.capacity - FragmentOverheadBytes
-		if remaining <= payload {
-			return first, nil
-		}
-		if payload < opts.BlockSize {
-			break
-		}
-		remaining -= payload / opts.BlockSize * opts.BlockSize
-	}
-	return evictionCandidate{}, fmt.Errorf("%w: %d remaining bytes exceed native FIFO capacity", ErrNoEvictableTape, opts.RemainingBytes)
-}
-
-func evictUntilEmpty(ctx context.Context, tx *sql.Tx, poolID string, now int64, opts EvictOptions, evicted *[]FileRecord) (string, error) {
-	first, err := selectEviction(ctx, tx, poolID, opts)
-	if err != nil {
-		return "", err
-	}
-	if !first.maxCreated.Valid {
-		return first.tag, nil
-	}
-	cutoffCond := `pool_id = ? AND status = 'stored' AND (created_at < ? OR (created_at = ? AND id <= ?))`
-	cutoffArgs := []any{poolID, first.maxCreated.Int64, first.maxCreated.Int64, first.maxID.String}
-	files, err := queryFiles(ctx, tx, `WHERE f.pool_id = ? AND f.status = 'stored' AND (f.created_at < ? OR (f.created_at = ? AND f.id <= ?)) ORDER BY f.created_at, f.id`, cutoffArgs...)
-	if err != nil {
-		return "", err
-	}
-	if _, err := markDead(ctx, tx, FileStatusEvicted, now, cutoffCond, cutoffArgs...); err != nil {
-		return "", err
-	}
-	evictedAt := fromNanos(now)
-	for i := range files {
-		files[i].Status = FileStatusEvicted
-		files[i].Available = false
-		files[i].UnavailableReason = ReasonNotStored
-		files[i].DeletedAt = new(evictedAt)
-	}
-	*evicted = append(*evicted, files...)
-	return first.tag, nil
 }
 
 // ListLiveFragmentsOnTape returns fragments of stored files on the tape in
@@ -930,223 +799,4 @@ func checkPlacements(ctx context.Context, q querier, poolID string, size int64, 
 		return fmt.Errorf("%w: placements cover %d bytes, fragment has %d", ErrInvalid, total, size)
 	}
 	return nil
-}
-
-// UpsertScannedFragment imports a fragment header read by scan_tape. Missing
-// pools and files are created (files as stored); unassigned tapes join the
-// header's pool at the end of pool_seq. A complete verified copy supersedes
-// incomplete trial writes. FinishTapeScan records the physical end of data.
-func (s *Store) UpsertScannedFragment(ctx context.Context, sf ScannedFragment) error {
-	if sf.FileID == "" || !tape.IsDataVolumeTag(sf.VolumeTag) {
-		return fmt.Errorf("%w: scanned fragment needs a file id and data volume tag", ErrInvalid)
-	}
-	if sf.SizeBytes == 0 && sf.TotalFileSize > 0 {
-		return nil // ignore 0-byte orphan header left by ENOSPC on first block
-	}
-	key, err := NormalizeObjectKey(sf.ObjectKey)
-	if err != nil {
-		return err
-	}
-	return s.withTx(ctx, func(ctx context.Context, tx *sql.Tx) error {
-		now := s.now()
-		poolID, err := ensureScannedPool(ctx, tx, sf, now.UnixNano())
-		if err != nil {
-			return err
-		}
-		if err := ensureScannedTape(ctx, tx, poolID, sf.VolumeTag, now.UnixNano()); err != nil {
-			return err
-		}
-		live, err := ensureScannedFile(ctx, tx, poolID, key, sf, now)
-		if err != nil {
-			return err
-		}
-		res, err := tx.ExecContext(ctx, `INSERT INTO file_fragments (file_id, fragment_index, volume_tag, tape_file_number, fragment_offset, size_bytes, fragment_sha256, created_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-			ON CONFLICT(file_id, fragment_offset) DO UPDATE SET
-				fragment_index = excluded.fragment_index,
-				volume_tag = excluded.volume_tag,
-				tape_file_number = excluded.tape_file_number,
-				size_bytes = excluded.size_bytes,
-				compressed_size_bytes = 0,
-				fragment_sha256 = excluded.fragment_sha256,
-				created_at = excluded.created_at
-			WHERE file_fragments.size_bytes = 0 AND excluded.size_bytes > 0`,
-			sf.FileID, sf.FragmentIndex, sf.VolumeTag, sf.TapeFileNumber, sf.FragmentOffset, sf.SizeBytes, sf.FragmentSHA256, toNanos(now))
-		if err != nil {
-			return fmt.Errorf("insert scanned fragment: %w", err)
-		}
-		n, err := res.RowsAffected()
-		if err != nil || n == 0 || !live {
-			return err
-		}
-		if err := addLiveFragment(ctx, tx, sf.VolumeTag, sf.SizeBytes, 0); err != nil {
-			return err
-		}
-		if sf.SizeBytes < sf.TotalFileSize {
-			return discardOverlappingScan(ctx, tx, sf)
-		}
-		return nil
-	})
-}
-
-func ensureScannedPool(ctx context.Context, tx *sql.Tx, sf ScannedFragment, now int64) (string, error) {
-	var id string
-	err := tx.QueryRowContext(ctx, `SELECT id FROM pools WHERE name = ?`, sf.PoolName).Scan(&id)
-	if err == nil {
-		return id, nil
-	}
-	if !errors.Is(err, sql.ErrNoRows) {
-		return "", err
-	}
-	return insertPool(ctx, tx, PoolInput{Name: sf.PoolName, Compression: sf.Compression}, now)
-}
-
-func ensureScannedTape(ctx context.Context, tx *sql.Tx, poolID, tag string, now int64) error {
-	var current string
-	err := tx.QueryRowContext(ctx, `SELECT COALESCE(pool_id, '') FROM tapes WHERE volume_tag = ?`, tag).Scan(&current)
-	if err != nil {
-		return notFound(err, "tape "+tag)
-	}
-	switch current {
-	case poolID:
-		return nil
-	case "":
-		seq, err := nextPoolSeqTx(ctx, tx, poolID)
-		if err != nil {
-			return err
-		}
-		_, err = tx.ExecContext(ctx, `UPDATE tapes SET pool_id = ?, pool_seq = ?, updated_at = ? WHERE volume_tag = ?`,
-			poolID, seq, now, tag)
-		return err
-	default:
-		return fmt.Errorf("%w: tape %s belongs to pool %q", ErrConflict, tag, current)
-	}
-}
-
-// ensureScannedFile returns whether this fragment contributes to live data.
-// Known file IDs keep their catalog status, including previously deleted versions.
-func ensureScannedFile(ctx context.Context, tx *sql.Tx, poolID, key string, sf ScannedFragment, now time.Time) (bool, error) {
-	var existingPool, status, digest, emptyTag string
-	var size int64
-	err := tx.QueryRowContext(ctx, `SELECT f.pool_id, f.status, f.size_bytes, f.sha256, COALESCE(ff.volume_tag, '')
-		FROM files f LEFT JOIN file_fragments ff ON ff.file_id = f.id AND ff.fragment_offset = ? AND ff.size_bytes = 0
-		WHERE f.id = ?`, sf.FragmentOffset, sf.FileID).Scan(&existingPool, &status, &size, &digest, &emptyTag)
-	switch {
-	case err == nil && existingPool != poolID:
-		return false, fmt.Errorf("%w: file %s belongs to another pool", ErrConflict, sf.FileID)
-	case err == nil && status == FileStatusStored && (size != sf.TotalFileSize || digest != sf.FileSHA256):
-		return false, fmt.Errorf("%w: scanned size or SHA-256 differs for file %s", ErrConflict, sf.FileID)
-	case err == nil:
-		live := status == FileStatusStored || status == FileStatusArchiving
-		if status == FileStatusStored && emptyTag == "" && sf.FileSHA256 != "" {
-			return true, discardPartialScan(ctx, tx, sf)
-		}
-		if live && emptyTag != "" && sf.SizeBytes > 0 {
-			// Replacing a legacy empty placement may move it to a different tape.
-			_, err = tx.ExecContext(ctx, `UPDATE tapes SET live_fragments = live_fragments - 1 WHERE volume_tag = ?`, emptyTag)
-		}
-		return live, err
-	case !errors.Is(err, sql.ErrNoRows):
-		return false, err
-	}
-	created := sf.CreatedAt
-	if created.IsZero() {
-		created = now
-	}
-	live, err := claimScannedKey(ctx, tx, poolID, key, sf, toNanos(created), toNanos(now))
-	if err != nil {
-		return false, err
-	}
-	status = FileStatusStored
-	var deletedAt sql.NullInt64
-	if !live {
-		status = FileStatusDeleted
-		deletedAt = sql.NullInt64{Int64: toNanos(now), Valid: true}
-	}
-	_, err = tx.ExecContext(ctx, `INSERT INTO files (id, pool_id, object_key, size_bytes, sha256, content_type, compression, status, created_at, stored_at, deleted_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, sf.FileID, poolID, key, sf.TotalFileSize, sf.FileSHA256,
-		sf.ContentType, boolInt(sf.Compression), status, toNanos(created), toNanos(now), deletedAt)
-	if err != nil {
-		return false, fmt.Errorf("insert scanned file: %w", err)
-	}
-	return live, nil
-}
-
-// A file has at most one placement per offset. Follow exact boundaries from
-// zero, even when an abandoned trial crosses a boundary of the final write.
-const scannedCoverage = `WITH RECURSIVE coverage(pos) AS (
-	SELECT 0 FROM files WHERE id = ?1 AND status = 'stored'
-	UNION ALL
-	SELECT pos + ff.size_bytes FROM coverage JOIN file_fragments ff
-		ON ff.file_id = ?1 AND ff.fragment_offset = pos
-	WHERE ff.size_bytes > 0 AND ff.size_bytes <= ?2 - pos
-)`
-
-// Keep all candidates until a chain reaches the end of the file. Removing
-// trial rows changes live counters but leaves the physical bytes in use.
-func discardOverlappingScan(ctx context.Context, tx *sql.Tx, sf ScannedFragment) error {
-	tags, err := queryStrings(ctx, tx, scannedCoverage+`
-		DELETE FROM file_fragments WHERE file_id = ?1
-		AND EXISTS (SELECT 1 FROM coverage WHERE pos = ?2)
-		AND fragment_offset NOT IN (SELECT pos FROM coverage WHERE pos < ?2)
-		RETURNING volume_tag`, sf.FileID, sf.TotalFileSize)
-	if err != nil {
-		return fmt.Errorf("discard overlapping scan fragments: %w", err)
-	}
-	return recomputeLive(ctx, tx, tags)
-}
-
-// A verified whole copy replaces incomplete coverage. At a shared offset keep
-// the longer prefix, regardless of which copy was written at the start of a tape.
-func discardPartialScan(ctx context.Context, tx *sql.Tx, sf ScannedFragment) error {
-	whole := sf.FragmentOffset == 0 && sf.SizeBytes == sf.TotalFileSize && sf.FragmentSHA256 == sf.FileSHA256
-	if !whole && sf.SizeBytes >= sf.TotalFileSize {
-		return nil
-	}
-	tags, err := queryStrings(ctx, tx, scannedCoverage+`
-		DELETE FROM file_fragments WHERE file_id = ?1
-		AND NOT EXISTS (SELECT 1 FROM coverage WHERE pos = ?2)
-		AND (?3 OR (fragment_offset = ?4 AND size_bytes < ?5))
-		RETURNING volume_tag`, sf.FileID, sf.TotalFileSize, whole, sf.FragmentOffset, sf.SizeBytes)
-	if err != nil {
-		return fmt.Errorf("replace partial scan fragments: %w", err)
-	}
-	return recomputeLive(ctx, tx, tags)
-}
-
-// claimScannedKey chooses one visible version regardless of tape scan order.
-// For equal timestamps prefer the later physical file on the same tape, then
-// use the file ID as a stable tie-breaker across different tapes.
-func claimScannedKey(ctx context.Context, tx *sql.Tx, poolID, key string, sf ScannedFragment, created, now int64) (bool, error) {
-	var id, status string
-	var previous int64
-	var position sql.NullInt64
-	err := tx.QueryRowContext(ctx, `SELECT f.id, f.status, f.created_at,
-		(SELECT MAX(CASE WHEN volume_tag = ? THEN tape_file_number END) FROM file_fragments WHERE file_id = f.id)
-		FROM files f WHERE pool_id = ? AND object_key = ? AND status IN `+activeStatuses,
-		sf.VolumeTag, poolID, key).Scan(&id, &status, &previous, &position)
-	if errors.Is(err, sql.ErrNoRows) {
-		return true, nil
-	}
-	if err != nil {
-		return false, err
-	}
-	order := cmp.Compare(created, previous)
-	if order == 0 && position.Valid {
-		order = cmp.Compare(int64(sf.TapeFileNumber), position.Int64)
-	}
-	if status != FileStatusStored || cmp.Or(order, cmp.Compare(sf.FileID, id)) <= 0 {
-		return false, nil
-	}
-	if _, err := tx.ExecContext(ctx, `UPDATE files SET status = 'deleted', deleted_at = ? WHERE id = ?`, now, id); err != nil {
-		return false, err
-	}
-	// A superseded file can span already-scanned tapes. Deduct only its
-	// fragments, avoiding a full pass over each tape for every replacement.
-	_, err = tx.ExecContext(ctx, `UPDATE tapes SET live_bytes = live_bytes - old.stored,
-			logical_live_bytes = logical_live_bytes - old.logical, live_fragments = live_fragments - old.fragments
-		FROM (SELECT ff.volume_tag, SUM(`+effectiveFragBytes+`) AS stored, SUM(ff.size_bytes) AS logical, COUNT(*) AS fragments
-			FROM file_fragments ff WHERE ff.file_id = ? GROUP BY ff.volume_tag) old
-		WHERE tapes.volume_tag = old.volume_tag`, id)
-	return true, err
 }

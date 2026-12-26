@@ -4,13 +4,17 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"errors"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -81,6 +85,10 @@ func TestHeaderCorruption(t *testing.T) {
 		{"checksum byte", func(b []byte) []byte { b[headerSumOffset] ^= 0xff; return b }, ErrHeaderChecksum},
 		{"zero length", func(b []byte) []byte { clear(b[headerLenOffset:headerSumOffset]); return b }, ErrInvalidHeader},
 		{"length too large", func(b []byte) []byte { b[headerLenOffset+2] = 0x10; return b }, ErrInvalidHeader},
+		{"length 32-bit overflow", func(b []byte) []byte {
+			binary.BigEndian.PutUint32(b[headerLenOffset:headerSumOffset], 0x80000001)
+			return b
+		}, ErrInvalidHeader},
 		{"short block", func(b []byte) []byte { return b[:100] }, ErrInvalidHeader},
 	}
 	for _, tt := range tests {
@@ -1323,5 +1331,107 @@ EOF
 	}
 	if _, err := ch.Status(t.Context()); err == nil || errors.Is(err, ErrDeviceBusy) {
 		t.Fatalf("Illegal Request error = %v, want non-busy error", err)
+	}
+}
+
+func TestLinuxDriveWriteEOFRequiresWritableSessionAndBoundsCount(t *testing.T) {
+	bin, logPath := fakeTool(t, "")
+	dev := filepath.Join(t.TempDir(), "nst0")
+	if err := os.WriteFile(dev, []byte("ro"), 0o400); err != nil {
+		t.Fatal(err)
+	}
+	d, err := NewLinuxDrive(LinuxDriveConfig{ID: "d0", Device: dev, MtBinary: bin})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = d.Close() }()
+
+	ctx := t.Context()
+	r, err := d.OpenRead(ctx)
+	if err != nil {
+		t.Fatalf("OpenRead: %v", err)
+	}
+	_ = r.Close()
+	if !d.readOnly {
+		t.Fatal("expected read-only session after OpenRead on 0400 file")
+	}
+	// WriteEOF must not fall back to or reuse the read-only session descriptor.
+	if err := d.WriteEOF(ctx, 1); err == nil {
+		t.Fatal("expected WriteEOF on read-only device to fail")
+	}
+	if err := os.Chmod(dev, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.WriteEOF(ctx, 1); err != nil {
+		t.Fatalf("WriteEOF after chmod 0600: %v", err)
+	}
+	if got := readCalls(t, logPath); !slices.Equal(got, []string{"-f " + dev + " weof 1"}) {
+		t.Fatalf("mt calls = %q", got)
+	}
+	if strconv.IntSize > 32 {
+		big := int64(math.MaxInt32) + 1
+		if err := d.ForwardSpaceFiles(ctx, int(big)); err == nil || !strings.Contains(err.Error(), "exceeds int32") {
+			t.Fatalf("ForwardSpaceFiles(>MaxInt32) err = %v", err)
+		}
+	}
+}
+
+func TestDecodeLogSenseTransfer(t *testing.T) {
+	buf := make([]byte, 4096)
+	copy(buf, []byte{0x0c, 0x00, 0x00, 0x04, 1, 2, 3, 4})
+
+	out, err := decodeLogSenseTransfer(buf, 4096-8, 0, 0, 0, 0, nil)
+	if err != nil || len(out) != 8 {
+		t.Fatalf("valid transfer = len:%d err:%v", len(out), err)
+	}
+	for _, badResid := range []int32{-1, math.MinInt32, 4093, 5000} {
+		if _, err := decodeLogSenseTransfer(buf, badResid, 0, 0, 0, 0, nil); err == nil {
+			t.Fatalf("resid %d should fail", badResid)
+		}
+	}
+
+	fixedSense := make([]byte, 18)
+	fixedSense[0] = 0x70
+	fixedSense[2] = 0x05  // Illegal Request
+	fixedSense[12] = 0x24 // Invalid field in CDB
+	fixedSense[13] = 0x00
+	_, err = decodeLogSenseTransfer(buf, 0, 2, 0, 8, 18, fixedSense)
+	if err == nil || !strings.Contains(err.Error(), "sense_key=0x5 asc=0x24 ascq=0x00") {
+		t.Fatalf("fixed sense err = %v", err)
+	}
+
+	descSense := []byte{0x72, 0x02, 0x3a, 0x00, 0xaa, 0xbb}
+	_, err = decodeLogSenseTransfer(buf, 0, 2, 0, 0, 4, descSense)
+	if err == nil || !strings.Contains(err.Error(), "sense_key=0x2 asc=0x3a ascq=0x00 sense=72023a00") {
+		t.Fatalf("descriptor sense err = %v", err)
+	}
+
+	_, err = decodeLogSenseTransfer(buf, 0, 2, 1, 0, 0, fixedSense)
+	if err == nil || strings.Contains(err.Error(), "sense") {
+		t.Fatalf("empty sense err = %v", err)
+	}
+}
+
+func TestWriteJSONFileConcurrent(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state.json")
+	var wg sync.WaitGroup
+	errCh := make(chan error, 16)
+	for i := range 16 {
+		wg.Add(1)
+		go func(n int) {
+			defer wg.Done()
+			if err := WriteJSONFile(path, map[string]int{"n": n}, 0o640); err != nil {
+				errCh <- err
+			}
+		}(i)
+	}
+	wg.Wait()
+	close(errCh)
+	for err := range errCh {
+		t.Fatalf("concurrent WriteJSONFile: %v", err)
+	}
+	fi, err := os.Stat(path)
+	if err != nil || fi.Mode().Perm() != 0o640 {
+		t.Fatalf("stat = %v mode = %o", err, fi.Mode().Perm())
 	}
 }

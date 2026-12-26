@@ -121,6 +121,7 @@ See [`configs/octopus.example.toml`](configs/octopus.example.toml) for a complet
 | `[storage]` | `staging_dir` | `"/var/lib/octopus/staging"` | Local disk staging directory for uploads, restores, and in-place tape rewrites. |
 | `[storage]` | `restore_retention_minutes` | `60` | Minutes a restored file remains staged for download before automatic cleanup. |
 | `[storage]` | `log_retention_days` | `365` | Days to retain operation audit logs and old terminal task records. |
+| `[storage]` | `multipart_retention_hours` | `72` | Hours an inactive multipart upload session and its staged parts are retained before automatic cleanup. |
 | `[auth]` | `bootstrap_api_key` | `""` | Optional initial `superadmin` key (overridden by `OCTOPUS_BOOTSTRAP_API_KEY`). Auto-generated if empty. |
 | `[hardware]` | `driver` | `"linux"` | `"linux"` for real SCSI changers/drives, or `"mock"` for disk-backed testing. |
 | `[hardware]` | `mtx_binary` | `"mtx"` | Path or binary name for `mtx` (use `"/usr/sbin/mtx"` if `/usr/sbin` is not on `$PATH`). |

@@ -92,7 +92,7 @@ func (s *Store) insertAPIKey(ctx context.Context, tx *sql.Tx, name, role, raw st
 		return "", fmt.Errorf("insert api key: %w", err)
 	}
 	for _, p := range perms {
-		pool, err := getPool(ctx, tx, p.PoolID)
+		pool, err := lookupPool(ctx, tx, p.PoolID)
 		if err != nil {
 			return "", err
 		}

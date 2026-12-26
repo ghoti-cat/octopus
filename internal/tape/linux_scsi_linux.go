@@ -140,12 +140,5 @@ func readLogPage(f *os.File, page byte) ([]byte, error) {
 	if err := ioctl(f, sgIOIoctl, unsafe.Pointer(&hdr)); err != nil {
 		return nil, err
 	}
-	if hdr.status != 0 || hdr.hostStatus != 0 || hdr.driverStatus != 0 {
-		return nil, fmt.Errorf("SCSI status=%d host=%d driver=%d", hdr.status, hdr.hostStatus, hdr.driverStatus)
-	}
-	n := len(buf) - int(hdr.resid)
-	if n < 4 || n > len(buf) {
-		return nil, fmt.Errorf("invalid LOG SENSE transfer size %d", n)
-	}
-	return buf[:n], nil
+	return decodeLogSenseTransfer(buf, hdr.resid, hdr.status, hdr.hostStatus, hdr.driverStatus, hdr.sbLenWr, sense)
 }

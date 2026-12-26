@@ -6,11 +6,13 @@ import (
 	"encoding/hex"
 	"errors"
 	"os"
+	"slices"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/ghoti-cat/octopus/internal/store"
+	"github.com/ghoti-cat/octopus/internal/testutil"
 )
 
 func sha256Hex(b []byte) string {
@@ -29,10 +31,10 @@ func TestMultipartUploadArchiveSpanningAndRestore(t *testing.T) {
 	}
 
 	// Build 3 parts totalling 20 blocks (> 1 tape capacity of 16 blocks, forcing multi-tape spanning).
-	part1Data := makePartBytes(7*testBlock+123, 11)
-	part2Data := makePartBytes(6*testBlock+77, 22)
-	part3Data := makePartBytes(7*testBlock-200, 33)
-	extraPartData := makePartBytes(1024, 99) // uploaded but omitted from complete list
+	part1Data := testutil.Payload(7*testBlock+123, 11)
+	part2Data := testutil.Payload(6*testBlock+77, 22)
+	part3Data := testutil.Payload(7*testBlock-200, 33)
+	extraPartData := testutil.Payload(1024, 99) // uploaded but omitted from complete list
 
 	// Upload parts concurrently and out-of-order.
 	var (
@@ -63,7 +65,7 @@ func TestMultipartUploadArchiveSpanningAndRestore(t *testing.T) {
 	}
 
 	// Overwrite part 1 with revised bytes to verify atomic replacement.
-	part1Data = makePartBytes(7*testBlock+123, 17)
+	part1Data = testutil.Payload(7*testBlock+123, 17)
 	p1, err := r.eng.UploadMultipartPart(r.ctx, p.ID, upload.ID, 1, sha256Hex(part1Data), bytes.NewReader(part1Data))
 	if err != nil {
 		t.Fatalf("overwrite part 1: %v", err)
@@ -86,7 +88,7 @@ func TestMultipartUploadArchiveSpanningAndRestore(t *testing.T) {
 	r.wait(task.ID, store.TaskStatusSucceeded)
 
 	// Verify file record has full SHA-256 and spanned both tapes.
-	fullData := slicesConcat(part1Data, part2Data, part3Data)
+	fullData := slices.Concat(part1Data, part2Data, part3Data)
 	gotFile, err := r.st.GetFile(r.ctx, file.ID)
 	if err != nil {
 		t.Fatal(err)
@@ -173,24 +175,4 @@ func TestMultipartUploadValidationAbortAndExpiry(t *testing.T) {
 	if _, err := os.Stat(r.eng.multipartUploadDir(exp.ID)); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("expired dir still exists: %v", err)
 	}
-}
-
-func makePartBytes(n int, seed byte) []byte {
-	b := make([]byte, n)
-	for i := range b {
-		b[i] = byte(i*31+int(seed)*17) ^ seed
-	}
-	return b
-}
-
-func slicesConcat(chunks ...[]byte) []byte {
-	var total int
-	for _, c := range chunks {
-		total += len(c)
-	}
-	out := make([]byte, 0, total)
-	for _, c := range chunks {
-		out = append(out, c...)
-	}
-	return out
 }

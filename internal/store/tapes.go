@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/ghoti-cat/octopus/internal/tape"
 )
@@ -35,16 +36,15 @@ func scanTape(row interface{ Scan(...any) error }) (Tape, error) {
 	var t Tape
 	var lastSeen sql.NullInt64
 	var updated int64
-	var liveFrags int
 	err := row.Scan(&t.VolumeTag, &t.PoolID, &t.PoolName, &t.PoolSeq, &t.MediaType, &t.StoredStatus,
 		&t.CapacityBytes, &t.UsedBytes, &t.LiveBytes, &t.NextFileNumber, &t.LocationType, &t.LocationAddress,
-		&lastSeen, &updated, &t.LogicalLiveBytes, &liveFrags)
+		&lastSeen, &updated, &t.LogicalLiveBytes, &t.LiveFragments)
 	if err != nil {
 		return Tape{}, err
 	}
 	t.LastSeenAt = fromNullNanos(lastSeen)
 	t.UpdatedAt = fromNanos(updated)
-	t.DeadBytes = deadBytes(t.UsedBytes, t.LiveBytes, liveFrags)
+	t.DeadBytes = deadBytes(t.UsedBytes, t.LiveBytes, t.LiveFragments)
 	t.Status = t.StoredStatus
 	online := t.LocationType != LocationOffline
 	if !online && t.StoredStatus != TapeStatusDamaged {
@@ -175,6 +175,34 @@ func (s *Store) ListPoolTapes(ctx context.Context, poolID string) ([]Tape, error
 	return queryTapes(ctx, s.db, `WHERE t.pool_id = ? ORDER BY t.pool_seq, t.volume_tag`, poolID)
 }
 
+// PoolTapeOldestLive returns the earliest live file creation timestamp per
+// tape in poolID across archiving and stored files.
+func (s *Store) PoolTapeOldestLive(ctx context.Context, poolID string) (map[string]time.Time, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT ff.volume_tag, MIN(f.created_at)
+		FROM file_fragments ff
+		JOIN files f ON f.id = ff.file_id
+		JOIN tapes t ON t.volume_tag = ff.volume_tag
+		WHERE t.pool_id = ? AND f.status IN `+liveStatuses+`
+		GROUP BY ff.volume_tag`, poolID)
+	if err != nil {
+		return nil, fmt.Errorf("query oldest live files by tape: %w", err)
+	}
+	defer closeQuietly(rows)
+	out := map[string]time.Time{}
+	for rows.Next() {
+		var tag string
+		var oldest int64
+		if err := rows.Scan(&tag, &oldest); err != nil {
+			return nil, fmt.Errorf("scan oldest live file by tape: %w", err)
+		}
+		out[tag] = fromNanos(oldest)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // ArchiveTape holds just the pool, media, status and capacity information
 // used to predict the next archive destination before dispatch.
 type ArchiveTape struct {
@@ -230,7 +258,7 @@ func (s *Store) SyncDiscoveredTapes(ctx context.Context, discovered []Discovered
 		query := `UPDATE tapes SET location_type = 'offline', location_address = 0, updated_at = ? WHERE location_type != 'offline'`
 		args := []any{now}
 		if len(seen) > 0 {
-			clause, inArgs := inClause("volume_tag NOT", seen)
+			clause, inArgs := notInClause("volume_tag", seen)
 			query += ` AND ` + clause
 			args = append(args, inArgs...)
 		}
@@ -247,7 +275,7 @@ func (s *Store) SyncDiscoveredTapes(ctx context.Context, discovered []Discovered
 func (s *Store) AssignTapesToPool(ctx context.Context, poolID string, tags []string) ([]Tape, error) {
 	var out []Tape
 	err := s.withTx(ctx, func(ctx context.Context, tx *sql.Tx) error {
-		pool, err := getPool(ctx, tx, poolID)
+		pool, err := lookupPool(ctx, tx, poolID)
 		if err != nil {
 			return err
 		}
@@ -292,23 +320,21 @@ func assignTapesInTx(ctx context.Context, tx *sql.Tx, poolID string, tags []stri
 // blank. Only an explicit status change clears a damage flag during a reset.
 func (s *Store) SetTapeStatus(ctx context.Context, tag, status string) error {
 	switch status {
-	case TapeStatusBlank:
-		return s.withTx(ctx, func(ctx context.Context, tx *sql.Tx) error {
-			if err := resetTapeBlank(ctx, tx, tag, false, s.now().UnixNano()); err != nil {
-				return err
-			}
-			_, err := tx.ExecContext(ctx, `UPDATE tapes SET status = 'blank' WHERE volume_tag = ? AND status = 'damaged'`, tag)
-			return err
-		})
-	case TapeStatusWritable, TapeStatusFull, TapeStatusDamaged:
+	case TapeStatusBlank, TapeStatusWritable, TapeStatusFull, TapeStatusDamaged:
 	default:
 		return fmt.Errorf("%w: tape status %q", ErrInvalid, status)
 	}
-	res, err := s.db.ExecContext(ctx, `UPDATE tapes SET status = ?, updated_at = ? WHERE volume_tag = ?`, status, s.now().UnixNano(), tag)
-	if err != nil {
-		return fmt.Errorf("set tape status: %w", err)
-	}
-	return requireRow(res, "tape "+tag)
+	return s.withTx(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		now := s.now().UnixNano()
+		if status == TapeStatusBlank {
+			return resetTapeBlank(ctx, tx, tag, false, true, now)
+		}
+		res, err := tx.ExecContext(ctx, `UPDATE tapes SET status = ?, updated_at = ? WHERE volume_tag = ?`, status, now, tag)
+		if err != nil {
+			return fmt.Errorf("set tape status: %w", err)
+		}
+		return requireRow(res, "tape "+tag)
+	})
 }
 
 // MarkTapeFull records end of medium. An orphan header occupies a tape file
@@ -317,14 +343,16 @@ func (s *Store) MarkTapeFull(ctx context.Context, tag string, orphanHeaderBytes 
 	if orphanHeaderBytes < 0 || orphanHeaderBytes > FragmentOverheadBytes {
 		return fmt.Errorf("%w: orphan header size %d", ErrInvalid, orphanHeaderBytes)
 	}
-	res, err := s.db.ExecContext(ctx, `UPDATE tapes SET
-		status = CASE WHEN status = 'damaged' THEN 'damaged' ELSE 'full' END,
-		used_bytes = used_bytes + ?, next_file_number = next_file_number + ?, updated_at = ?
-		WHERE volume_tag = ?`, orphanHeaderBytes, boolInt(orphanHeaderBytes > 0), s.now().UnixNano(), tag)
-	if err != nil {
-		return fmt.Errorf("mark tape full: %w", err)
-	}
-	return requireRow(res, "tape "+tag)
+	return s.withTx(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		res, err := tx.ExecContext(ctx, `UPDATE tapes SET
+			status = CASE WHEN status = 'damaged' THEN 'damaged' ELSE 'full' END,
+			used_bytes = used_bytes + ?, next_file_number = next_file_number + ?, updated_at = ?
+			WHERE volume_tag = ?`, orphanHeaderBytes, boolInt(orphanHeaderBytes > 0), s.now().UnixNano(), tag)
+		if err != nil {
+			return fmt.Errorf("mark tape full: %w", err)
+		}
+		return requireRow(res, "tape "+tag)
+	})
 }
 
 func requireRow(res sql.Result, what string) error {
@@ -359,7 +387,7 @@ func impactedFiles(ctx context.Context, q querier, tag string) ([]FileRecord, er
 func (s *Store) RemoveTapeFromPoolConfirmed(ctx context.Context, poolID, tag string) ([]FileRecord, error) {
 	var affected []FileRecord
 	err := s.withTx(ctx, func(ctx context.Context, tx *sql.Tx) error {
-		pool, err := getPool(ctx, tx, poolID)
+		pool, err := lookupPool(ctx, tx, poolID)
 		if err != nil {
 			return err
 		}
@@ -459,11 +487,11 @@ func fileTapes(ctx context.Context, q querier, fileIDs string, args ...any) ([]s
 // It fails with ErrConflict while live fragments remain on the tape.
 func (s *Store) ResetTapeBlankInCatalog(ctx context.Context, tag string, moveToEnd bool) error {
 	return s.withTx(ctx, func(ctx context.Context, tx *sql.Tx) error {
-		return resetTapeBlank(ctx, tx, tag, moveToEnd, s.now().UnixNano())
+		return resetTapeBlank(ctx, tx, tag, moveToEnd, false, s.now().UnixNano())
 	})
 }
 
-func resetTapeBlank(ctx context.Context, tx *sql.Tx, tag string, moveToEnd bool, now int64) error {
+func resetTapeBlank(ctx context.Context, tx *sql.Tx, tag string, moveToEnd, clearDamaged bool, now int64) error {
 	t, err := getTape(ctx, tx, tag)
 	if err != nil {
 		return err
@@ -486,7 +514,11 @@ func resetTapeBlank(ctx context.Context, tx *sql.Tx, tag string, moveToEnd bool,
 			return err
 		}
 	}
-	_, err = tx.ExecContext(ctx, `UPDATE tapes SET `+blankReset+`, pool_seq = ?, updated_at = ? WHERE volume_tag = ?`, seq, now, tag)
+	resetClause := blankReset
+	if clearDamaged {
+		resetClause = `used_bytes = 0, live_bytes = 0, logical_live_bytes = 0, live_fragments = 0, next_file_number = 0, status = 'blank'`
+	}
+	_, err = tx.ExecContext(ctx, `UPDATE tapes SET `+resetClause+`, pool_seq = ?, updated_at = ? WHERE volume_tag = ?`, seq, now, tag)
 	if err != nil {
 		return fmt.Errorf("reset tape %s: %w", tag, err)
 	}
@@ -553,7 +585,7 @@ func purgeDead(ctx context.Context, tx *sql.Tx, tag string) (int, error) {
 // must list every tape of the pool exactly once.
 func (s *Store) ReorderPoolTapes(ctx context.Context, poolID string, orderedVolumeTags []string) error {
 	return s.withTx(ctx, func(ctx context.Context, tx *sql.Tx) error {
-		pool, err := getPool(ctx, tx, poolID)
+		pool, err := lookupPool(ctx, tx, poolID)
 		if err != nil {
 			return err
 		}
@@ -573,29 +605,5 @@ func (s *Store) ReorderPoolTapes(ctx context.Context, poolID string, orderedVolu
 			}
 		}
 		return nil
-	})
-}
-
-// FinishTapeScan records the physical end of data found by scan_tape and
-// recomputes live bytes. Status becomes blank for an empty tape, stays full
-// or damaged, and otherwise becomes writable.
-func (s *Store) FinishTapeScan(ctx context.Context, tag string, nextFileNumber int, usedBytes int64) error {
-	return s.withTx(ctx, func(ctx context.Context, tx *sql.Tx) error {
-		res, err := tx.ExecContext(ctx, `UPDATE tapes SET next_file_number = ?, used_bytes = ?,
-			status = CASE WHEN status = 'damaged' THEN 'damaged' WHEN ? = 0 THEN 'blank' WHEN status = 'full' THEN 'full' ELSE 'writable' END,
-			updated_at = ? WHERE volume_tag = ?`, nextFileNumber, usedBytes, nextFileNumber, s.now().UnixNano(), tag)
-		if err != nil {
-			return fmt.Errorf("finish tape scan: %w", err)
-		}
-		if err := requireRow(res, "tape "+tag); err != nil {
-			return err
-		}
-		// scan_tape measures uncompressed payload bytes; reset stored compressed
-		// sizes on this tape so used_bytes and live_bytes remain in identical units.
-		if _, err := tx.ExecContext(ctx, `UPDATE file_fragments SET compressed_size_bytes = 0
-			WHERE volume_tag = ? AND compressed_size_bytes != 0`, tag); err != nil {
-			return fmt.Errorf("reset scanned fragment compressed sizes: %w", err)
-		}
-		return recomputeLive(ctx, tx, []string{tag})
 	})
 }

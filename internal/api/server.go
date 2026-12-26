@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net/http"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/ghoti-cat/octopus/internal/engine"
@@ -223,6 +224,9 @@ func classify(err error) (int, string) {
 		{tape.ErrSlotFull, http.StatusConflict, "slot_full"},
 		{tape.ErrDriveEmpty, http.StatusConflict, "drive_empty"},
 		{tape.ErrDriveFull, http.StatusConflict, "drive_full"},
+		{tape.ErrDeviceBusy, http.StatusServiceUnavailable, "hardware_busy"},
+		{syscall.EBUSY, http.StatusServiceUnavailable, "hardware_busy"},
+		{syscall.EAGAIN, http.StatusServiceUnavailable, "hardware_busy"},
 		{engine.ErrInsufficientStagingSpace, http.StatusInsufficientStorage, "insufficient_storage"},
 		{store.ErrConflict, http.StatusConflict, "conflict"},
 	}

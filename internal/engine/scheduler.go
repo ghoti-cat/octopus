@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -219,24 +220,25 @@ func (s *scheduler) claim(ctx context.Context, taskID, volumeTag, mediaType stri
 	if !s.hasCompatibleDrive(mediaType) {
 		return nil, ErrNoCompatibleDrive
 	}
+	owner := cmp.Or(taskID, "__internal__")
 	var drive tape.Drive
 	try := func() bool {
-		if owner, held := s.tapes[volumeTag]; held && owner != taskID {
+		if heldBy, held := s.tapes[volumeTag]; held && heldBy != owner {
 			return false
 		}
 		drive, _ = s.pickDrive(volumeTag, mediaType)
 		if drive == nil {
 			return false
 		}
-		s.tapes[volumeTag] = taskID
-		s.busy[drive.ID()] = taskID
+		s.tapes[volumeTag] = owner
+		s.busy[drive.ID()] = owner
 		return true
 	}
 	undo := func() {
-		if drive != nil && s.busy[drive.ID()] == taskID {
+		if drive != nil && s.busy[drive.ID()] == owner {
 			delete(s.busy, drive.ID())
 		}
-		if s.tapes[volumeTag] == taskID {
+		if s.tapes[volumeTag] == owner {
 			delete(s.tapes, volumeTag)
 		}
 	}
@@ -390,6 +392,12 @@ func (s *scheduler) pinnedTapes() []string {
 	return out
 }
 
+func (s *scheduler) isTapePinned(tag string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.isTapePinnedLocked(tag)
+}
+
 func (s *scheduler) isTapePinnedLocked(tag string) bool {
 	for _, tags := range s.pins {
 		if slices.Contains(tags, tag) {
@@ -443,11 +451,11 @@ func (s *scheduler) setLoaded(driveID, volumeTag string) {
 	s.mu.Unlock()
 }
 
-// snapshot returns copies of the drive lease and loaded maps.
-func (s *scheduler) snapshot() (busy, loaded map[string]string) {
+// busySnapshot returns a copy of the active drive lease map (drive ID -> owner).
+func (s *scheduler) busySnapshot() map[string]string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return maps.Clone(s.busy), maps.Clone(s.loaded)
+	return maps.Clone(s.busy)
 }
 
 var errBusy = errors.New("engine: resource busy")

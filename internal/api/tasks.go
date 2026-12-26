@@ -11,9 +11,10 @@ import (
 	"github.com/ghoti-cat/octopus/internal/store"
 )
 
-// canSeeTask reports whether key may read a task; tasks without a pool
-// (scan_tape) are visible to full_access keys only. Write-only keys may view
-// tasks belonging to pools they can write.
+// canSeeTask reports whether key may read a task. Tasks without a pool
+// (load_tape, unload_tape, sync_hardware, and scan_tape on unassigned media)
+// are visible to full_access keys only. Write-only keys may view tasks
+// belonging to pools they can write.
 func canSeeTask(key store.APIKey, t store.Task) bool {
 	if key.Role == store.RoleFullAccess {
 		return true

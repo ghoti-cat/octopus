@@ -43,9 +43,10 @@ func (c *busyChanger) Load(ctx context.Context, slot, driveAddr int) error {
 
 type busyDrive struct {
 	tape.Drive
-	rewindBusy atomic.Int64
-	openBusy   atomic.Int64
-	closeCalls atomic.Int64
+	rewindBusy   atomic.Int64
+	openBusy     atomic.Int64
+	openReadBusy atomic.Int64
+	closeCalls   atomic.Int64
 }
 
 func (d *busyDrive) Rewind(ctx context.Context) error {
@@ -60,6 +61,13 @@ func (d *busyDrive) OpenWrite(ctx context.Context) (io.WriteCloser, error) {
 		return nil, syscall.EBUSY
 	}
 	return d.Drive.OpenWrite(ctx)
+}
+
+func (d *busyDrive) OpenRead(ctx context.Context) (io.ReadCloser, error) {
+	if d.openReadBusy.Add(-1) >= 0 {
+		return nil, syscall.EBUSY
+	}
+	return d.Drive.OpenRead(ctx)
 }
 
 func (d *busyDrive) Close() error {
@@ -107,21 +115,21 @@ func newResilienceRig(t *testing.T, tapes []string) (*rig, *busyChanger, *busyDr
 	return &rig{t: t, ctx: ctx, root: root, st: st, lib: lib, eng: eng}, ch, drv
 }
 
-func waitTaskStage(t *testing.T, st *store.Store, ctx context.Context, id, wantStage string) store.Task {
-	t.Helper()
+func (r *rig) waitStage(id, wantStage string) store.Task {
+	r.t.Helper()
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
-		task, err := st.GetTask(ctx, id)
+		task, err := r.st.GetTask(r.ctx, id)
 		if err != nil {
-			t.Fatalf("get task %s: %v", id, err)
+			r.t.Fatalf("get task %s: %v", id, err)
 		}
 		if task.Stage == wantStage {
 			return task
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
-	task, _ := st.GetTask(ctx, id)
-	t.Fatalf("task %s did not reach stage %q (last status=%s stage=%s err=%s)", id, wantStage, task.Status, task.Stage, task.ErrorMessage)
+	task, _ := r.st.GetTask(r.ctx, id)
+	r.t.Fatalf("task %s did not reach stage %q (last status=%s stage=%s err=%s)", id, wantStage, task.Status, task.Stage, task.ErrorMessage)
 	return store.Task{}
 }
 
@@ -199,7 +207,7 @@ func TestHardwareBusyDefersQueuedTasksUntilReady(t *testing.T) {
 		t.Fatalf("SubmitArchive: %v", err)
 	}
 
-	waiting := waitTaskStage(t, r.st, r.ctx, task.ID, stageWaitingHardware)
+	waiting := r.waitStage(task.ID, stageWaitingHardware)
 	if waiting.Status != store.TaskStatusQueued {
 		t.Fatalf("status while busy = %s, want queued", waiting.Status)
 	}
@@ -237,7 +245,7 @@ func TestHardwareBusyDuringMountAndDriveOpRecovers(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SubmitArchive: %v", err)
 	}
-	waitTaskStage(t, r.st, r.ctx, task.ID, stageWaitingHardware)
+	r.waitStage(task.ID, stageWaitingHardware)
 	if ch.loadCalls.Load() < 1 {
 		t.Fatal("expected Load to be attempted before entering waiting_hardware")
 	}
@@ -257,14 +265,14 @@ func TestHardwareBusyTaskCanBeCanceled(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SubmitArchive: %v", err)
 	}
-	waitTaskStage(t, r.st, r.ctx, task.ID, stageWaitingHardware)
+	r.waitStage(task.ID, stageWaitingHardware)
 
 	canceled, err := r.eng.Cancel(r.ctx, task.ID)
 	if err != nil {
 		t.Fatalf("Cancel: %v", err)
 	}
 	if canceled.Status != store.TaskStatusCancelled {
-		t.Fatalf("canceled status = %s, want cancelled", canceled.Status)
+		t.Fatalf("canceled status = %s, want %s", canceled.Status, store.TaskStatusCancelled)
 	}
 	if _, err := os.Stat(task.StagingPath); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("expected staging file removed on cancel, err=%v", err)
@@ -283,7 +291,7 @@ func TestHardwareBusyRecoveryFailsRestoreWhenTapeRemoved(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SubmitRestore: %v", err)
 	}
-	waitTaskStage(t, r.st, r.ctx, rt.ID, stageWaitingHardware)
+	r.waitStage(rt.ID, stageWaitingHardware)
 
 	if err := r.lib.RemoveCartridge("OCT001L6"); err != nil {
 		t.Fatal(err)
@@ -338,5 +346,124 @@ func TestSyncHardwareClosesIdleDriveOnExternalMediaChange(t *testing.T) {
 	r.eng.sched.release(d.ID(), "OCT001L6")
 	if got := drv.closeCalls.Load(); got != closeAfterReload {
 		t.Fatalf("busy drive Close calls = %d, want %d", got, closeAfterReload)
+	}
+}
+
+func TestExplicitSyncHardwareAvoidsDuplicateStatusAndLoadClosesChangedIdleDrive(t *testing.T) {
+	r, ch, drv := newResilienceRig(t, []string{"OCT001L6", "OCT002L6"})
+
+	before := ch.statusCalls.Load()
+	syncTask, err := r.eng.SubmitSyncHardware(r.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.wait(syncTask.ID, store.TaskStatusSucceeded)
+	if delta := ch.statusCalls.Load() - before; delta != 1 {
+		t.Fatalf("SubmitSyncHardware triggered %d changer Status calls, want 1", delta)
+	}
+
+	// Verify retryDriveOp snapshots the current stage before entering waiting_hardware
+	// and restores it afterward (never clobbering staging_to_disk with reading).
+	p, files, datas := fragmentedPool(r, "OCT001L6", "OCT002L6")
+	probeTask, err := r.st.CreateTask(r.ctx, store.Task{
+		Type: store.TaskTypeReorganizePool, PoolID: p.ID, Stage: stageStagingToDisk,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.st.UpdateTask(r.ctx, probeTask.ID, func(tk *store.Task) error {
+		tk.Status = store.TaskStatusRunning
+		tk.Stage = stageStagingToDisk
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	attempts := 0
+	if err := r.eng.retryDriveOp(r.ctx, probeTask.ID, func() error {
+		attempts++
+		if attempts == 1 {
+			return syscall.EBUSY
+		}
+		if got := r.waitStage(probeTask.ID, stageStagingToDisk); got.Stage != stageStagingToDisk {
+			t.Fatalf("stage on retry = %q, want %q", got.Stage, stageStagingToDisk)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.st.UpdateTask(r.ctx, probeTask.ID, func(tk *store.Task) error {
+		tk.Status = store.TaskStatusSucceeded
+		tk.Stage = stageCompleted
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	drv.openReadBusy.Store(1)
+	reorgTask, _, err := r.eng.SubmitReorganize(r.ctx, p.ID, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.wait(reorgTask.ID, store.TaskStatusSucceeded)
+	r.restore(r.file(files[1].ID), datas[1])
+	r.restore(r.file(files[3].ID), datas[3])
+}
+
+func TestLoadTapeDoesNotMaskExternalMediaChangeOnSiblingIdleDrive(t *testing.T) {
+	ctx := t.Context()
+	root := t.TempDir()
+	st, err := store.Open(ctx, filepath.Join(root, "octopus.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	lib, err := tape.NewMockLibrary(tape.MockConfig{
+		RootDir: filepath.Join(root, "mock"), SlotCount: 4, TapeCapacityBytes: testCap,
+		InitialTapes: []string{"OCT001L6", "OCT002L6"},
+		Drives: []tape.MockDriveConfig{
+			{ID: "drive-0", ChangerAddress: 0},
+			{ID: "drive-1", ChangerAddress: 1},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rawDrives := lib.Drives()
+	drv0 := &busyDrive{Drive: rawDrives[0]}
+	drv1 := &busyDrive{Drive: rawDrives[1]}
+	eng, err := New(st, lib, []tape.Drive{drv0, drv1}, Options{
+		StagingDir:   filepath.Join(root, "staging"),
+		BlockSize:    testBlock,
+		PollInterval: 15 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := eng.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(eng.Close)
+	rg := &rig{t: t, ctx: ctx, root: root, st: st, lib: lib, eng: eng}
+
+	// Load OCT002L6 into drive-1 so drive-1 sits idle with a loaded cartridge.
+	load1, err := eng.SubmitLoadDrive(ctx, "drive-1", 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rg.wait(load1.ID, store.TaskStatusSucceeded)
+	closesBefore := drv1.closeCalls.Load()
+
+	// Block dispatch's pre-sync while simulating an external front-panel unload of drive-1,
+	// then run execLoadTape directly via drive-0 load once unblocked; disable pre-dispatch
+	// sync by stalling or verify via execLoadTape directly:
+	if err := lib.Unload(ctx, 0, 1); err != nil {
+		t.Fatal(err)
+	}
+	locked := []string{"OCT001L6"}
+	if _, err := eng.execLoadTape(ctx, store.Task{TargetSlot: 1, VolumeTag: "OCT001L6"}, drv0, &locked); err != nil {
+		t.Fatal(err)
+	}
+	if drv1.closeCalls.Load() != closesBefore+1 {
+		t.Fatalf("idle sibling drive Close calls = %d, want %d", drv1.closeCalls.Load(), closesBefore+1)
 	}
 }

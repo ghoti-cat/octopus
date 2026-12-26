@@ -28,6 +28,20 @@ var (
 	taskStatuses = []string{TaskStatusQueued, TaskStatusRunning, TaskStatusSucceeded, TaskStatusFailed, TaskStatusCancelled}
 )
 
+func (s *Store) downloadReady(t Task) bool {
+	return t.Type == TaskTypeRestore && t.Status == TaskStatusSucceeded && t.StagingPath != "" &&
+		t.DownloadExpiresAt != nil && t.DownloadExpiresAt.After(s.now())
+}
+
+func (s *Store) normalizeTask(t *Task) {
+	t.CreatedAt = fromNanos(toNanos(t.CreatedAt))
+	t.UpdatedAt = fromNanos(toNanos(t.UpdatedAt))
+	t.StartedAt = fromNullNanos(toNullNanos(t.StartedAt))
+	t.FinishedAt = fromNullNanos(toNullNanos(t.FinishedAt))
+	t.DownloadExpiresAt = fromNullNanos(toNullNanos(t.DownloadExpiresAt))
+	t.DownloadReady = s.downloadReady(*t)
+}
+
 func (s *Store) scanTask(row interface{ Scan(...any) error }, extra ...any) (Task, error) {
 	var t Task
 	var expires, started, finished sql.NullInt64
@@ -43,8 +57,7 @@ func (s *Store) scanTask(row interface{ Scan(...any) error }, extra ...any) (Tas
 	t.StartedAt = fromNullNanos(started)
 	t.FinishedAt = fromNullNanos(finished)
 	t.UpdatedAt = fromNanos(updated)
-	t.DownloadReady = t.Type == TaskTypeRestore && t.Status == TaskStatusSucceeded && t.StagingPath != "" &&
-		t.DownloadExpiresAt != nil && t.DownloadExpiresAt.After(s.now())
+	t.DownloadReady = s.downloadReady(t)
 	return t, nil
 }
 
@@ -53,16 +66,36 @@ func (s *Store) getTask(ctx context.Context, q querier, id string) (Task, error)
 	return t, notFound(err, "task "+id)
 }
 
-func saveTask(ctx context.Context, q querier, t *Task) error {
-	_, err := q.ExecContext(ctx, `INSERT OR REPLACE INTO tasks (`+taskColumns+`)
+func insertTask(ctx context.Context, q querier, t *Task) error {
+	_, err := q.ExecContext(ctx, `INSERT INTO tasks (`+taskColumns+`)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		t.ID, t.Type, t.PoolID, t.PoolName, t.FileID, t.ObjectKey, t.TargetVolumeTag, t.TargetSlot, t.Status, t.Stage,
 		t.ProgressBytes, t.TotalBytes, t.SpeedBps, t.DriveID, t.VolumeTag, t.StagingPath, toNullNanos(t.DownloadExpiresAt),
 		boolInt(t.ReorgForce), t.ErrorMessage, toNanos(t.CreatedAt), toNullNanos(t.StartedAt), toNullNanos(t.FinishedAt), toNanos(t.UpdatedAt))
 	if err != nil {
-		return fmt.Errorf("save task: %w", err)
+		return fmt.Errorf("insert task: %w", err)
 	}
 	return nil
+}
+
+func updateTask(ctx context.Context, q querier, t *Task) error {
+	res, err := q.ExecContext(ctx, `UPDATE tasks SET
+		type = ?, pool_id = ?, pool_name = ?, file_id = ?, object_key = ?,
+		target_volume_tag = ?, target_slot = ?, status = ?, stage = ?,
+		progress_bytes = ?, total_bytes = ?, speed_bps = ?, drive_id = ?, volume_tag = ?,
+		staging_path = ?, download_expires_at = ?, reorg_force = ?, error_message = ?,
+		created_at = ?, started_at = ?, finished_at = ?, updated_at = ?
+		WHERE id = ?`,
+		t.Type, t.PoolID, t.PoolName, t.FileID, t.ObjectKey,
+		t.TargetVolumeTag, t.TargetSlot, t.Status, t.Stage,
+		t.ProgressBytes, t.TotalBytes, t.SpeedBps, t.DriveID, t.VolumeTag,
+		t.StagingPath, toNullNanos(t.DownloadExpiresAt), boolInt(t.ReorgForce), t.ErrorMessage,
+		toNanos(t.CreatedAt), toNullNanos(t.StartedAt), toNullNanos(t.FinishedAt), toNanos(t.UpdatedAt),
+		t.ID)
+	if err != nil {
+		return fmt.Errorf("update task: %w", err)
+	}
+	return requireRow(res, "task "+t.ID)
 }
 
 // CreateTask inserts a queued task with a generated ID. PoolName is filled
@@ -74,7 +107,7 @@ func (s *Store) CreateTask(ctx context.Context, t Task) (Task, error) {
 	var out Task
 	err := s.withTx(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		if t.PoolID != "" && t.PoolName == "" {
-			pool, err := getPool(ctx, tx, t.PoolID)
+			pool, err := lookupPool(ctx, tx, t.PoolID)
 			if err != nil {
 				return err
 			}
@@ -85,12 +118,12 @@ func (s *Store) CreateTask(ctx context.Context, t Task) (Task, error) {
 		t.CreatedAt = s.now()
 		t.UpdatedAt = t.CreatedAt
 		t.StartedAt, t.FinishedAt = nil, nil
-		if err := saveTask(ctx, tx, &t); err != nil {
+		if err := insertTask(ctx, tx, &t); err != nil {
 			return err
 		}
-		var err error
-		out, err = s.getTask(ctx, tx, t.ID)
-		return err
+		s.normalizeTask(&t)
+		out = t
+		return nil
 	})
 	return out, err
 }
@@ -188,11 +221,12 @@ func (s *Store) UpdateTask(ctx context.Context, id string, fn func(*Task) error)
 				t.StagingPath = ""
 			}
 		}
-		if err := saveTask(ctx, tx, &t); err != nil {
+		if err := updateTask(ctx, tx, &t); err != nil {
 			return err
 		}
-		out, err = s.getTask(ctx, tx, id)
-		return err
+		s.normalizeTask(&t)
+		out = t
+		return nil
 	})
 	return out, err
 }

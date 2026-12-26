@@ -84,7 +84,10 @@ func NewMockLibrary(cfg MockConfig) (*MockLibrary, error) {
 	if err := l.loadState(); err != nil {
 		return nil, err
 	}
-	return l, l.saveLocked()
+	if err := l.saveLocked(); err != nil {
+		return nil, err
+	}
+	return l, nil
 }
 
 func (l *MockLibrary) statePath() string { return filepath.Join(l.cfg.RootDir, "changer.json") }
@@ -119,32 +122,6 @@ func (l *MockLibrary) loadState() error {
 		if l.driveElem(d.cfg.ChangerAddress) == nil {
 			l.state.Drives = append(l.state.Drives, mockElement{Address: d.cfg.ChangerAddress})
 		}
-	}
-	return nil
-}
-
-// WriteJSONFile marshals v as indented JSON and writes it atomically to path
-// via a sibling temporary file, fsync, close, and rename.
-func WriteJSONFile(path string, v any, perm os.FileMode) error {
-	data, err := json.MarshalIndent(v, "", "  ")
-	if err != nil {
-		return err
-	}
-	tmp := path + ".tmp"
-	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, perm)
-	if err != nil {
-		return err
-	}
-	_, werr := f.Write(data)
-	serr := f.Sync()
-	cerr := f.Close()
-	if err := errors.Join(werr, serr, cerr); err != nil {
-		_ = os.Remove(tmp)
-		return err
-	}
-	if err := os.Rename(tmp, path); err != nil {
-		_ = os.Remove(tmp)
-		return err
 	}
 	return nil
 }
@@ -249,16 +226,22 @@ func (l *MockLibrary) Load(ctx context.Context, slot, driveAddr int) error {
 	if err != nil {
 		return err
 	}
-	if d := l.driveByAddr(driveAddr); d != nil {
-		if !IsMediaCompatible(d.cfg.SupportedMedia, media.MediaType) {
-			return fmt.Errorf("%w: %s (%s) in drive %s", ErrIncompatibleMedia, media.VolumeTag, media.MediaType, d.cfg.ID)
-		}
-		d.resetLocked()
+	d := l.driveByAddr(driveAddr)
+	if d != nil && !IsMediaCompatible(d.cfg.SupportedMedia, media.MediaType) {
+		return fmt.Errorf("%w: %s (%s) in drive %s", ErrIncompatibleMedia, media.VolumeTag, media.MediaType, d.cfg.ID)
 	}
 	s, de := l.slotElem(slot), l.driveElem(driveAddr)
+	prevSlot, prevDrive := *s, *de
 	*de = mockElement{Address: driveAddr, Full: true, VolumeTag: s.VolumeTag, SourceSlot: slot}
 	*s = mockElement{Address: slot}
-	return l.saveLocked()
+	if err := l.saveLocked(); err != nil {
+		*s, *de = prevSlot, prevDrive
+		return err
+	}
+	if d != nil {
+		d.resetLocked()
+	}
+	return nil
 }
 
 // Unload returns the cartridge in driveAddr to slot (its source slot when
@@ -273,13 +256,18 @@ func (l *MockLibrary) Unload(ctx context.Context, slot, driveAddr int) error {
 	if err != nil {
 		return err
 	}
+	s, de := l.slotElem(slot), l.driveElem(driveAddr)
+	prevSlot, prevDrive := *s, *de
+	*s = mockElement{Address: slot, Full: true, VolumeTag: de.VolumeTag}
+	*de = mockElement{Address: driveAddr}
+	if err := l.saveLocked(); err != nil {
+		*s, *de = prevSlot, prevDrive
+		return err
+	}
 	if d := l.driveByAddr(driveAddr); d != nil {
 		d.resetLocked()
 	}
-	s, de := l.slotElem(slot), l.driveElem(driveAddr)
-	*s = mockElement{Address: slot, Full: true, VolumeTag: de.VolumeTag}
-	*de = mockElement{Address: driveAddr}
-	return l.saveLocked()
+	return nil
 }
 
 // RemoveCartridge takes a cartridge out of its storage slot (simulating an
@@ -294,8 +282,13 @@ func (l *MockLibrary) RemoveCartridge(volumeTag string) error {
 	}
 	for i := range l.state.Slots {
 		if e := &l.state.Slots[i]; e.Full && e.VolumeTag == volumeTag {
+			prev := *e
 			*e = mockElement{Address: e.Address}
-			return l.saveLocked()
+			if err := l.saveLocked(); err != nil {
+				*e = prev
+				return err
+			}
+			return nil
 		}
 	}
 	return fmt.Errorf("tape: cartridge %q not found in any slot", volumeTag)
@@ -323,8 +316,13 @@ func (l *MockLibrary) InsertCartridge(slot int, volumeTag string) error {
 			}
 		}
 	}
+	prev := *s
 	*s = mockElement{Address: slot, Full: true, VolumeTag: tag}
-	return l.saveLocked()
+	if err := l.saveLocked(); err != nil {
+		*s = prev
+		return err
+	}
+	return nil
 }
 
 // MockDrive is a virtual drive of a MockLibrary. Its position is a tape file
@@ -370,7 +368,7 @@ func (d *MockDrive) settleLocked() {
 	}
 }
 
-func (l *MockLibrary) setFileMediumSizeLocked(tag string, fileNumber int, size int64) {
+func (l *MockLibrary) setFileMediumSizeLocked(tag string, fileNumber int, size int64) error {
 	if l.state.MediumSizes == nil {
 		l.state.MediumSizes = make(map[string][]int64)
 	}
@@ -380,17 +378,18 @@ func (l *MockLibrary) setFileMediumSizeLocked(tag string, fileNumber int, size i
 	}
 	sizes[fileNumber] = size
 	l.state.MediumSizes[tag] = sizes
-	_ = l.saveLocked()
+	return l.saveLocked()
 }
 
-func (l *MockLibrary) truncateMediumSizesLocked(tag string, from int) {
+func (l *MockLibrary) truncateMediumSizesLocked(tag string, from int) error {
 	if l.state.MediumSizes == nil {
-		return
+		return nil
 	}
 	if sizes, ok := l.state.MediumSizes[tag]; ok && len(sizes) > from {
 		l.state.MediumSizes[tag] = sizes[:from]
-		_ = l.saveLocked()
+		return l.saveLocked()
 	}
+	return nil
 }
 
 func (d *MockDrive) tapeTagAndDirLocked() (string, string, error) {
@@ -447,7 +446,9 @@ func (l *MockLibrary) truncateTapeLocked(tag, dir string, from int) (int64, erro
 			return 0, fmt.Errorf("tape: truncate mock tape: %w", err)
 		}
 	}
-	l.truncateMediumSizesLocked(tag, from)
+	if err := l.truncateMediumSizesLocked(tag, from); err != nil {
+		return 0, err
+	}
 	sizes := l.state.MediumSizes[tag]
 	var used int64
 	for n := range from {
@@ -558,7 +559,9 @@ func (d *MockDrive) WriteEOF(ctx context.Context, count int) error {
 				if err := os.WriteFile(tapeFilePath(dir, d.fileNumber), nil, 0o640); err != nil {
 					return fmt.Errorf("tape: write filemark: %w", err)
 				}
-				d.lib.setFileMediumSizeLocked(tag, d.fileNumber, 0)
+				if err := d.lib.setFileMediumSizeLocked(tag, d.fileNumber, 0); err != nil {
+					return err
+				}
 			}
 			d.fileNumber++
 		}
@@ -692,8 +695,8 @@ func (w *mockWriter) Close() error {
 	}
 	w.drive.bytesFromHost += w.hostWritten
 	w.drive.bytesToMedium += w.mediumWritten
-	w.drive.lib.setFileMediumSizeLocked(w.volTag, w.fileNumber, w.mediumWritten)
-	return w.f.Close()
+	saveErr := w.drive.lib.setFileMediumSizeLocked(w.volTag, w.fileNumber, w.mediumWritten)
+	return errors.Join(w.f.Close(), saveErr)
 }
 
 type mockReader struct {

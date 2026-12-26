@@ -13,6 +13,8 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -836,5 +838,81 @@ func TestDuplicateUploadConflictAndBatchDeleteAPI(t *testing.T) {
 	e.expect(http.StatusOK, adminKey, "GET", "/api/v1/logs?action=file.batch_delete", nil).decode(t, &logResp)
 	if len(logResp.Logs) != 1 || logResp.Logs[0].Status != "succeeded" || logResp.Logs[0].Detail != "deleted=3" || logResp.Logs[0].TargetID != "alpha" {
 		t.Fatalf("batch_delete audit log = %+v", logResp.Logs)
+	}
+}
+
+type stubBusyChanger struct {
+	tape.Changer
+	err atomic.Pointer[error]
+}
+
+func (c *stubBusyChanger) Status(ctx context.Context) (*tape.ChangerStatus, error) {
+	if p := c.err.Load(); p != nil && *p != nil {
+		return nil, *p
+	}
+	return c.Changer.Status(ctx)
+}
+
+func TestHardwareBusyReturns503AndUnifiedInvalidArgumentCodes(t *testing.T) {
+	ctx := t.Context()
+	root := t.TempDir()
+	st, err := store.Open(ctx, filepath.Join(root, "octopus.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	if _, err := st.EnsureBootstrapKey(ctx, adminKey); err != nil {
+		t.Fatal(err)
+	}
+	lib, err := tape.NewMockLibrary(tape.MockConfig{
+		RootDir: filepath.Join(root, "mock"), SlotCount: 2, TapeCapacityBytes: tapeCap,
+		InitialTapes: []string{"OCT001L6"}, Drives: []tape.MockDriveConfig{{ID: "drive-0", ChangerAddress: 0}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ch := &stubBusyChanger{Changer: lib}
+	initErr := tape.ErrDeviceBusy
+	ch.err.Store(&initErr)
+	eng, err := engine.New(st, ch, lib.Drives(), engine.Options{
+		StagingDir:            filepath.Join(root, "staging"),
+		BlockSize:             block,
+		StartupSyncRetryDelay: time.Millisecond,
+		PollInterval:          50 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := eng.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(eng.Close)
+	srv := httptest.NewServer(New(st, eng, Options{Driver: "mock", TokenSecret: []byte("secret")}).Handler())
+	t.Cleanup(srv.Close)
+	e := &env{t: t, ctx: ctx, root: root, st: st, lib: lib, eng: eng, srv: srv}
+
+	for _, busyErr := range []error{tape.ErrDeviceBusy, syscall.EBUSY, syscall.EAGAIN} {
+		cur := busyErr
+		ch.err.Store(&cur)
+		if r := e.call(adminKey, http.MethodGet, "/api/v1/hardware", nil); r.status != http.StatusServiceUnavailable || r.errorCode(t) != "hardware_busy" {
+			t.Fatalf("GET /hardware (%v) = %d %s, want 503 hardware_busy", busyErr, r.status, r.body)
+		}
+		if r := e.call(adminKey, http.MethodPost, "/api/v1/hardware/drives/drive-0/load", map[string]int{"slot": 1}); r.status != http.StatusServiceUnavailable || r.errorCode(t) != "hardware_busy" {
+			t.Fatalf("POST /load (%v) = %d %s, want 503 hardware_busy", busyErr, r.status, r.body)
+		}
+		if r := e.call(adminKey, http.MethodPost, "/api/v1/hardware/drives/drive-0/unload", map[string]any{}); r.status != http.StatusServiceUnavailable || r.errorCode(t) != "hardware_busy" {
+			t.Fatalf("POST /unload (%v) = %d %s, want 503 hardware_busy", busyErr, r.status, r.body)
+		}
+	}
+
+	// Verify decodeJSON failures use unified "invalid_argument" (never colliding with frontend "invalid_json").
+	for _, body := range [][]byte{
+		[]byte(`{"name":"x","unknown":1}`),
+		bytes.Repeat([]byte(" "), (1<<20)+2),
+	} {
+		r := e.call(adminKey, http.MethodPost, "/api/v1/pools", body)
+		if r.status != http.StatusBadRequest || r.errorCode(t) != "invalid_argument" {
+			t.Fatalf("POST /pools bad JSON = %d %s, want 400 invalid_argument", r.status, r.body)
+		}
 	}
 }

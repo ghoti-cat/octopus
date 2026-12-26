@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 
 	"github.com/ghoti-cat/octopus/internal/store"
@@ -23,30 +24,30 @@ func (e *Engine) SubmitScan(ctx context.Context, volumeTag string) (store.Task, 
 		return store.Task{}, fmt.Errorf("%w: %s", ErrNoCompatibleDrive, volumeTag)
 	}
 	return e.createTask(ctx, store.Task{
-		Type: store.TaskTypeScanTape, PoolID: t.PoolID, TargetVolumeTag: t.VolumeTag, Stage: "queued",
+		Type: store.TaskTypeScanTape, PoolID: t.PoolID, TargetVolumeTag: t.VolumeTag, Stage: stageQueued,
 	})
 }
 
 // runScan rewinds the cartridge and reads every tape file header until end of
 // data, upserting the discovered pools, files, and fragments.
 func (e *Engine) runScan(ctx context.Context, task store.Task, begin func(string) error) error {
-	l, err := e.mountVolume(ctx, task.ID, task.TargetVolumeTag, func() error { return begin("loading_tape") })
+	l, err := e.mountVolume(ctx, task.ID, task.TargetVolumeTag, func() error { return begin(stageLoadingTape) })
 	if err != nil {
 		return err
 	}
 	defer e.unmount(l)
 	d := l.drive
-	if err := e.retryDriveOp(ctx, task.ID, "loading_tape", func() error {
+	if err := e.retryDriveOp(ctx, task.ID, func() error {
 		return d.SeekFile(ctx, 0)
 	}); err != nil {
 		return fmt.Errorf("engine: rewind %s: %w", l.tag, err)
 	}
-	e.setStage(ctx, task.ID, "scanning")
+	e.setStage(ctx, task.ID, stageScanning)
 	prog := e.newProgress(ctx, task.ID, 0)
 	var used int64
 	fileNo := 0
 	for ; ; fileNo++ {
-		hdr, n, sum, err := e.scanFile(ctx, d, prog.step())
+		hdr, n, sum, err := e.scanFile(ctx, task.ID, d, prog.step())
 		if errors.Is(err, tape.ErrEndOfData) {
 			break
 		}
@@ -62,7 +63,9 @@ func (e *Engine) runScan(ctx context.Context, task store.Task, begin func(string
 		}
 		if isHeaderError(err) {
 			slog.Warn("skipping tape file with unreadable header", "volume", l.tag, "file", fileNo, "error", err)
-			if err := d.ForwardSpaceFiles(ctx, 1); err != nil {
+			if err := e.retryDriveOp(ctx, task.ID, func() error {
+				return d.ForwardSpaceFiles(ctx, 1)
+			}); err != nil {
 				return fmt.Errorf("engine: skip %s file %d: %w", l.tag, fileNo, err)
 			}
 			continue
@@ -84,9 +87,13 @@ func (e *Engine) runScan(ctx context.Context, task store.Task, begin func(string
 	return e.store.FinishTapeScan(ctx, l.tag, fileNo, used)
 }
 
-func (e *Engine) scanFile(ctx context.Context, d tape.Drive, onProgress func(int64)) (tape.FragmentHeader, int64, string, error) {
-	r, err := d.OpenRead(ctx)
-	if err != nil {
+func (e *Engine) scanFile(ctx context.Context, taskID string, d tape.Drive, onProgress func(int64)) (tape.FragmentHeader, int64, string, error) {
+	var r io.ReadCloser
+	if err := e.retryDriveOp(ctx, taskID, func() error {
+		var oerr error
+		r, oerr = d.OpenRead(ctx)
+		return oerr
+	}); err != nil {
 		return tape.FragmentHeader{}, 0, "", err
 	}
 	defer func() { _ = r.Close() }()

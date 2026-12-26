@@ -151,7 +151,8 @@ type Tape struct {
 	LastSeenAt *time.Time `json:"last_seen_at"`
 	UpdatedAt  time.Time  `json:"updated_at"`
 	// StoredStatus is the persisted lifecycle status (never "offline").
-	StoredStatus string `json:"-"`
+	StoredStatus  string `json:"-"`
+	LiveFragments int    `json:"-"`
 }
 
 // DiscoveredTape is one labeled cartridge seen in a hardware inventory.

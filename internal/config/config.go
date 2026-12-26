@@ -266,9 +266,23 @@ func (c *Config) Validate() error {
 	if c.Storage.MultipartRetentionHours <= 0 {
 		add("storage.multipart_retention_hours must be positive")
 	}
-	h := c.Hardware
+	errs = append(errs, validateHardware(c.Hardware)...)
+	return errors.Join(errs...)
+}
+
+func validateHardware(h HardwareConfig) []error {
+	var errs []error
+	add := func(format string, args ...any) {
+		errs = append(errs, fmt.Errorf(format, args...))
+	}
 	switch h.Driver {
 	case DriverLinux:
+		if strings.TrimSpace(h.MtxBinary) == "" {
+			add("hardware.mtx_binary is required for the linux driver")
+		}
+		if strings.TrimSpace(h.MtBinary) == "" {
+			add("hardware.mt_binary is required for the linux driver")
+		}
 		if strings.TrimSpace(h.ChangerDevice) == "" {
 			add("hardware.changer_device is required for the linux driver")
 		}
@@ -278,6 +292,8 @@ func (c *Config) Validate() error {
 		}
 		if h.Mock.SlotCount <= 0 {
 			add("hardware.mock.slot_count must be positive")
+		} else if len(h.Mock.InitialTapes) > h.Mock.SlotCount {
+			add("hardware.mock.initial_tapes (%d) exceeds hardware.mock.slot_count (%d)", len(h.Mock.InitialTapes), h.Mock.SlotCount)
 		}
 		if h.Mock.TapeCapacityBytes <= 0 {
 			add("hardware.mock.tape_capacity_bytes must be positive")
@@ -297,8 +313,7 @@ func (c *Config) Validate() error {
 	if len(h.EnabledDrives()) == 0 {
 		add("at least one enabled drive is required in hardware.drives")
 	}
-	errs = append(errs, validateDrives(h.Driver, h.Drives)...)
-	return errors.Join(errs...)
+	return append(errs, validateDrives(h.Driver, h.Drives)...)
 }
 
 func validateDrives(driver string, drives []DriveConfig) []error {
@@ -311,15 +326,17 @@ func validateDrives(driver string, drives []DriveConfig) []error {
 			continue
 		}
 		name := fmt.Sprintf("hardware.drives[%d]", i)
-		if d.ID == "" {
+		id := strings.TrimSpace(d.ID)
+		if id == "" {
 			errs = append(errs, fmt.Errorf("%s.id is required", name))
-		} else if ids[d.ID] {
-			errs = append(errs, fmt.Errorf("%s.id %q is duplicated", name, d.ID))
+		} else if ids[id] {
+			errs = append(errs, fmt.Errorf("%s.id %q is duplicated", name, id))
 		}
-		if d.Device == "" {
+		dev := strings.TrimSpace(d.Device)
+		if dev == "" {
 			errs = append(errs, fmt.Errorf("%s.device is required", name))
-		} else if devices[d.Device] {
-			errs = append(errs, fmt.Errorf("%s.device %q is duplicated", name, d.Device))
+		} else if devices[dev] {
+			errs = append(errs, fmt.Errorf("%s.device %q is duplicated", name, dev))
 		}
 		if addrs[d.ChangerAddress] {
 			errs = append(errs, fmt.Errorf("%s.changer_address %d is duplicated", name, d.ChangerAddress))
@@ -327,13 +344,17 @@ func validateDrives(driver string, drives []DriveConfig) []error {
 		if d.ChangerAddress < 0 {
 			errs = append(errs, fmt.Errorf("%s.changer_address must be >= 0", name))
 		}
-		if driver == DriverLinux && d.Device != "" {
-			if err := tape.ValidateNonRewindingDevice(d.Device); err != nil {
+		if driver == DriverLinux && dev != "" {
+			if err := tape.ValidateNonRewindingDevice(dev); err != nil {
 				errs = append(errs, fmt.Errorf("%s.device: %w", name, err))
 			}
 		}
-		ids[d.ID] = true
-		devices[d.Device] = true
+		if id != "" {
+			ids[id] = true
+		}
+		if dev != "" {
+			devices[dev] = true
+		}
 		addrs[d.ChangerAddress] = true
 	}
 	return errs

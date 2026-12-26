@@ -2,8 +2,12 @@ package tape
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
+	"os"
+	"path/filepath"
 )
 
 var (
@@ -68,6 +72,78 @@ func (st *ChangerStatus) Drive(addr int) *DriveElement {
 		if st.Drives[i].Address == addr {
 			return &st.Drives[i]
 		}
+	}
+	return nil
+}
+
+// checkLoad validates moving the cartridge in slot to driveAddr and returns
+// the source slot's media.
+func checkLoad(st *ChangerStatus, slot, driveAddr int) (MediaInfo, error) {
+	s := st.Slot(slot)
+	if s == nil {
+		return MediaInfo{}, fmt.Errorf("%w: slot %d", ErrInvalidAddress, slot)
+	}
+	d := st.Drive(driveAddr)
+	if d == nil {
+		return MediaInfo{}, fmt.Errorf("%w: drive %d", ErrInvalidAddress, driveAddr)
+	}
+	switch {
+	case !s.Full:
+		return MediaInfo{}, fmt.Errorf("%w: slot %d", ErrSlotEmpty, slot)
+	case s.Unsupported:
+		return MediaInfo{}, fmt.Errorf("%w: slot %d (%s)", ErrUnsupportedMedia, slot, s.Reason)
+	case d.Full:
+		return MediaInfo{}, fmt.Errorf("%w: drive %d holds %q", ErrDriveFull, driveAddr, d.VolumeTag)
+	}
+	return s.MediaInfo, nil
+}
+
+// resolveUnload validates returning the cartridge in driveAddr to slot and
+// returns the destination slot (the source slot when slot <= 0).
+func resolveUnload(st *ChangerStatus, slot, driveAddr int) (int, error) {
+	d := st.Drive(driveAddr)
+	if d == nil {
+		return 0, fmt.Errorf("%w: drive %d", ErrInvalidAddress, driveAddr)
+	}
+	if !d.Full {
+		return 0, fmt.Errorf("%w: drive %d", ErrDriveEmpty, driveAddr)
+	}
+	if slot <= 0 {
+		slot = d.SourceSlot
+	}
+	s := st.Slot(slot)
+	if s == nil {
+		return 0, fmt.Errorf("%w: slot %d", ErrInvalidAddress, slot)
+	}
+	if s.Full {
+		return 0, fmt.Errorf("%w: slot %d", ErrSlotFull, slot)
+	}
+	return slot, nil
+}
+
+// WriteJSONFile marshals v as indented JSON and writes it atomically to path
+// via a unique sibling temporary file, chmod, fsync, close, and rename.
+func WriteJSONFile(path string, v any, perm os.FileMode) error {
+	data, err := json.MarshalIndent(v, "", "  ")
+	if err != nil {
+		return err
+	}
+	f, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".tmp-*")
+	if err != nil {
+		return err
+	}
+	tmp := f.Name()
+	_, werr := f.Write(data)
+	perr := f.Chmod(perm)
+	serr := f.Sync()
+	cerr := f.Close()
+	if err := errors.Join(werr, perr, serr, cerr); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		_ = os.Remove(tmp)
+		return err
 	}
 	return nil
 }

@@ -4,10 +4,10 @@ import (
 	"bufio"
 	"cmp"
 	"context"
-	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -111,51 +111,6 @@ func volumeTag(line string) string {
 func atoi(s string) int {
 	n, _ := strconv.Atoi(s)
 	return n
-}
-
-// checkLoad validates moving the cartridge in slot to driveAddr and returns
-// the source slot's media.
-func checkLoad(st *ChangerStatus, slot, driveAddr int) (MediaInfo, error) {
-	s := st.Slot(slot)
-	if s == nil {
-		return MediaInfo{}, fmt.Errorf("%w: slot %d", ErrInvalidAddress, slot)
-	}
-	d := st.Drive(driveAddr)
-	if d == nil {
-		return MediaInfo{}, fmt.Errorf("%w: drive %d", ErrInvalidAddress, driveAddr)
-	}
-	switch {
-	case !s.Full:
-		return MediaInfo{}, fmt.Errorf("%w: slot %d", ErrSlotEmpty, slot)
-	case s.Unsupported:
-		return MediaInfo{}, fmt.Errorf("%w: slot %d (%s)", ErrUnsupportedMedia, slot, s.Reason)
-	case d.Full:
-		return MediaInfo{}, fmt.Errorf("%w: drive %d holds %q", ErrDriveFull, driveAddr, d.VolumeTag)
-	}
-	return s.MediaInfo, nil
-}
-
-// resolveUnload validates returning the cartridge in driveAddr to slot and
-// returns the destination slot (the source slot when slot <= 0).
-func resolveUnload(st *ChangerStatus, slot, driveAddr int) (int, error) {
-	d := st.Drive(driveAddr)
-	if d == nil {
-		return 0, fmt.Errorf("%w: drive %d", ErrInvalidAddress, driveAddr)
-	}
-	if !d.Full {
-		return 0, fmt.Errorf("%w: drive %d", ErrDriveEmpty, driveAddr)
-	}
-	if slot <= 0 {
-		slot = d.SourceSlot
-	}
-	s := st.Slot(slot)
-	if s == nil {
-		return 0, fmt.Errorf("%w: slot %d", ErrInvalidAddress, slot)
-	}
-	if s.Full {
-		return 0, fmt.Errorf("%w: slot %d", ErrSlotFull, slot)
-	}
-	return slot, nil
 }
 
 // resolveBinary finds name in PATH, then in /usr/sbin and /sbin. Paths that
@@ -430,10 +385,13 @@ func (d *LinuxDrive) opLocked(ctx context.Context, op int16, count int) error {
 	if count < 0 {
 		return fmt.Errorf("tape: negative count %d", count)
 	}
+	if count > math.MaxInt32 {
+		return fmt.Errorf("tape: count %d exceeds int32", count)
+	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	f, err := d.sessionLocked(false)
+	f, err := d.sessionLocked(op == mtWEOF)
 	if err != nil {
 		return err
 	}
@@ -658,77 +616,6 @@ func (d *LinuxDrive) WriteStats(ctx context.Context) (WriteStats, error) {
 		return WriteStats{}, err
 	}
 	return readDriveWriteStats(ctx, d.cfg.Device)
-}
-
-// Prefer 64-bit Sequential Access Device counters, then standard and legacy
-// Data Compression pages. Both samples in a measurement must use the same page.
-func probeWriteStats(ctx context.Context, readPage func(byte) ([]byte, error)) (WriteStats, error) {
-	var failures []error
-	for _, page := range [...]byte{0x0c, 0x1b, 0x32} {
-		if err := ctx.Err(); err != nil {
-			return WriteStats{}, err
-		}
-		raw, err := readPage(page)
-		if err == nil {
-			var st WriteStats
-			st, err = parseWriteLogPage(page, raw)
-			if err == nil {
-				return st, nil
-			}
-		}
-		failures = append(failures, fmt.Errorf("LOG SENSE 0x%02x: %w", page, err))
-	}
-	return WriteStats{}, errors.Join(failures...)
-}
-
-func parseWriteLogPage(page byte, data []byte) (WriteStats, error) {
-	if len(data) < 4 || data[0]&0x3f != page || data[1] != 0 {
-		return WriteStats{}, errors.New("unexpected log page header")
-	}
-	end := 4 + int(binary.BigEndian.Uint16(data[2:4]))
-	if end > len(data) {
-		return WriteStats{}, errors.New("truncated log page")
-	}
-	var params [10][]byte
-	for off := 4; off < end; {
-		if off+4 > end || off+4+int(data[off+3]) > end {
-			return WriteStats{}, errors.New("truncated log parameter")
-		}
-		code := int(binary.BigEndian.Uint16(data[off:]))
-		next := off + 4 + int(data[off+3])
-		if code < len(params) {
-			params[code] = data[off+4 : next]
-		}
-		off = next
-	}
-
-	st := WriteStats{LogPage: page, Supported: true}
-	switch page {
-	case 0x0c:
-		if len(params[0]) != 8 || len(params[1]) != 8 {
-			return WriteStats{}, errors.New("missing 64-bit write counters")
-		}
-		st.BytesFromHost = int64(binary.BigEndian.Uint64(params[0]))
-		st.BytesToMedium = int64(binary.BigEndian.Uint64(params[1]))
-	case 0x1b, 0x32:
-		for _, p := range params[6:10] {
-			if len(p) != 4 {
-				return WriteStats{}, errors.New("incomplete compression counters")
-			}
-		}
-		// Megabytes are decimal and rounded, with a signed residual in bytes.
-		counter := func(mb, residual []byte) int64 {
-			return int64(binary.BigEndian.Uint32(mb))*1_000_000 + int64(int32(binary.BigEndian.Uint32(residual)))
-		}
-		st.BytesFromHost = counter(params[6], params[7])
-		st.BytesToMedium = counter(params[8], params[9])
-	default:
-		return WriteStats{}, errors.New("unsupported write counter page")
-	}
-	if st.BytesFromHost < 0 || st.BytesToMedium < 0 {
-		return WriteStats{}, errors.New("invalid write counters")
-	}
-	return st, nil
 }
 
 // OpenRead returns a reader over the session descriptor.

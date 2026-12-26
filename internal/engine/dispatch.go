@@ -280,7 +280,7 @@ func (e *Engine) canDispatchAny(tasks []*store.QueuedTask, slots dispatchSlots) 
 }
 
 func (e *Engine) syncBeforeDispatch(ctx context.Context) (ready bool, retryIn time.Duration) {
-	now := timeNow()
+	now := time.Now().UTC()
 	e.mu.Lock()
 	retryAt := e.hardwareRetryAt
 	e.mu.Unlock()
@@ -310,7 +310,7 @@ func (e *Engine) syncBeforeDispatch(ctx context.Context) (ready bool, retryIn ti
 		attempt := e.hardwareBusyAttempts
 		delay := e.hardwareRetryDelay(attempt)
 		e.hardwareBusyAttempts++
-		e.hardwareRetryAt = timeNow().Add(delay)
+		e.hardwareRetryAt = time.Now().UTC().Add(delay)
 		e.mu.Unlock()
 		slog.Warn("hardware busy before dispatch; deferring queued tasks", "attempt", attempt+1, "retry_in", delay, "error", err)
 		return false, delay
@@ -361,7 +361,7 @@ func (e *Engine) dispatch(ctx context.Context) time.Duration {
 		}
 		return 0
 	}
-	unstarted := filterUnstarted(tasks, active)
+	unstarted := e.startQueuedSyncs(ctx, tasks, active)
 	if len(unstarted) == 0 {
 		e.clearHardwareBusy()
 		e.queue.discardMissing(nil)
@@ -384,12 +384,21 @@ func (e *Engine) dispatch(ctx context.Context) time.Duration {
 	return 0
 }
 
-func filterUnstarted(tasks []store.QueuedTask, active map[string]activeTask) []*store.QueuedTask {
+// startQueuedSyncs starts explicit sync_hardware tasks immediately so they run
+// and defer on busy hardware themselves instead of triggering a duplicate
+// pre-dispatch sync first. It returns the remaining unstarted tasks.
+func (e *Engine) startQueuedSyncs(ctx context.Context, tasks []store.QueuedTask, active map[string]activeTask) []*store.QueuedTask {
 	unstarted := make([]*store.QueuedTask, 0, len(tasks))
 	for i := range tasks {
-		if _, ok := active[tasks[i].ID]; !ok {
-			unstarted = append(unstarted, &tasks[i])
+		t := &tasks[i]
+		if _, ok := active[t.ID]; ok {
+			continue
 		}
+		if t.Type == store.TaskTypeSyncHardware {
+			e.startTask(ctx, t.Task, taskSlot{})
+			continue
+		}
+		unstarted = append(unstarted, t)
 	}
 	return unstarted
 }
@@ -401,19 +410,13 @@ func (e *Engine) snapshotSlots(active map[string]activeTask) dispatchSlots {
 }
 
 func (e *Engine) dispatchReady(ctx context.Context, unstarted []*store.QueuedTask, slots *dispatchSlots) bool {
-	var pending []*store.QueuedTask
+	pending := slices.Clone(unstarted)
 	queued := make(map[string]bool, len(unstarted))
-	startedAny := false
 	for _, t := range unstarted {
-		if t.Type == store.TaskTypeSyncHardware {
-			e.startTask(ctx, t.Task, taskSlot{})
-			startedAny = true
-			continue
-		}
-		pending = append(pending, t)
 		queued[t.ID] = true
 	}
 	e.queue.discardMissing(queued)
+	startedAny := false
 
 	var targets map[string]store.Tape
 	if slices.ContainsFunc(pending, func(t *store.QueuedTask) bool { return t.Type == store.TaskTypeArchive }) {
@@ -422,7 +425,7 @@ func (e *Engine) dispatchReady(ctx context.Context, unstarted []*store.QueuedTas
 			if ctx.Err() == nil {
 				slog.Error("list archive candidates", "error", err)
 			}
-			return startedAny
+			return false
 		}
 		targets = slots.archiveTargets(tapes)
 	}
@@ -442,7 +445,7 @@ func (e *Engine) dispatchReady(ctx context.Context, unstarted []*store.QueuedTas
 	}
 	for _, t := range pending {
 		if t.Stage == stageWaitingHardware {
-			e.setQueuedStage(ctx, t.ID, "queued")
+			e.setQueuedStage(ctx, t.ID, stageQueued)
 		}
 	}
 	return startedAny

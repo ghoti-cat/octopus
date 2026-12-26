@@ -104,7 +104,7 @@ func DecodeHeader(block []byte) (FragmentHeader, error) {
 		return hdr, ErrInvalidMagic
 	}
 	n := binary.BigEndian.Uint32(block[headerLenOffset:headerSumOffset])
-	if n < 1 || int(n) > MaxHeaderJSON {
+	if n < 1 || n > uint32(MaxHeaderJSON) {
 		return hdr, fmt.Errorf("%w: JSON length %d", ErrInvalidHeader, n)
 	}
 	payload := block[headerJSONOffset : headerJSONOffset+int(n)]

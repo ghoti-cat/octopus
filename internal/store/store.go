@@ -424,11 +424,26 @@ func notFound(err error, what string) error {
 
 // inClause builds "<expr> IN (?, ?, ...)" together with its bound argument slice.
 func inClause(expr string, vals []string) (string, []any) {
+	if len(vals) == 0 {
+		return "0 = 1", nil
+	}
+	return buildInClause(expr, "IN", vals)
+}
+
+// notInClause builds "<expr> NOT IN (?, ?, ...)" together with its bound argument slice.
+func notInClause(expr string, vals []string) (string, []any) {
+	if len(vals) == 0 {
+		return "1 = 1", nil
+	}
+	return buildInClause(expr, "NOT IN", vals)
+}
+
+func buildInClause(expr, op string, vals []string) (string, []any) {
 	args := make([]any, len(vals))
 	for i, v := range vals {
 		args[i] = v
 	}
-	return expr + " IN (" + strings.Repeat("?,", len(vals)-1) + "?)", args
+	return expr + " " + op + " (" + strings.Repeat("?,", len(vals)-1) + "?)", args
 }
 
 // deadBytes computes reclaimable space on a tape or pool after excluding live

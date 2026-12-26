@@ -52,7 +52,7 @@ func (e *Engine) SubmitReorganize(ctx context.Context, poolID string, force bool
 	}
 	task, err := e.createTask(ctx, store.Task{
 		Type: store.TaskTypeReorganizePool, PoolID: plan.PoolID, TotalBytes: plan.EstimatedBytesToMove,
-		ReorgForce: force, Stage: "queued",
+		ReorgForce: force, Stage: stageQueued,
 	})
 	if err != nil {
 		return store.Task{}, ReorganizePlan{}, err
@@ -73,6 +73,13 @@ type reorg struct {
 	keepStaging bool
 }
 
+func (e *Engine) ensureTapeUnpinned(tag string) error {
+	if e.sched.isTapePinned(tag) {
+		return fmt.Errorf("%w: tape %s is pinned by an active restore", store.ErrConflict, tag)
+	}
+	return nil
+}
+
 func (e *Engine) runReorganize(ctx context.Context, task store.Task, begin func(string) error) error {
 	force := task.ReorgForce
 	pool, err := e.store.GetPool(ctx, task.PoolID)
@@ -84,7 +91,7 @@ func (e *Engine) runReorganize(ctx context.Context, task store.Task, begin func(
 		return err
 	}
 	defer unlock()
-	if err := begin("planning"); err != nil {
+	if err := begin(stagePlanning); err != nil {
 		return err
 	}
 	infos, err := e.loadTapeInfos(ctx, pool.ID)
@@ -93,7 +100,7 @@ func (e *Engine) runReorganize(ctx context.Context, task store.Task, begin func(
 	}
 	plan := planReorganize(pool, infos, force)
 	if !plan.CanReorganize {
-		e.setStage(ctx, task.ID, "nothing_to_do")
+		e.setStage(ctx, task.ID, stageNothingToDo)
 		return nil
 	}
 	r := &reorg{
@@ -110,8 +117,11 @@ func (e *Engine) runReorganize(ctx context.Context, task store.Task, begin func(
 		return fmt.Errorf("engine: create reorganize staging dir: %w", err)
 	}
 
-	e.setStage(ctx, task.ID, "zero_io_reclaim")
+	e.setStage(ctx, task.ID, stageZeroIOReclaim)
 	for _, tag := range plan.ZeroIOTapes {
+		if err := e.ensureTapeUnpinned(tag); err != nil {
+			return err
+		}
 		if err := e.store.ResetTapeBlankInCatalog(ctx, tag, true); err != nil {
 			return fmt.Errorf("engine: reset %s to blank: %w", tag, err)
 		}
@@ -146,6 +156,9 @@ func (r *reorg) cleanup() {
 // staged and rewritten in place from BOT.
 func (r *reorg) evacuate(ctx context.Context, tag string, stageFirst bool) error {
 	e := r.e
+	if err := e.ensureTapeUnpinned(tag); err != nil {
+		return err
+	}
 	frags, err := e.store.ListLiveFragmentsOnTape(ctx, tag)
 	if err != nil {
 		return err
@@ -167,7 +180,7 @@ func (r *reorg) evacuate(ctx context.Context, tag string, stageFirst bool) error
 	}
 	rewrite := false
 	if len(remaining) > 0 {
-		e.setStage(ctx, r.task.ID, "staging_to_disk")
+		e.setStage(ctx, r.task.ID, stageStagingToDisk)
 		paths, err := r.stage(ctx, srcLease, remaining)
 		if err != nil {
 			return err
@@ -180,6 +193,9 @@ func (r *reorg) evacuate(ctx context.Context, tag string, stageFirst bool) error
 	}
 	if rewrite {
 		return nil
+	}
+	if err := e.ensureTapeUnpinned(tag); err != nil {
+		return err
 	}
 	if _, err := e.store.PurgeDeadRecordsOnTape(ctx, tag); err != nil {
 		return err
@@ -202,6 +218,9 @@ func (r *reorg) writeFromStaging(ctx context.Context, tag string, frags []store.
 		if rewrite {
 			return errNoDest
 		}
+		if err := e.ensureTapeUnpinned(tag); err != nil {
+			return err
+		}
 		if err := writeReorgManifest(r.dir, r.task.ID, r.pool, tag, frags[curIdx:], paths[curIdx:]); err != nil {
 			return fmt.Errorf("engine: write reorganize manifest: %w", err)
 		}
@@ -219,7 +238,7 @@ func (r *reorg) writeFromStaging(ctx context.Context, tag string, frags []store.
 			return rewrite, err
 		}
 	}
-	e.setStage(ctx, r.task.ID, "writing_from_staging")
+	e.setStage(ctx, r.task.ID, stageWritingFromStaging)
 	for i, lf := range frags {
 		curIdx = i
 		wctx := ctx
@@ -302,7 +321,7 @@ func (e *Engine) replayReorganizeManifest(ctx context.Context, dir string, m reo
 	if err != nil {
 		return err
 	}
-	tapes, err := e.store.ListPoolTapes(ctx, pool.ID)
+	tapes, err := e.store.ListTapeSummaries(ctx, pool.ID)
 	if err != nil {
 		return err
 	}
@@ -313,12 +332,13 @@ func (e *Engine) replayReorganizeManifest(ctx context.Context, dir string, m reo
 			dests.push(t.VolumeTag)
 		}
 	}
+	// Leave Task.ID empty so startup replay does not mutate the historical failed task row.
 	r := &reorg{
 		e:    e,
-		task: store.Task{ID: m.TaskID, PoolID: pool.ID, PoolName: pool.Name},
+		task: store.Task{PoolID: pool.ID, PoolName: pool.Name},
 		pool: pool,
 		dir:  dir,
-		w:    &spanWriter{e: e, task: store.Task{ID: m.TaskID}, pool: pool, dests: dests},
+		w:    &spanWriter{e: e, pool: pool, dests: dests},
 	}
 	defer func() { e.unmount(r.w.lease) }()
 	for _, item := range m.Fragments {
@@ -348,7 +368,7 @@ func (r *reorg) moveDirect(ctx context.Context, srcLease *lease, frags []store.L
 	r.w.noWait = true
 	defer func() { r.w.noWait = false }()
 	for len(frags) > 0 {
-		r.e.setStage(ctx, r.task.ID, "streaming_drive_to_drive")
+		r.e.setStage(ctx, r.task.ID, stageStreamingDriveToDrive)
 		err := r.relocate(ctx, frags[0], r.directSource(srcLease, frags[0]), nil)
 		if errors.Is(err, errBusy) || errors.Is(err, errNoDest) || isHardwareBusy(err) {
 			slog.Info("drive-to-drive streaming unavailable, falling back to staging", "task", r.task.ID, "reason", err)
@@ -368,13 +388,13 @@ func (r *reorg) moveDirect(ctx context.Context, srcLease *lease, frags []store.L
 func (r *reorg) directSource(srcLease *lease, lf store.LiveFragment) payloadSource {
 	return func(ctx context.Context, skip int64) (io.Reader, func(bool) error, error) {
 		d := srcLease.drive
-		if err := r.e.retryDriveOp(ctx, r.task.ID, "streaming_drive_to_drive", func() error {
+		if err := r.e.retryDriveOp(ctx, r.task.ID, func() error {
 			return d.SeekFile(ctx, lf.Fragment.TapeFileNumber)
 		}); err != nil {
 			return nil, nil, fmt.Errorf("engine: seek %s file %d: %w", lf.Fragment.VolumeTag, lf.Fragment.TapeFileNumber, err)
 		}
 		var rc io.ReadCloser
-		if err := r.e.retryDriveOp(ctx, r.task.ID, "streaming_drive_to_drive", func() error {
+		if err := r.e.retryDriveOp(ctx, r.task.ID, func() error {
 			var oerr error
 			rc, oerr = d.OpenRead(ctx)
 			return oerr
@@ -404,8 +424,16 @@ func (r *reorg) directSource(srcLease *lease, lf store.LiveFragment) payloadSour
 	}
 }
 
-// stage copies verified fragment payloads from the source tape to disk.
+// stage copies verified fragment payloads from the source tape to disk while
+// enforcing the staging free-space reserve.
 func (r *reorg) stage(ctx context.Context, srcLease *lease, frags []store.LiveFragment) ([]string, error) {
+	var totalBytes int64
+	for _, lf := range frags {
+		totalBytes += lf.Fragment.SizeBytes
+	}
+	if err := r.e.checkStagingSpace(totalBytes); err != nil {
+		return nil, err
+	}
 	paths := make([]string, 0, len(frags))
 	for _, lf := range frags {
 		path := filepath.Join(r.dir, fmt.Sprintf("fragment-%d.bin", lf.Fragment.ID))
@@ -426,8 +454,12 @@ func (r *reorg) stageOne(ctx context.Context, srcLease *lease, lf store.LiveFrag
 		if cerr := f.Close(); err == nil && cerr != nil {
 			err = cerr
 		}
+		if err != nil {
+			_ = os.Remove(path)
+		}
 	}()
-	if err := r.e.readFragment(ctx, r.task.ID, srcLease.drive, lf.File, lf.Fragment, f, nil); err != nil {
+	dst := &spaceGuardWriter{e: r.e, w: f}
+	if err := r.e.readFragment(ctx, r.task.ID, srcLease.drive, lf.File, lf.Fragment, dst, nil); err != nil {
 		return err
 	}
 	return f.Sync()
@@ -487,7 +519,7 @@ func (r *reorg) relocate(ctx context.Context, lf store.LiveFragment, src payload
 // reorder applies the optimal pool_seq: data tapes by oldest live file, the
 // active writable tape, other writable tapes, then blank tapes.
 func (r *reorg) reorder(ctx context.Context) error {
-	r.e.setStage(ctx, r.task.ID, "reordering_pool")
+	r.e.setStage(ctx, r.task.ID, stageReorderingPool)
 	infos, err := r.e.loadTapeInfos(ctx, r.pool.ID)
 	if err != nil {
 		return err
@@ -510,13 +542,13 @@ type destQueue struct {
 // current keeps skipped destinations for later fragments with different compression settings.
 func (q *destQueue) current(ctx context.Context, compression, emptyFile bool) (store.Tape, error) {
 	for _, tag := range q.tags {
-		t, err := q.e.store.GetTape(ctx, tag)
+		t, err := q.e.store.GetTapeSummary(ctx, tag)
 		if err != nil {
 			return store.Tape{}, err
 		}
 		writable := t.Status == store.TapeStatusBlank ||
 			(t.Status == store.TapeStatusWritable && tapeHasWritableRoom(t, compression, emptyFile))
-		if t.Available && writable {
+		if t.Available && !q.e.sched.isTapePinned(tag) && writable {
 			return t, nil
 		}
 	}

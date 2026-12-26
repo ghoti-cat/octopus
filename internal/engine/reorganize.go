@@ -76,21 +76,23 @@ func (e *Engine) PlanReorganize(ctx context.Context, poolID string, force bool) 
 }
 
 func (e *Engine) loadTapeInfos(ctx context.Context, poolID string) ([]*tapeInfo, error) {
-	tapes, err := e.store.ListPoolTapes(ctx, poolID)
+	tapes, err := e.store.ListTapeSummaries(ctx, poolID)
 	if err != nil {
 		return nil, err
 	}
+	oldest, err := e.store.PoolTapeOldestLive(ctx, poolID)
+	if err != nil {
+		return nil, err
+	}
+	pinned := e.sched.pinnedTapes()
 	infos := make([]*tapeInfo, 0, len(tapes))
 	for _, t := range tapes {
-		frags, err := e.store.ListLiveFragmentsOnTape(ctx, t.VolumeTag)
-		if err != nil {
-			return nil, err
-		}
-		ti := &tapeInfo{t: t, liveFrags: len(frags), usable: t.Available && e.sched.hasCompatibleDrive(t.MediaType)}
-		for _, f := range frags {
-			if ti.oldest.IsZero() || f.File.CreatedAt.Before(ti.oldest) {
-				ti.oldest = f.File.CreatedAt
-			}
+		usable := t.Available && e.sched.hasCompatibleDrive(t.MediaType) && !slices.Contains(pinned, t.VolumeTag)
+		ti := &tapeInfo{
+			t:         t,
+			usable:    usable,
+			liveFrags: t.LiveFragments,
+			oldest:    oldest[t.VolumeTag],
 		}
 		ti.reclaimable = max(0, t.UsedBytes-ti.footprint())
 		infos = append(infos, ti)

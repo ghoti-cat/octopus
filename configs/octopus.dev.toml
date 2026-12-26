@@ -8,6 +8,7 @@ database_path = "./data/octopus.db"
 staging_dir = "./data/staging"
 restore_retention_minutes = 60
 log_retention_days = 365
+multipart_retention_hours = 72
 
 [auth]
 bootstrap_api_key = "oct_dev_admin_key"

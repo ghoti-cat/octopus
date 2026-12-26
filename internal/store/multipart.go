@@ -57,7 +57,7 @@ func (s *Store) CreateMultipartUpload(ctx context.Context, poolID, objectKey, co
 	}
 	var out MultipartUpload
 	err := s.withTx(ctx, func(ctx context.Context, tx *sql.Tx) error {
-		pool, err := getPool(ctx, tx, poolID)
+		pool, err := lookupPool(ctx, tx, poolID)
 		if err != nil {
 			return err
 		}
@@ -93,27 +93,17 @@ func (s *Store) GetMultipartUpload(ctx context.Context, id string) (MultipartUpl
 
 // ListMultipartUploads returns all active multipart uploads for poolID (id or name).
 func (s *Store) ListMultipartUploads(ctx context.Context, poolID string) ([]MultipartUpload, error) {
-	pool, err := getPool(ctx, s.db, poolID)
+	pool, err := lookupPool(ctx, s.db, poolID)
 	if err != nil {
 		return nil, err
 	}
-	out, err := queryAll(ctx, s.db, scanMultipartUpload,
+	return queryAll(ctx, s.db, scanMultipartUpload,
 		multipartUploadSelect+` WHERE u.pool_id = ? GROUP BY u.id ORDER BY u.created_at DESC, u.id DESC`, pool.ID)
-	if err != nil {
-		return nil, err
-	}
-	if out == nil {
-		out = []MultipartUpload{}
-	}
-	return out, nil
 }
 
 // ListAllMultipartUploadIDs returns every active multipart upload ID.
 func (s *Store) ListAllMultipartUploadIDs(ctx context.Context) ([]string, error) {
-	return queryAll(ctx, s.db, func(rows *sql.Rows) (string, error) {
-		var id string
-		return id, rows.Scan(&id)
-	}, `SELECT id FROM multipart_uploads`)
+	return queryStrings(ctx, s.db, `SELECT id FROM multipart_uploads`)
 }
 
 // UpsertMultipartPart records or replaces an uploaded part and extends the
@@ -166,7 +156,7 @@ func (s *Store) ListMultipartParts(ctx context.Context, uploadID string) ([]Mult
 	if _, err := getMultipartUpload(ctx, s.db, uploadID); err != nil {
 		return nil, err
 	}
-	out, err := queryAll(ctx, s.db, func(rows *sql.Rows) (MultipartPart, error) {
+	return queryAll(ctx, s.db, func(rows *sql.Rows) (MultipartPart, error) {
 		var p MultipartPart
 		var uploaded int64
 		if err := rows.Scan(&p.PartNumber, &p.SizeBytes, &p.ETag, &uploaded); err != nil {
@@ -175,13 +165,6 @@ func (s *Store) ListMultipartParts(ctx context.Context, uploadID string) ([]Mult
 		p.UploadedAt = fromNanos(uploaded)
 		return p, nil
 	}, `SELECT part_number, size_bytes, etag, uploaded_at FROM multipart_upload_parts WHERE upload_id = ? ORDER BY part_number ASC`, uploadID)
-	if err != nil {
-		return nil, err
-	}
-	if out == nil {
-		out = []MultipartPart{}
-	}
-	return out, nil
 }
 
 // DeleteMultipartUpload removes a multipart upload session and all its parts.

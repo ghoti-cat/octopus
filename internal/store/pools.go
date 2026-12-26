@@ -91,6 +91,22 @@ func getPool(ctx context.Context, q querier, idOrName string) (Pool, error) {
 	return p, notFound(err, "pool "+idOrName)
 }
 
+// lookupPool resolves a pool by ID or name without joining tapes or folder_stats.
+func lookupPool(ctx context.Context, q querier, idOrName string) (Pool, error) {
+	var p Pool
+	var created, updated int64
+	err := q.QueryRowContext(ctx, `SELECT id, name, description, compression, auto_evict_oldest, created_at, updated_at
+		FROM pools WHERE id = ? OR name = ? ORDER BY id = ? DESC LIMIT 1`,
+		idOrName, idOrName, idOrName).
+		Scan(&p.ID, &p.Name, &p.Description, &p.Compression, &p.AutoEvictOldest, &created, &updated)
+	if err != nil {
+		return Pool{}, notFound(err, "pool "+idOrName)
+	}
+	p.CreatedAt = fromNanos(created)
+	p.UpdatedAt = fromNanos(updated)
+	return p, nil
+}
+
 // ListPools returns all pools ordered by name.
 func (s *Store) ListPools(ctx context.Context) ([]Pool, error) {
 	return queryAll(ctx, s.db, func(rows *sql.Rows) (Pool, error) {
@@ -102,7 +118,7 @@ func (s *Store) ListPools(ctx context.Context) ([]Pool, error) {
 func (s *Store) UpdatePool(ctx context.Context, id string, upd PoolUpdate) (Pool, error) {
 	var p Pool
 	err := s.withTx(ctx, func(ctx context.Context, tx *sql.Tx) error {
-		cur, err := getPool(ctx, tx, id)
+		cur, err := lookupPool(ctx, tx, id)
 		if err != nil {
 			return err
 		}
@@ -126,14 +142,15 @@ func (s *Store) UpdatePool(ctx context.Context, id string, upd PoolUpdate) (Pool
 	return p, err
 }
 
-// DeletePool deletes a pool that has no staging, archiving, or stored files.
-// Its tapes are unassigned and reset to blank in the catalog; dead file
-// records are purged. It returns the IDs of cascaded multipart uploads so
-// their staged parts can be removed after the transaction commits.
+// DeletePool deletes a pool that has no staging, archiving, or stored files
+// and no queued or running tasks. Its tapes are unassigned and reset to blank
+// in the catalog; dead file records and folder_stats rows are purged. It
+// returns the IDs of cascaded multipart uploads so their staged parts can be
+// removed after the transaction commits.
 func (s *Store) DeletePool(ctx context.Context, id string) ([]string, error) {
 	var uploads []string
 	err := s.withTx(ctx, func(ctx context.Context, tx *sql.Tx) error {
-		p, err := getPool(ctx, tx, id)
+		p, err := lookupPool(ctx, tx, id)
 		if err != nil {
 			return err
 		}
@@ -145,6 +162,14 @@ func (s *Store) DeletePool(ctx context.Context, id string) ([]string, error) {
 		if live > 0 {
 			return fmt.Errorf("%w: pool %q still has %d live files", ErrConflict, p.Name, live)
 		}
+		var activeTasks int
+		err = tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM tasks WHERE pool_id = ? AND status IN ('queued','running')`, p.ID).Scan(&activeTasks)
+		if err != nil {
+			return err
+		}
+		if activeTasks > 0 {
+			return fmt.Errorf("%w: pool %q still has %d active tasks", ErrConflict, p.Name, activeTasks)
+		}
 		uploads, err = queryStrings(ctx, tx, `SELECT id FROM multipart_uploads WHERE pool_id = ?`, p.ID)
 		if err != nil {
 			return fmt.Errorf("list pool uploads: %w", err)
@@ -155,6 +180,9 @@ func (s *Store) DeletePool(ctx context.Context, id string) ([]string, error) {
 		}
 		if _, err := tx.ExecContext(ctx, `DELETE FROM pools WHERE id = ?`, p.ID); err != nil {
 			return fmt.Errorf("delete pool: %w", err)
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM folder_stats WHERE pool_id = ?`, p.ID); err != nil {
+			return fmt.Errorf("delete pool folder stats: %w", err)
 		}
 		return nil
 	})

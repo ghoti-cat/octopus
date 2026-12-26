@@ -38,7 +38,7 @@ func newError(status int, code, message string) *apiError {
 }
 
 func badRequest(message string) *apiError {
-	return newError(http.StatusBadRequest, "bad_request", message)
+	return newError(http.StatusBadRequest, "invalid_argument", message)
 }
 
 func notFound(message string) *apiError {
@@ -100,6 +100,13 @@ func writeErr(w http.ResponseWriter, err error) {
 
 const maxJSONBodyBytes = 1 << 20
 
+func decodeJSONError(err error, message string) error {
+	if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
+		return badRequest("request body exceeds 1 MiB")
+	}
+	return badRequest(message)
+}
+
 // decodeJSON streams an optional JSON request body (up to 1 MiB) into v via
 // http.MaxBytesReader. An empty body is accepted and leaves v untouched;
 // unknown fields, oversized bodies, and trailing tokens are rejected.
@@ -114,16 +121,10 @@ func decodeJSON(w http.ResponseWriter, r *http.Request, v any) error {
 		if errors.Is(err, io.EOF) {
 			return nil
 		}
-		if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
-			return newError(http.StatusBadRequest, "invalid_json", "request body exceeds 1 MiB")
-		}
-		return badRequest("invalid JSON body: " + err.Error())
+		return decodeJSONError(err, "invalid JSON body: "+err.Error())
 	}
 	if err := dec.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
-		if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
-			return newError(http.StatusBadRequest, "invalid_json", "request body exceeds 1 MiB")
-		}
-		return badRequest("invalid JSON body: unexpected trailing data")
+		return decodeJSONError(err, "invalid JSON body: unexpected trailing data")
 	}
 	return nil
 }

@@ -2,8 +2,6 @@ package engine
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,8 +11,10 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/ghoti-cat/octopus/internal/store"
+	"github.com/ghoti-cat/octopus/internal/tape"
 )
 
 const multipartManifestName = "manifest.json"
@@ -70,6 +70,24 @@ func (e *Engine) lockMultipart(uploadID string, exclusive bool) func() {
 	}
 }
 
+func (e *Engine) acquireMultipartUpload(ctx context.Context, poolID, uploadID string, exclusive bool) (store.Pool, store.MultipartUpload, func(), error) {
+	pool, err := e.store.GetPool(ctx, poolID)
+	if err != nil {
+		return store.Pool{}, store.MultipartUpload{}, nil, err
+	}
+	unlock := e.lockMultipart(uploadID, exclusive)
+	upload, err := e.store.GetMultipartUpload(ctx, uploadID)
+	if err != nil {
+		unlock()
+		return store.Pool{}, store.MultipartUpload{}, nil, err
+	}
+	if upload.PoolID != pool.ID {
+		unlock()
+		return store.Pool{}, store.MultipartUpload{}, nil, fmt.Errorf("multipart upload %s: %w", uploadID, store.ErrNotFound)
+	}
+	return pool, upload, unlock, nil
+}
+
 func (e *Engine) multipartUploadDir(uploadID string) string {
 	return filepath.Join(e.opts.StagingDir, multipartDir, uploadID)
 }
@@ -98,17 +116,11 @@ func (e *Engine) ListMultipartUploads(ctx context.Context, poolID string) ([]sto
 
 // GetMultipartUpload returns an active multipart upload and its uploaded parts.
 func (e *Engine) GetMultipartUpload(ctx context.Context, poolID, uploadID string) (store.MultipartUpload, []store.MultipartPart, error) {
-	pool, err := e.store.GetPool(ctx, poolID)
+	_, upload, unlock, err := e.acquireMultipartUpload(ctx, poolID, uploadID, false)
 	if err != nil {
 		return store.MultipartUpload{}, nil, err
 	}
-	upload, err := e.store.GetMultipartUpload(ctx, uploadID)
-	if err != nil {
-		return store.MultipartUpload{}, nil, err
-	}
-	if upload.PoolID != pool.ID {
-		return store.MultipartUpload{}, nil, fmt.Errorf("multipart upload %s: %w", uploadID, store.ErrNotFound)
-	}
+	defer unlock()
 	parts, err := e.store.ListMultipartParts(ctx, uploadID)
 	if err != nil {
 		return store.MultipartUpload{}, nil, err
@@ -125,56 +137,22 @@ func (e *Engine) UploadMultipartPart(ctx context.Context, poolID, uploadID strin
 			store.ErrInvalid, store.MinMultipartPartNumber, store.MaxMultipartPartNumber)
 	}
 	expected := normalizeETag(expectedSHA256)
-	pool, err := e.store.GetPool(ctx, poolID)
+	_, _, unlock, err := e.acquireMultipartUpload(ctx, poolID, uploadID, false)
 	if err != nil {
 		return store.MultipartPart{}, err
 	}
-
-	unlock := e.lockMultipart(uploadID, false)
 	defer unlock()
 
-	upload, err := e.store.GetMultipartUpload(ctx, uploadID)
-	if err != nil {
-		return store.MultipartPart{}, err
-	}
-	if upload.PoolID != pool.ID {
-		return store.MultipartPart{}, fmt.Errorf("multipart upload %s: %w", uploadID, store.ErrNotFound)
-	}
-	if err := e.checkStagingSpace(0); err != nil {
-		return store.MultipartPart{}, err
-	}
 	dir := e.multipartUploadDir(uploadID)
-	if err := os.MkdirAll(dir, 0o750); err != nil {
-		return store.MultipartPart{}, fmt.Errorf("engine: create multipart dir: %w", err)
-	}
-	tmp, err := os.CreateTemp(dir, fmt.Sprintf("part-%05d-*.tmp", partNumber))
-	if err != nil {
-		return store.MultipartPart{}, fmt.Errorf("engine: create part temp file: %w", err)
-	}
-	tmpPath := tmp.Name()
-	keep := false
-	defer func() {
-		if !keep {
-			_ = os.Remove(tmpPath)
-		}
-	}()
-
-	sum := sha256.New()
-	dst := &spaceGuardWriter{e: e, w: io.MultiWriter(tmp, sum)}
-	size, err := io.CopyBuffer(dst, body, make([]byte, e.opts.BlockSize))
-	if err == nil && ctx.Err() != nil {
-		err = ctx.Err()
-	}
-	if err == nil {
-		err = tmp.Sync()
-	}
-	if cerr := tmp.Close(); err == nil {
-		err = cerr
-	}
+	tmpPath, size, etag, err := e.stageStreamToTemp(ctx, dir, fmt.Sprintf("part-%05d-*.tmp", partNumber), body)
 	if err != nil {
 		return store.MultipartPart{}, fmt.Errorf("engine: stage multipart part %d: %w", partNumber, err)
 	}
-	etag := hex.EncodeToString(sum.Sum(nil))
+	defer func() {
+		if tmpPath != "" {
+			_ = os.Remove(tmpPath)
+		}
+	}()
 	if expected != "" && etag != expected {
 		return store.MultipartPart{}, fmt.Errorf("%w: part %d sha256 mismatch: expected %s, got %s",
 			store.ErrInvalid, partNumber, expected, etag)
@@ -183,7 +161,7 @@ func (e *Engine) UploadMultipartPart(ctx context.Context, poolID, uploadID strin
 	if err := os.Rename(tmpPath, finalPath); err != nil {
 		return store.MultipartPart{}, fmt.Errorf("engine: commit multipart part %d: %w", partNumber, err)
 	}
-	keep = true
+	tmpPath = ""
 
 	part, err := e.store.UpsertMultipartPart(ctx, uploadID, partNumber, size, etag, e.opts.MultipartRetention)
 	if err != nil {
@@ -200,31 +178,44 @@ func (e *Engine) CompleteMultipartUpload(ctx context.Context, poolID, uploadID s
 	if len(parts) == 0 {
 		return store.Task{}, store.FileRecord{}, fmt.Errorf("%w: parts list must not be empty", store.ErrInvalid)
 	}
-	pool, err := e.store.GetPool(ctx, poolID)
+	pool, upload, unlock, err := e.acquireMultipartUpload(ctx, poolID, uploadID, true)
 	if err != nil {
 		return store.Task{}, store.FileRecord{}, err
 	}
-
-	unlock := e.lockMultipart(uploadID, true)
 	defer unlock()
 
-	upload, err := e.store.GetMultipartUpload(ctx, uploadID)
-	if err != nil {
-		return store.Task{}, store.FileRecord{}, err
-	}
-	if upload.PoolID != pool.ID {
-		return store.Task{}, store.FileRecord{}, fmt.Errorf("multipart upload %s: %w", uploadID, store.ErrNotFound)
-	}
 	storedList, err := e.store.ListMultipartParts(ctx, uploadID)
 	if err != nil {
 		return store.Task{}, store.FileRecord{}, err
 	}
+	dir := e.multipartUploadDir(uploadID)
+	manifest, keepFiles, totalSize, err := validateCompleteParts(dir, parts, storedList)
+	if err != nil {
+		return store.Task{}, store.FileRecord{}, err
+	}
+	if err := writeMultipartManifest(dir, manifest); err != nil {
+		return store.Task{}, store.FileRecord{}, err
+	}
+	task, file, err := e.enqueueStagedArchive(ctx, store.FileRecord{
+		PoolID: pool.ID, ObjectKey: upload.ObjectKey, SizeBytes: totalSize,
+		ContentType: upload.ContentType, Compression: pool.Compression,
+	}, dir, ".parts", func(dest string) {
+		removeUnreferencedPartFiles(dest, keepFiles)
+	})
+	if err != nil {
+		return store.Task{}, store.FileRecord{}, err
+	}
+	if err := e.store.DeleteMultipartUpload(context.WithoutCancel(ctx), uploadID); err != nil {
+		slog.Warn("delete completed multipart upload record", "upload", uploadID, "error", err)
+	}
+	return task, file, nil
+}
+
+func validateCompleteParts(dir string, parts []CompletePart, storedList []store.MultipartPart) (multipartManifest, map[string]bool, int64, error) {
 	storedByNum := make(map[int]store.MultipartPart, len(storedList))
 	for _, sp := range storedList {
 		storedByNum[sp.PartNumber] = sp
 	}
-
-	dir := e.multipartUploadDir(uploadID)
 	var (
 		manifest  multipartManifest
 		keepFiles = map[string]bool{multipartManifestName: true}
@@ -233,26 +224,26 @@ func (e *Engine) CompleteMultipartUpload(ctx context.Context, poolID, uploadID s
 	)
 	for _, req := range parts {
 		if req.PartNumber < store.MinMultipartPartNumber || req.PartNumber > store.MaxMultipartPartNumber {
-			return store.Task{}, store.FileRecord{}, fmt.Errorf("%w: invalid part_number %d", store.ErrInvalid, req.PartNumber)
+			return multipartManifest{}, nil, 0, fmt.Errorf("%w: invalid part_number %d", store.ErrInvalid, req.PartNumber)
 		}
 		if req.PartNumber <= prevNum {
-			return store.Task{}, store.FileRecord{}, fmt.Errorf("%w: parts must be in strictly ascending part_number order", store.ErrInvalid)
+			return multipartManifest{}, nil, 0, fmt.Errorf("%w: parts must be in strictly ascending part_number order", store.ErrInvalid)
 		}
 		prevNum = req.PartNumber
 		sp, ok := storedByNum[req.PartNumber]
 		if !ok {
-			return store.Task{}, store.FileRecord{}, fmt.Errorf("%w: part %d has not been uploaded", store.ErrInvalid, req.PartNumber)
+			return multipartManifest{}, nil, 0, fmt.Errorf("%w: part %d has not been uploaded", store.ErrInvalid, req.PartNumber)
 		}
 		if normalizeETag(req.ETag) != sp.ETag {
-			return store.Task{}, store.FileRecord{}, fmt.Errorf("%w: part %d etag mismatch", store.ErrInvalid, req.PartNumber)
+			return multipartManifest{}, nil, 0, fmt.Errorf("%w: part %d etag mismatch", store.ErrInvalid, req.PartNumber)
 		}
 		name := partFileName(req.PartNumber)
 		info, err := os.Stat(filepath.Join(dir, name))
 		if err != nil {
-			return store.Task{}, store.FileRecord{}, fmt.Errorf("engine: stat multipart part %d: %w", req.PartNumber, err)
+			return multipartManifest{}, nil, 0, fmt.Errorf("engine: stat multipart part %d: %w", req.PartNumber, err)
 		}
 		if info.Size() != sp.SizeBytes {
-			return store.Task{}, store.FileRecord{}, fmt.Errorf("engine: part %d size mismatch on disk (%d != %d)", req.PartNumber, info.Size(), sp.SizeBytes)
+			return multipartManifest{}, nil, 0, fmt.Errorf("engine: part %d size mismatch on disk (%d != %d)", req.PartNumber, info.Size(), sp.SizeBytes)
 		}
 		manifest.Parts = append(manifest.Parts, manifestPart{
 			PartNumber: req.PartNumber,
@@ -262,72 +253,13 @@ func (e *Engine) CompleteMultipartUpload(ctx context.Context, poolID, uploadID s
 		keepFiles[name] = true
 		totalSize += sp.SizeBytes
 	}
-
-	if err := writeMultipartManifest(dir, manifest); err != nil {
-		return store.Task{}, store.FileRecord{}, err
-	}
-
-	file, err := e.store.CreateFile(ctx, store.FileRecord{
-		PoolID: pool.ID, ObjectKey: upload.ObjectKey, SizeBytes: totalSize, SHA256: "",
-		ContentType: upload.ContentType, Compression: pool.Compression,
-	})
-	if err != nil {
-		return store.Task{}, store.FileRecord{}, err
-	}
-
-	dest := filepath.Join(e.opts.StagingDir, uploadsDir, file.ID+".parts")
-	if err := os.Rename(dir, dest); err != nil {
-		_ = e.store.SetFileStatus(context.WithoutCancel(ctx), file.ID, store.FileStatusFailed)
-		return store.Task{}, store.FileRecord{}, fmt.Errorf("engine: move multipart upload to staging: %w", err)
-	}
-	removeUnreferencedPartFiles(dest, keepFiles)
-
-	task, err := e.createTask(ctx, store.Task{
-		Type: store.TaskTypeArchive, PoolID: pool.ID, FileID: file.ID, ObjectKey: file.ObjectKey,
-		TotalBytes: totalSize, StagingPath: dest, Stage: "queued",
-	})
-	if err != nil {
-		_ = os.RemoveAll(dest)
-		_ = e.store.SetFileStatus(context.WithoutCancel(ctx), file.ID, store.FileStatusFailed)
-		return store.Task{}, store.FileRecord{}, err
-	}
-	if err := e.store.DeleteMultipartUpload(context.WithoutCancel(ctx), uploadID); err != nil {
-		slog.Warn("delete completed multipart upload record", "upload", uploadID, "error", err)
-	}
-	return task, file, nil
+	return manifest, keepFiles, totalSize, nil
 }
 
 func writeMultipartManifest(dir string, m multipartManifest) error {
-	data, err := json.Marshal(m)
-	if err != nil {
-		return fmt.Errorf("engine: marshal multipart manifest: %w", err)
-	}
-	tmp, err := os.CreateTemp(dir, "manifest-*.tmp")
-	if err != nil {
-		return fmt.Errorf("engine: create manifest temp file: %w", err)
-	}
-	tmpPath := tmp.Name()
-	keep := false
-	defer func() {
-		if !keep {
-			_ = os.Remove(tmpPath)
-		}
-	}()
-	if _, err := tmp.Write(data); err != nil {
-		_ = tmp.Close()
+	if err := tape.WriteJSONFile(filepath.Join(dir, multipartManifestName), m, 0o640); err != nil {
 		return fmt.Errorf("engine: write multipart manifest: %w", err)
 	}
-	if err := tmp.Sync(); err != nil {
-		_ = tmp.Close()
-		return fmt.Errorf("engine: sync multipart manifest: %w", err)
-	}
-	if err := tmp.Close(); err != nil {
-		return fmt.Errorf("engine: close multipart manifest: %w", err)
-	}
-	if err := os.Rename(tmpPath, filepath.Join(dir, multipartManifestName)); err != nil {
-		return fmt.Errorf("engine: commit multipart manifest: %w", err)
-	}
-	keep = true
 	return nil
 }
 
@@ -346,20 +278,11 @@ func removeUnreferencedPartFiles(dir string, keep map[string]bool) {
 
 // AbortMultipartUpload cancels an active multipart upload and deletes all staged parts.
 func (e *Engine) AbortMultipartUpload(ctx context.Context, poolID, uploadID string) error {
-	pool, err := e.store.GetPool(ctx, poolID)
+	_, _, unlock, err := e.acquireMultipartUpload(ctx, poolID, uploadID, true)
 	if err != nil {
 		return err
 	}
-	unlock := e.lockMultipart(uploadID, true)
 	defer unlock()
-
-	upload, err := e.store.GetMultipartUpload(ctx, uploadID)
-	if err != nil {
-		return err
-	}
-	if upload.PoolID != pool.ID {
-		return fmt.Errorf("multipart upload %s: %w", uploadID, store.ErrNotFound)
-	}
 	if err := e.store.DeleteMultipartUpload(ctx, uploadID); err != nil {
 		return err
 	}
@@ -389,7 +312,8 @@ func (e *Engine) removeMultipartDir(uploadID string) {
 }
 
 func (e *Engine) cleanupMultipartUploads(ctx context.Context) {
-	expired, err := e.store.ListExpiredMultipartUploads(ctx, timeNow())
+	now := time.Now().UTC()
+	expired, err := e.store.ListExpiredMultipartUploads(ctx, now)
 	if err != nil {
 		if ctx.Err() == nil {
 			slog.Warn("list expired multipart uploads", "error", err)
@@ -400,7 +324,7 @@ func (e *Engine) cleanupMultipartUploads(ctx context.Context) {
 		unlock := e.lockMultipart(u.ID, true)
 		// Re-check expiration under the exclusive lock in case a part upload just refreshed it.
 		cur, err := e.store.GetMultipartUpload(ctx, u.ID)
-		if err != nil || cur.ExpiresAt.After(timeNow()) {
+		if err != nil || cur.ExpiresAt.After(time.Now().UTC()) {
 			unlock()
 			continue
 		}

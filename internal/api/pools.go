@@ -62,7 +62,7 @@ func (s *Server) handleGetPool(w http.ResponseWriter, r *http.Request, key store
 }
 
 func (s *Server) handleUpdatePool(w http.ResponseWriter, r *http.Request, key store.APIKey) error {
-	p, err := s.pool(r.Context(), r, key, true)
+	p, err := s.store.GetPool(r.Context(), r.PathValue("pool"))
 	if err != nil {
 		return err
 	}
@@ -80,7 +80,7 @@ func (s *Server) handleUpdatePool(w http.ResponseWriter, r *http.Request, key st
 }
 
 func (s *Server) handleDeletePool(w http.ResponseWriter, r *http.Request, key store.APIKey) error {
-	p, err := s.pool(r.Context(), r, key, true)
+	p, err := s.store.GetPool(r.Context(), r.PathValue("pool"))
 	if err != nil {
 		return err
 	}
@@ -93,7 +93,7 @@ func (s *Server) handleDeletePool(w http.ResponseWriter, r *http.Request, key st
 }
 
 func (s *Server) handleAssignTapes(w http.ResponseWriter, r *http.Request, key store.APIKey) error {
-	p, err := s.pool(r.Context(), r, key, true)
+	p, err := s.store.GetPool(r.Context(), r.PathValue("pool"))
 	if err != nil {
 		return err
 	}
@@ -138,13 +138,13 @@ func (s *Server) writeTapeImpact(w http.ResponseWriter, r *http.Request, tag str
 	return nil
 }
 
-// poolTape resolves {pool} and {volumeTag}, requiring the tape to be a member.
-func (s *Server) poolTape(r *http.Request, key store.APIKey) (store.Pool, store.Tape, error) {
-	p, err := s.pool(r.Context(), r, key, true)
+// poolTape resolves {pool} and {volumeTag} on admin routes, requiring the tape to be a member.
+func (s *Server) poolTape(r *http.Request) (store.Pool, store.Tape, error) {
+	p, err := s.store.GetPool(r.Context(), r.PathValue("pool"))
 	if err != nil {
 		return store.Pool{}, store.Tape{}, err
 	}
-	t, err := s.store.GetTape(r.Context(), r.PathValue("volumeTag"))
+	t, err := s.store.GetTapeSummary(r.Context(), r.PathValue("volumeTag"))
 	if err != nil {
 		return store.Pool{}, store.Tape{}, err
 	}
@@ -154,8 +154,8 @@ func (s *Server) poolTape(r *http.Request, key store.APIKey) (store.Pool, store.
 	return p, t, nil
 }
 
-func (s *Server) handleRemovalImpact(w http.ResponseWriter, r *http.Request, key store.APIKey) error {
-	_, t, err := s.poolTape(r, key)
+func (s *Server) handleRemovalImpact(w http.ResponseWriter, r *http.Request, _ store.APIKey) error {
+	_, t, err := s.poolTape(r)
 	if err != nil {
 		return err
 	}
@@ -187,7 +187,7 @@ func (s *Server) confirmAndRemoveTape(
 }
 
 func (s *Server) handleRemovePoolTape(w http.ResponseWriter, r *http.Request, key store.APIKey) error {
-	p, t, err := s.poolTape(r, key)
+	p, t, err := s.poolTape(r)
 	if err != nil {
 		return err
 	}
@@ -210,8 +210,8 @@ func forceParam(w http.ResponseWriter, r *http.Request) (bool, error) {
 	return body.Force || queryBool(r, "force"), nil
 }
 
-func (s *Server) handleReorganizePlan(w http.ResponseWriter, r *http.Request, key store.APIKey) error {
-	p, err := s.pool(r.Context(), r, key, false)
+func (s *Server) handleReorganizePlan(w http.ResponseWriter, r *http.Request, _ store.APIKey) error {
+	p, err := s.store.GetPool(r.Context(), r.PathValue("pool"))
 	if err != nil {
 		return err
 	}
@@ -228,7 +228,7 @@ func (s *Server) handleReorganizePlan(w http.ResponseWriter, r *http.Request, ke
 }
 
 func (s *Server) handleReorganize(w http.ResponseWriter, r *http.Request, key store.APIKey) error {
-	p, err := s.pool(r.Context(), r, key, true)
+	p, err := s.store.GetPool(r.Context(), r.PathValue("pool"))
 	if err != nil {
 		return err
 	}

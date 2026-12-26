@@ -6,6 +6,7 @@ import (
 	"errors"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -156,8 +157,29 @@ func TestPoolLifecycle(t *testing.T) {
 	_, err = s.DeletePool(ctx, p.ID)
 	wantErr(t, err, ErrConflict)
 	check(t, s.SoftDeleteFile(ctx, p.ID, f.ID))
+
+	// Active (queued/running) tasks for the pool also block deletion.
+	queuedTask := must(s.CreateTask(ctx, Task{Type: TaskTypeReorganizePool, PoolID: p.ID}))
+	_, err = s.DeletePool(ctx, p.ID)
+	wantErr(t, err, ErrConflict)
+	must(s.UpdateTask(ctx, queuedTask.ID, func(tk *Task) error {
+		tk.Status = TaskStatusRunning
+		return nil
+	}))
+	_, err = s.DeletePool(ctx, p.ID)
+	wantErr(t, err, ErrConflict)
+	must(s.UpdateTask(ctx, queuedTask.ID, func(tk *Task) error {
+		tk.Status = TaskStatusCancelled
+		return nil
+	}))
+
 	_, err = s.DeletePool(ctx, p.ID)
 	check(t, err)
+	var folderRows int
+	check(t, s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM folder_stats WHERE pool_id = ?`, p.ID).Scan(&folderRows))
+	if folderRows != 0 {
+		t.Fatalf("folder_stats rows after DeletePool = %d, want 0", folderRows)
+	}
 	tape := must(s.GetTape(ctx, "AAA001L6"))
 	if tape.PoolID != "" || tape.Status != TapeStatusBlank || tape.UsedBytes != 0 {
 		t.Fatalf("tape after pool delete = %+v", tape)
@@ -715,9 +737,40 @@ func TestUpsertScannedFragmentRebuildsCatalog(t *testing.T) {
 	setupPool(t, s, "other")
 	foreign := base
 	foreign.PoolName, foreign.VolumeTag, foreign.SizeBytes = "other", "AAA001L6", 10
-	wantErr(t, s.UpsertScannedFragment(ctx, foreign), ErrConflict)
+	err := s.UpsertScannedFragment(ctx, foreign)
+	wantErr(t, err, ErrConflict)
+	if !strings.Contains(err.Error(), `"vm-backups"`) {
+		t.Fatalf("foreign scan err = %q, want pool name \"vm-backups\"", err)
+	}
 	wantErr(t, s.UpsertScannedFragment(ctx, ScannedFragment{VolumeTag: "CLN001L1", FileID: "x"}), ErrInvalid)
 	wantErr(t, s.FinishTapeScan(ctx, "NOPE01L6", 0, 0), ErrNotFound)
+}
+
+func TestPoolTapeOldestLiveAndLiveFragments(t *testing.T) {
+	s := newStore(t)
+	ctx := t.Context()
+	syncSlots(t, s, "AAA001L6", "AAA002L6", "AAA003L6")
+	p := setupPool(t, s, "vm", "AAA001L6", "AAA002L6", "AAA003L6")
+
+	oldestA := t0.Add(time.Hour)
+	newerA := t0.Add(3 * time.Hour)
+	oldestB := t0.Add(2 * time.Hour)
+
+	deletedOld := archive(t, s, p.ID, "deleted.bin", t0, frag{"AAA001L6", 50})
+	check(t, s.SoftDeleteFile(ctx, p.ID, deletedOld.ID))
+	archive(t, s, p.ID, "first.bin", oldestA, frag{"AAA001L6", 100})
+	archive(t, s, p.ID, "spanned.bin", newerA, frag{"AAA001L6", 80}, frag{"AAA002L6", 60})
+	archive(t, s, p.ID, "second.bin", oldestB, frag{"AAA002L6", 40})
+
+	tapes := must(s.ListPoolTapes(ctx, p.ID))
+	if tapes[0].LiveFragments != 2 || tapes[1].LiveFragments != 2 || tapes[2].LiveFragments != 0 {
+		t.Fatalf("LiveFragments = [%d, %d, %d], want [2, 2, 0]",
+			tapes[0].LiveFragments, tapes[1].LiveFragments, tapes[2].LiveFragments)
+	}
+	oldest := must(s.PoolTapeOldestLive(ctx, p.ID))
+	if len(oldest) != 2 || !oldest["AAA001L6"].Equal(oldestA) || !oldest["AAA002L6"].Equal(oldestB) {
+		t.Fatalf("PoolTapeOldestLive = %v", oldest)
+	}
 }
 
 func TestListQueuedTasksRestorePositions(t *testing.T) {

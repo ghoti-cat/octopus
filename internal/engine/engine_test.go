@@ -903,8 +903,21 @@ func TestReorganizeCrashRecoveryReplaysManifest(t *testing.T) {
 	if err != nil || len(live) != 1 {
 		t.Fatalf("live = %+v, err=%v", live, err)
 	}
-	// Simulate crash right after writing manifest + StageTapeForRewrite (and before writing back to tape).
-	taskDir := filepath.Join(root, "staging", reorgDir, "crashed-reorg")
+	// Simulate a running reorganize_pool task crashing right after writing manifest + StageTapeForRewrite.
+	crashedTask, err := st.CreateTask(ctx, store.Task{
+		Type: store.TaskTypeReorganizePool, PoolID: p.ID, Stage: stageWritingFromStaging,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.UpdateTask(ctx, crashedTask.ID, func(tk *store.Task) error {
+		tk.Status = store.TaskStatusRunning
+		tk.Stage = stageWritingFromStaging
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	taskDir := filepath.Join(root, "staging", reorgDir, crashedTask.ID)
 	if err := os.MkdirAll(taskDir, 0o750); err != nil {
 		t.Fatal(err)
 	}
@@ -912,7 +925,7 @@ func TestReorganizeCrashRecoveryReplaysManifest(t *testing.T) {
 	if err := os.WriteFile(fragPath, d1, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := writeReorgManifest(taskDir, "crashed-reorg", p, "OCT001L6", live, []string{fragPath}); err != nil {
+	if err := writeReorgManifest(taskDir, crashedTask.ID, p, "OCT001L6", live, []string{fragPath}); err != nil {
 		t.Fatal(err)
 	}
 	if err := st.StageTapeForRewrite(ctx, "OCT001L6"); err != nil {
@@ -920,7 +933,8 @@ func TestReorganizeCrashRecoveryReplaysManifest(t *testing.T) {
 	}
 	eng1.Close()
 
-	// Starting a new Engine must replay the manifest back to OCT001L6 and clean up taskDir.
+	// Starting a new Engine must fail the interrupted task without mutating its stage,
+	// replay the manifest back to OCT001L6, and clean up taskDir.
 	eng2, err := New(st, lib, lib.Drives(), Options{
 		StagingDir: filepath.Join(root, "staging"), BlockSize: testBlock, PollInterval: 20 * time.Millisecond,
 	})
@@ -933,6 +947,13 @@ func TestReorganizeCrashRecoveryReplaysManifest(t *testing.T) {
 	t.Cleanup(eng2.Close)
 	if _, err := os.Stat(taskDir); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("recovered reorganize dir still exists: %v", err)
+	}
+	gotTask, err := st.GetTask(ctx, crashedTask.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotTask.Status != store.TaskStatusFailed || gotTask.Stage != stageWritingFromStaging {
+		t.Fatalf("historical crashed task = status %q stage %q, want failed/%s", gotTask.Status, gotTask.Stage, stageWritingFromStaging)
 	}
 	rg2 := &rig{t: t, ctx: ctx, root: root, st: st, lib: lib, eng: eng2}
 	rg2.restore(rg2.file(f1.ID), d1)
@@ -1367,4 +1388,139 @@ func TestRoboticMoveCompletesAfterCallerCancel(t *testing.T) {
 	if err != nil || tp.LocationType != store.LocationDrive {
 		t.Fatalf("tape after atomic move = %+v, err=%v (want drive)", tp, err)
 	}
+}
+
+type blockingReadDrive struct {
+	tape.Drive
+	once    sync.Once
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (d *blockingReadDrive) OpenRead(ctx context.Context) (io.ReadCloser, error) {
+	rc, err := d.Drive.OpenRead(ctx)
+	if err != nil {
+		return nil, err
+	}
+	d.once.Do(func() {
+		close(d.entered)
+		select {
+		case <-d.release:
+		case <-ctx.Done():
+		}
+	})
+	return rc, nil
+}
+
+func TestRestorePinsTapesAgainstConcurrentReorganize(t *testing.T) {
+	tags := []string{"OCT001L6", "OCT002L6", "OCT003L6"}
+	r := newRig(t, rigConfig{tapes: tags, drives: 2})
+	p := r.pool("vm", false, tags...)
+
+	// Create dead space on OCT001L6 and OCT002L6 around a multi-tape spanned file,
+	// plus dead-only data on OCT003L6 so OCT003L6 remains zero-I/O reclaimable.
+	dead1 := r.archive(p, "dead1.bin", testData(smallFile, 1))
+	spanBytes := testData(14*testBlock, 2)
+	spanned := r.archive(p, "spanned.bin", spanBytes)
+	dead2 := r.archive(p, "dead2.bin", testData(smallFile, 3))
+	if err := r.st.SetTapeStatus(r.ctx, "OCT002L6", store.TapeStatusFull); err != nil {
+		t.Fatal(err)
+	}
+	dead3 := r.archive(p, "dead3.bin", testData(smallFile, 4))
+	r.softDelete(dead1)
+	r.softDelete(dead2)
+	r.softDelete(dead3)
+	r.unloadAll()
+
+	// Wrap drive-0 so the restore pauses while reading fragment 0 from OCT001L6,
+	// leaving OCT002L6 unmounted in its slot and protected solely by pinTapes.
+	drives := r.lib.Drives()
+	gate := &blockingReadDrive{Drive: drives[0], entered: make(chan struct{}), release: make(chan struct{})}
+	drives[0] = gate
+	prepareDispatcher(r, drives)()
+
+	restoreTask, err := r.eng.SubmitRestore(r.ctx, p.ID, spanned.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-gate.entered
+
+	// While spanned's restore is active, PlanReorganize must exclude pinned OCT001L6 and OCT002L6.
+	plan, err := r.eng.PlanReorganize(r.ctx, p.ID, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(plan.SourceTapes) != 0 || !slices.Equal(plan.ZeroIOTapes, []string{"OCT003L6"}) {
+		t.Fatalf("plan while restore active = %+v, want no pinned source tapes", plan)
+	}
+
+	// Execute reorganize concurrently on the 2-drive library while restore is still paused on OCT001L6.
+	reorgTask, _, err := r.eng.SubmitReorganize(r.ctx, p.ID, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.wait(reorgTask.ID, store.TaskStatusSucceeded)
+
+	// Unblock restore so it mounts OCT002L6 and verifies the entire multi-tape payload.
+	close(gate.release)
+	doneRestore := r.wait(restoreTask.ID, store.TaskStatusSucceeded)
+	gotBytes, err := os.ReadFile(doneRestore.StagingPath)
+	if err != nil || !bytes.Equal(gotBytes, spanBytes) {
+		t.Fatalf("restored spanned bytes mismatch: err=%v len=%d", err, len(gotBytes))
+	}
+}
+
+func TestReorganizeEnforcesStagingSpaceReserve(t *testing.T) {
+	r := newRig(t, rigConfig{tapes: []string{"OCT001L6", "OCT002L6"}, drives: 1})
+	p, files, datas := fragmentedPool(r, "OCT001L6", "OCT002L6")
+
+	r.eng.diskSpaceFn = func(string) (int64, int64, error) {
+		return 10 << 20, 100 << 30, nil // below 256 MiB reserve
+	}
+	task, _, err := r.eng.SubmitReorganize(r.ctx, p.ID, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	failed := r.wait(task.ID, store.TaskStatusFailed)
+	if !strings.Contains(failed.ErrorMessage, ErrInsufficientStagingSpace.Error()) {
+		t.Fatalf("expected insufficient staging space error, got %q", failed.ErrorMessage)
+	}
+	r.eng.diskSpaceFn = nil
+	r.restore(r.file(files[1].ID), datas[1])
+	r.restore(r.file(files[3].ID), datas[3])
+}
+
+func TestEnqueueStagedArchiveCanceledContextRollsBackFileStatus(t *testing.T) {
+	r := newRig(t, rigConfig{tapes: []string{"OCT001L6"}, drives: 1})
+	p := r.pool("vm", false, "OCT001L6")
+	staged, err := r.eng.StageUpload(r.ctx, bytes.NewReader([]byte("attempt-1")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer staged.Discard()
+
+	ctx, cancel := context.WithCancel(r.ctx)
+	defer cancel()
+	var movedDest string
+	_, _, err = r.eng.enqueueStagedArchive(ctx, store.FileRecord{
+		PoolID: p.ID, ObjectKey: "retry/key.bin", SizeBytes: staged.sizeBytes, SHA256: staged.sha256,
+	}, staged.path, ".bin", func(dest string) {
+		staged.path = ""
+		movedDest = dest
+		cancel() // simulate caller canceling HTTP context right before CreateTask
+	})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("enqueueStagedArchive err = %v, want context.Canceled", err)
+	}
+	createdID := strings.TrimSuffix(filepath.Base(movedDest), ".bin")
+	if got := r.file(createdID); got.Status != store.FileStatusFailed {
+		t.Fatalf("rolled-back file status = %s, want failed", got.Status)
+	}
+	if _, statErr := os.Stat(movedDest); !errors.Is(statErr, os.ErrNotExist) {
+		t.Fatalf("rolled-back staged file still exists: %v", statErr)
+	}
+	// Subsequent upload to the same object key must not be blocked by an orphaned staging row.
+	want := []byte("attempt-2")
+	stored := r.archive(p, "retry/key.bin", want)
+	r.restore(stored, want)
 }

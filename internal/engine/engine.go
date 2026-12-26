@@ -73,38 +73,44 @@ type Options struct {
 
 // Engine schedules and executes tape tasks.
 type Engine struct {
+	// Immutable configuration and dependencies initialized in New.
 	store   *store.Store
 	changer tape.Changer
 	drives  []tape.Drive
 	opts    Options
 	sched   *scheduler
-
-	changerMu   sync.Mutex
-	snapshotMu  sync.RWMutex
-	lastChanger *tape.ChangerStatus
-
-	mu                   sync.Mutex
-	running              map[string]activeTask
-	queue                dispatchQueue
-	lastLogPrune         time.Time
-	hardwareBusyAttempts int
-	hardwareRetryAt      time.Time
-	dispatchStalled      atomic.Bool
-	multipartMu          sync.Mutex
-	multipartLocks       map[string]*uploadLock
-	wake                 chan struct{}
-	wg                   sync.WaitGroup
-	taskWg               sync.WaitGroup
-	taskCtx              context.Context
-	stopLoop             context.CancelFunc
-	stopTasks            context.CancelFunc
-	shuttingDown         atomic.Bool
+	wake    chan struct{}
 
 	// diskSpaceFn overrides diskSpace in tests.
 	diskSpaceFn func(string) (int64, int64, error)
 
-	// relocated counts fragments moved by reorganize, per transfer mode.
-	relocated struct{ direct, staged atomic.Int64 }
+	// changerMu serializes physical changer queries, robotic moves, and catalog reconciliation.
+	changerMu sync.Mutex
+
+	// mu guards active task lifecycle, hardware-busy backoff state, and shutdown cancel funcs.
+	mu                   sync.Mutex
+	running              map[string]activeTask
+	hardwareBusyAttempts int
+	hardwareRetryAt      time.Time
+	taskCtx              context.Context
+	stopLoop             context.CancelFunc
+	stopTasks            context.CancelFunc
+
+	// multipartMu guards per-upload reference-counted RWMutexes in multipartLocks.
+	multipartMu    sync.Mutex
+	multipartLocks map[string]*uploadLock
+
+	// Owned exclusively by the single background dispatcher loop goroutine.
+	queue        dispatchQueue
+	lastLogPrune time.Time
+
+	// WaitGroups and atomic state shared across goroutines without locks.
+	wg              sync.WaitGroup
+	taskWg          sync.WaitGroup
+	lastChanger     atomic.Pointer[tape.ChangerStatus]
+	dispatchStalled atomic.Bool
+	shuttingDown    atomic.Bool
+	relocated       struct{ direct, staged atomic.Int64 }
 }
 
 // New constructs an Engine and prepares the staging directories.
@@ -140,6 +146,29 @@ const (
 	restoresDir  = "restores"
 	reorgDir     = "reorganize"
 	multipartDir = "multipart"
+)
+
+// Task stage names reported in store.Task.Stage.
+const (
+	stageQueued                = "queued"
+	stagePlanning              = "planning"
+	stageVerifying             = "verifying"
+	stageWaitingHardware       = "waiting_hardware"
+	stageLoadingTape           = "loading_tape"
+	stageUnloadingTape         = "unloading_tape"
+	stageSyncingHardware       = "syncing_hardware"
+	stageEvictingOldest        = "evicting_oldest"
+	stageWriting               = "writing"
+	stageReading               = "reading"
+	stageScanning              = "scanning"
+	stageZeroIOReclaim         = "zero_io_reclaim"
+	stageStagingToDisk         = "staging_to_disk"
+	stageWritingFromStaging    = "writing_from_staging"
+	stageStreamingDriveToDrive = "streaming_drive_to_drive"
+	stageReorderingPool        = "reordering_pool"
+	stageNothingToDo           = "nothing_to_do"
+	stageCompleted             = "completed"
+	stageFailed                = store.TaskStatusFailed
 )
 
 // Start recovers interrupted tasks, orphaned files, and staging directories,
@@ -262,7 +291,7 @@ func (e *Engine) Close() {
 // and staging/multipart that are not referenced by any queued/running task,
 // unexpired restore, or active multipart upload.
 func (e *Engine) sweepOrphanedStaging(ctx context.Context) {
-	refs, err := e.store.ListReferencedStagingPaths(ctx, timeNow())
+	refs, err := e.store.ListReferencedStagingPaths(ctx, time.Now().UTC())
 	if err != nil {
 		slog.Warn("list referenced staging paths", "error", err)
 		return
@@ -430,7 +459,7 @@ func (e *Engine) requeueArchiveTask(ctx context.Context, task store.Task) {
 			return nil
 		}
 		t.Status = store.TaskStatusQueued
-		t.Stage = "queued"
+		t.Stage = stageQueued
 		t.StartedAt = nil
 		t.ProgressBytes = 0
 		t.SpeedBps = 0
@@ -519,14 +548,14 @@ func (e *Engine) finish(ctx context.Context, task store.Task, runErr error) {
 		switch {
 		case runErr == nil:
 			t.Status = store.TaskStatusSucceeded
-			t.Stage = "completed"
+			t.Stage = stageCompleted
 		case canceled:
 			t.Status = store.TaskStatusCancelled
 			t.Stage = store.TaskStatusCancelled
 			t.ErrorMessage = store.TaskStatusCancelled
 		default:
 			t.Status = store.TaskStatusFailed
-			t.Stage = "failed"
+			t.Stage = stageFailed
 			t.ErrorMessage = runErr.Error()
 		}
 		return nil
@@ -588,8 +617,11 @@ func (e *Engine) Cancel(ctx context.Context, taskID string) (store.Task, error) 
 	if ok {
 		active.cancel()
 	}
-	if queued.Type == store.TaskTypeArchive {
-		e.abandonArchive(ctx, queued)
+	if queued.ID != "" {
+		if queued.Type == store.TaskTypeArchive {
+			e.abandonArchive(ctx, queued)
+		}
+		e.Wake()
 	}
 	return task, nil
 }
@@ -607,8 +639,18 @@ func (e *Engine) setStage(ctx context.Context, taskID, stage string) {
 	e.updateTask(ctx, taskID, func(t *store.Task) { t.Stage = stage })
 }
 
+func isTerminalTaskStatus(status string) bool {
+	return status == store.TaskStatusSucceeded || status == store.TaskStatusFailed || status == store.TaskStatusCancelled
+}
+
 func (e *Engine) updateTask(ctx context.Context, taskID string, fn func(*store.Task)) {
+	if taskID == "" {
+		return
+	}
 	_, err := e.store.UpdateTask(context.WithoutCancel(ctx), taskID, func(t *store.Task) error {
+		if isTerminalTaskStatus(t.Status) {
+			return nil
+		}
 		fn(t)
 		return nil
 	})
@@ -632,7 +674,12 @@ func (e *Engine) cleanupDownloads(ctx context.Context) {
 				continue
 			}
 		}
-		e.updateTask(ctx, t.ID, func(t *store.Task) { t.StagingPath = "" })
+		if _, err := e.store.UpdateTask(context.WithoutCancel(ctx), t.ID, func(t *store.Task) error {
+			t.StagingPath = ""
+			return nil
+		}); err != nil {
+			slog.Warn("update task", "task", t.ID, "error", err)
+		}
 	}
 }
 
