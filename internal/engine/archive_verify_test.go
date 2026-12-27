@@ -35,7 +35,7 @@ func TestArchiveRejectsChangedPayload(t *testing.T) {
 			if err := os.WriteFile(staged.path, data[:tt.written], 0o600); err != nil {
 				t.Fatal(err)
 			}
-			task, file, err := r.eng.CommitArchive(r.ctx, p.ID, "changed.bin", "", staged)
+			task, file, err := r.eng.CommitArchive(r.ctx, p.ID, "changed.bin", "", nil, staged)
 			if err != nil {
 				t.Fatal(err)
 			}

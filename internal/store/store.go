@@ -52,6 +52,7 @@ CREATE TABLE IF NOT EXISTS files (
 	size_bytes   INTEGER NOT NULL DEFAULT 0,
 	sha256       TEXT NOT NULL DEFAULT '',
 	content_type TEXT NOT NULL DEFAULT '',
+	metadata     TEXT NOT NULL DEFAULT '',
 	compression  INTEGER NOT NULL DEFAULT 0,
 	status       TEXT NOT NULL,
 	created_at   INTEGER NOT NULL,
@@ -139,6 +140,7 @@ CREATE TABLE IF NOT EXISTS multipart_uploads (
 	pool_id      TEXT NOT NULL REFERENCES pools(id) ON DELETE CASCADE,
 	object_key   TEXT NOT NULL,
 	content_type TEXT NOT NULL DEFAULT 'application/octet-stream',
+	metadata     TEXT NOT NULL DEFAULT '',
 	created_at   INTEGER NOT NULL,
 	updated_at   INTEGER NOT NULL,
 	expires_at   INTEGER NOT NULL
@@ -260,6 +262,16 @@ var migrations = []schemaMigration{
 	},
 	{version: 2, apply: migrateTapeStats},
 	{version: 3, apply: migrateFolders},
+	{version: 4, apply: migrateFileMetadata},
+}
+
+func migrateFileMetadata(ctx context.Context, db *sql.Tx) error {
+	for _, table := range []string{"files", "multipart_uploads"} {
+		if err := ensureColumn(ctx, db, table, "metadata", "TEXT NOT NULL DEFAULT ''"); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func migrateTapeStats(ctx context.Context, db *sql.Tx) error {

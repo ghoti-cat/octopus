@@ -1,15 +1,18 @@
 package store
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/ghoti-cat/octopus/internal/tape"
 	"github.com/google/uuid"
 )
 
@@ -22,8 +25,46 @@ const (
 
 const fileSelect = `
 SELECT f.id, f.pool_id, COALESCE(p.name, ''), f.object_key, f.size_bytes, f.sha256, f.content_type,
-	f.compression, f.status, f.created_at, f.stored_at, f.deleted_at
+	f.metadata, f.compression, f.status, f.created_at, f.stored_at, f.deleted_at
 FROM files f LEFT JOIN pools p ON p.id = f.pool_id`
+
+// NormalizeMetadata validates and compacts optional JSON object metadata.
+// Empty input, JSON null, and "{}" normalize to nil.
+func NormalizeMetadata(raw json.RawMessage) (json.RawMessage, error) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return nil, nil
+	}
+	var buf bytes.Buffer
+	if err := json.Compact(&buf, trimmed); err != nil {
+		return nil, fmt.Errorf("%w: metadata must be valid JSON: %w", ErrInvalid, err)
+	}
+	compact := buf.Bytes()
+	if len(compact) < 2 || compact[0] != '{' || compact[len(compact)-1] != '}' {
+		return nil, fmt.Errorf("%w: metadata must be a JSON object", ErrInvalid)
+	}
+	if bytes.Equal(compact, []byte("{}")) {
+		return nil, nil
+	}
+	return json.RawMessage(compact), nil
+}
+
+func validateMetadataFit(poolName, objectKey, contentType string, meta json.RawMessage) error {
+	if len(meta) == 0 {
+		return nil
+	}
+	if err := tape.ValidateHeaderFit(poolName, objectKey, contentType, meta); err != nil {
+		return fmt.Errorf("%w: metadata exceeds tape header limit: %w", ErrInvalid, err)
+	}
+	return nil
+}
+
+func rawMetadata(s string) json.RawMessage {
+	if s == "" {
+		return nil
+	}
+	return json.RawMessage(s)
+}
 
 // NormalizeObjectKey trims leading slashes, collapses repeated slashes, and
 // rejects empty keys, folder keys ending in "/", "." or ".." segments, and
@@ -88,12 +129,14 @@ type fragmentRow struct {
 func queryFiles(ctx context.Context, q querier, where string, args ...any) ([]FileRecord, error) {
 	files, err := queryAll(ctx, q, func(rows *sql.Rows) (FileRecord, error) {
 		var f FileRecord
+		var meta string
 		var created int64
 		var stored, deleted sql.NullInt64
 		if err := rows.Scan(&f.ID, &f.PoolID, &f.PoolName, &f.ObjectKey, &f.SizeBytes, &f.SHA256, &f.ContentType,
-			&f.Compression, &f.Status, &created, &stored, &deleted); err != nil {
+			&meta, &f.Compression, &f.Status, &created, &stored, &deleted); err != nil {
 			return FileRecord{}, err
 		}
+		f.Metadata = rawMetadata(meta)
 		f.CreatedAt = fromNanos(created)
 		f.StoredAt = fromNullNanos(stored)
 		f.DeletedAt = fromNullNanos(deleted)
@@ -263,10 +306,17 @@ func (s *Store) CreateFile(ctx context.Context, in FileRecord) (FileRecord, erro
 	if err != nil {
 		return FileRecord{}, err
 	}
+	meta, err := NormalizeMetadata(in.Metadata)
+	if err != nil {
+		return FileRecord{}, err
+	}
 	var out FileRecord
 	err = s.withTx(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		pool, err := lookupPool(ctx, tx, in.PoolID)
 		if err != nil {
+			return err
+		}
+		if err := validateMetadataFit(pool.Name, key, in.ContentType, meta); err != nil {
 			return err
 		}
 		if exists, err := hasActiveFile(ctx, tx, pool.ID, key); err != nil {
@@ -282,13 +332,49 @@ func (s *Store) CreateFile(ctx context.Context, in FileRecord) (FileRecord, erro
 		if created.IsZero() {
 			created = s.now()
 		}
-		_, err = tx.ExecContext(ctx, `INSERT INTO files (id, pool_id, object_key, size_bytes, sha256, content_type, compression, status, created_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?, 'staging', ?)`,
-			id, pool.ID, key, in.SizeBytes, in.SHA256, in.ContentType, boolInt(in.Compression), toNanos(created))
+		_, err = tx.ExecContext(ctx, `INSERT INTO files (id, pool_id, object_key, size_bytes, sha256, content_type, metadata, compression, status, created_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'staging', ?)`,
+			id, pool.ID, key, in.SizeBytes, in.SHA256, in.ContentType, string(meta), boolInt(in.Compression), toNanos(created))
 		if err != nil {
 			return fmt.Errorf("insert file: %w", err)
 		}
 		out, err = getFile(ctx, tx, id)
+		return err
+	})
+	return out, err
+}
+
+// UpdateFileMetadata replaces the cached JSON metadata of an active file in
+// poolID. Physical tape headers are append-only, so existing tape files keep
+// their original header while future reorganizations write the updated value.
+func (s *Store) UpdateFileMetadata(ctx context.Context, poolID, fileID string, raw json.RawMessage) (FileRecord, error) {
+	meta, err := NormalizeMetadata(raw)
+	if err != nil {
+		return FileRecord{}, err
+	}
+	var out FileRecord
+	err = s.withTx(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		pool, err := lookupPool(ctx, tx, poolID)
+		if err != nil {
+			return err
+		}
+		f, err := getFile(ctx, tx, fileID)
+		if err != nil {
+			return err
+		}
+		if f.PoolID != pool.ID {
+			return fmt.Errorf("file %s in pool %q: %w", fileID, pool.Name, ErrNotFound)
+		}
+		if f.Status != FileStatusStaging && f.Status != FileStatusArchiving && f.Status != FileStatusStored {
+			return fmt.Errorf("%w: cannot update metadata of %s file %s", ErrConflict, f.Status, fileID)
+		}
+		if err := validateMetadataFit(pool.Name, f.ObjectKey, f.ContentType, meta); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE files SET metadata = ? WHERE id = ?`, string(meta), fileID); err != nil {
+			return fmt.Errorf("update file metadata: %w", err)
+		}
+		out, err = getFile(ctx, tx, fileID)
 		return err
 	})
 	return out, err

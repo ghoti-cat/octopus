@@ -92,6 +92,7 @@ func (s *Server) routes() {
 	s.handle("POST /api/v1/pools/{pool}/files", accessKey, s.handleUpload)
 	s.handle("POST /api/v1/pools/{pool}/files/batch-delete", accessKey, s.handleBatchDeleteFiles)
 	s.handle("GET /api/v1/pools/{pool}/files/{fileId}", accessKey, s.handleGetFile)
+	s.handle("PATCH /api/v1/pools/{pool}/files/{fileId}", accessKey, s.handleUpdateFileMetadata)
 	s.handle("DELETE /api/v1/pools/{pool}/files/{fileId}", accessKey, s.handleDeleteFile)
 	s.handle("POST /api/v1/pools/{pool}/files/{fileId}/restore", accessKey, s.handleRestore)
 	s.handle("POST /api/v1/pools/{pool}/folders/delete", accessKey, s.handleDeleteFolder)

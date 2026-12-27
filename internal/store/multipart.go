@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"time"
 
@@ -17,7 +18,7 @@ const (
 )
 
 const multipartUploadSelect = `
-SELECT u.id, u.pool_id, COALESCE(p.name, ''), u.object_key, u.content_type,
+SELECT u.id, u.pool_id, COALESCE(p.name, ''), u.object_key, u.content_type, u.metadata,
 	COUNT(mp.part_number), COALESCE(SUM(mp.size_bytes), 0),
 	u.created_at, u.updated_at, u.expires_at
 FROM multipart_uploads u
@@ -26,11 +27,13 @@ LEFT JOIN multipart_upload_parts mp ON mp.upload_id = u.id`
 
 func scanMultipartUpload(rows *sql.Rows) (MultipartUpload, error) {
 	var u MultipartUpload
+	var meta string
 	var created, updated, expires int64
-	if err := rows.Scan(&u.ID, &u.PoolID, &u.PoolName, &u.ObjectKey, &u.ContentType,
+	if err := rows.Scan(&u.ID, &u.PoolID, &u.PoolName, &u.ObjectKey, &u.ContentType, &meta,
 		&u.PartCount, &u.UploadedBytes, &created, &updated, &expires); err != nil {
 		return MultipartUpload{}, err
 	}
+	u.Metadata = rawMetadata(meta)
 	u.CreatedAt = fromNanos(created)
 	u.UpdatedAt = fromNanos(updated)
 	u.ExpiresAt = fromNanos(expires)
@@ -51,18 +54,26 @@ func getMultipartUpload(ctx context.Context, q querier, id string) (MultipartUpl
 
 // CreateMultipartUpload validates the target pool and object key and records a
 // new multipart upload session expiring after ttl.
-func (s *Store) CreateMultipartUpload(ctx context.Context, poolID, objectKey, contentType string, ttl time.Duration) (MultipartUpload, error) {
+func (s *Store) CreateMultipartUpload(ctx context.Context, poolID, objectKey, contentType string, metadata json.RawMessage, ttl time.Duration) (MultipartUpload, error) {
 	if ttl <= 0 {
 		return MultipartUpload{}, fmt.Errorf("%w: multipart upload ttl must be positive", ErrInvalid)
 	}
+	meta, err := NormalizeMetadata(metadata)
+	if err != nil {
+		return MultipartUpload{}, err
+	}
 	var out MultipartUpload
-	err := s.withTx(ctx, func(ctx context.Context, tx *sql.Tx) error {
+	err = s.withTx(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		pool, err := lookupPool(ctx, tx, poolID)
 		if err != nil {
 			return err
 		}
 		key, err := NormalizeObjectKey(objectKey)
 		if err != nil {
+			return err
+		}
+		ct := cmp.Or(contentType, "application/octet-stream")
+		if err := validateMetadataFit(pool.Name, key, ct, meta); err != nil {
 			return err
 		}
 		if exists, err := hasActiveFile(ctx, tx, pool.ID, key); err != nil {
@@ -72,11 +83,10 @@ func (s *Store) CreateMultipartUpload(ctx context.Context, poolID, objectKey, co
 		}
 		now := s.now()
 		id := uuid.NewString()
-		ct := cmp.Or(contentType, "application/octet-stream")
 		_, err = tx.ExecContext(ctx,
-			`INSERT INTO multipart_uploads (id, pool_id, object_key, content_type, created_at, updated_at, expires_at)
-			 VALUES (?, ?, ?, ?, ?, ?, ?)`,
-			id, pool.ID, key, ct, now.UnixNano(), now.UnixNano(), now.Add(ttl).UnixNano())
+			`INSERT INTO multipart_uploads (id, pool_id, object_key, content_type, metadata, created_at, updated_at, expires_at)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+			id, pool.ID, key, ct, string(meta), now.UnixNano(), now.UnixNano(), now.Add(ttl).UnixNano())
 		if err != nil {
 			return fmt.Errorf("create multipart upload: %w", err)
 		}

@@ -131,27 +131,19 @@ func ensureScannedTape(ctx context.Context, tx *sql.Tx, poolID, tag string, now 
 // ensureScannedFile returns whether this fragment contributes to live data.
 // Known file IDs keep their catalog status, including previously deleted versions.
 func ensureScannedFile(ctx context.Context, tx *sql.Tx, poolID, key string, sf ScannedFragment, now time.Time) (bool, error) {
-	var existingPool, status, digest, emptyTag string
+	meta, err := NormalizeMetadata(sf.Metadata)
+	if err != nil {
+		return false, err
+	}
+	var existingPool, status, digest, existingMeta, emptyTag string
 	var size int64
-	err := tx.QueryRowContext(ctx, `SELECT f.pool_id, f.status, f.size_bytes, f.sha256, COALESCE(ff.volume_tag, '')
+	err = tx.QueryRowContext(ctx, `SELECT f.pool_id, f.status, f.size_bytes, f.sha256, f.metadata, COALESCE(ff.volume_tag, '')
 		FROM files f LEFT JOIN file_fragments ff ON ff.file_id = f.id AND ff.fragment_offset = ? AND ff.size_bytes = 0
-		WHERE f.id = ?`, sf.FragmentOffset, sf.FileID).Scan(&existingPool, &status, &size, &digest, &emptyTag)
-	switch {
-	case err == nil && existingPool != poolID:
-		return false, fmt.Errorf("%w: file %s belongs to another pool", ErrConflict, sf.FileID)
-	case err == nil && status == FileStatusStored && (size != sf.TotalFileSize || digest != sf.FileSHA256):
-		return false, fmt.Errorf("%w: scanned size or SHA-256 differs for file %s", ErrConflict, sf.FileID)
-	case err == nil:
-		live := status == FileStatusStored || status == FileStatusArchiving
-		if status == FileStatusStored && emptyTag == "" && sf.FileSHA256 != "" {
-			return true, discardPartialScan(ctx, tx, sf)
-		}
-		if live && emptyTag != "" && sf.SizeBytes > 0 {
-			// Replacing a legacy empty placement may move it to a different tape.
-			_, err = tx.ExecContext(ctx, `UPDATE tapes SET live_fragments = live_fragments - 1 WHERE volume_tag = ?`, emptyTag)
-		}
-		return live, err
-	case !errors.Is(err, sql.ErrNoRows):
+		WHERE f.id = ?`, sf.FragmentOffset, sf.FileID).Scan(&existingPool, &status, &size, &digest, &existingMeta, &emptyTag)
+	if err == nil {
+		return reconcileExistingScannedFile(ctx, tx, poolID, sf, meta, existingPool, status, digest, existingMeta, emptyTag, size)
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
 		return false, err
 	}
 	created := sf.CreatedAt
@@ -168,11 +160,43 @@ func ensureScannedFile(ctx context.Context, tx *sql.Tx, poolID, key string, sf S
 		status = FileStatusDeleted
 		deletedAt = sql.NullInt64{Int64: toNanos(now), Valid: true}
 	}
-	_, err = tx.ExecContext(ctx, `INSERT INTO files (id, pool_id, object_key, size_bytes, sha256, content_type, compression, status, created_at, stored_at, deleted_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, sf.FileID, poolID, key, sf.TotalFileSize, sf.FileSHA256,
-		sf.ContentType, boolInt(sf.Compression), status, toNanos(created), toNanos(now), deletedAt)
+	_, err = tx.ExecContext(ctx, `INSERT INTO files (id, pool_id, object_key, size_bytes, sha256, content_type, metadata, compression, status, created_at, stored_at, deleted_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, sf.FileID, poolID, key, sf.TotalFileSize, sf.FileSHA256,
+		sf.ContentType, string(meta), boolInt(sf.Compression), status, toNanos(created), toNanos(now), deletedAt)
 	if err != nil {
 		return false, fmt.Errorf("insert scanned file: %w", err)
+	}
+	return live, nil
+}
+
+func reconcileExistingScannedFile(
+	ctx context.Context,
+	tx *sql.Tx,
+	poolID string,
+	sf ScannedFragment,
+	meta []byte,
+	existingPool, status, digest, existingMeta, emptyTag string,
+	size int64,
+) (bool, error) {
+	if existingPool != poolID {
+		return false, fmt.Errorf("%w: file %s belongs to another pool", ErrConflict, sf.FileID)
+	}
+	if status == FileStatusStored && (size != sf.TotalFileSize || digest != sf.FileSHA256) {
+		return false, fmt.Errorf("%w: scanned size or SHA-256 differs for file %s", ErrConflict, sf.FileID)
+	}
+	if existingMeta == "" && len(meta) > 0 {
+		if _, err := tx.ExecContext(ctx, `UPDATE files SET metadata = ? WHERE id = ?`, string(meta), sf.FileID); err != nil {
+			return false, fmt.Errorf("backfill scanned file metadata: %w", err)
+		}
+	}
+	live := status == FileStatusStored || status == FileStatusArchiving
+	if status == FileStatusStored && emptyTag == "" && sf.FileSHA256 != "" {
+		return true, discardPartialScan(ctx, tx, sf)
+	}
+	if live && emptyTag != "" && sf.SizeBytes > 0 {
+		// Replacing a legacy empty placement may move it to a different tape.
+		_, err := tx.ExecContext(ctx, `UPDATE tapes SET live_fragments = live_fragments - 1 WHERE volume_tag = ?`, emptyTag)
+		return live, err
 	}
 	return live, nil
 }

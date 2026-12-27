@@ -11,6 +11,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -62,7 +63,7 @@ func TestHeaderRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 	hdr.Version = HeaderVersion
-	if got != hdr {
+	if !reflect.DeepEqual(got, hdr) {
 		t.Fatalf("got %+v, want %+v", got, hdr)
 	}
 	if _, err := EncodeHeader(FragmentHeader{ObjectKey: strings.Repeat("x", HeaderSize)}); !errors.Is(err, ErrInvalidHeader) {

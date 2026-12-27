@@ -25,7 +25,7 @@ func TestMultipartUploadArchiveSpanningAndRestore(t *testing.T) {
 	r := newRig(t, rigConfig{tapes: []string{"OCT001L6", "OCT002L6"}, drives: 1})
 	p := r.pool("vm-backups", false, "OCT001L6", "OCT002L6")
 
-	upload, err := r.eng.InitiateMultipartUpload(r.ctx, p.ID, "pve/big-vm.vma", "application/octet-stream")
+	upload, err := r.eng.InitiateMultipartUpload(r.ctx, p.ID, "pve/big-vm.vma", "application/octet-stream", nil)
 	if err != nil {
 		t.Fatalf("InitiateMultipartUpload: %v", err)
 	}
@@ -77,7 +77,7 @@ func TestMultipartUploadArchiveSpanningAndRestore(t *testing.T) {
 		{PartNumber: 1, ETag: `"` + parts[1].ETag + `"`},
 		{PartNumber: 2, ETag: parts[2].ETag},
 		{PartNumber: 3, ETag: parts[3].ETag},
-	})
+	}, nil)
 	if err != nil {
 		t.Fatalf("CompleteMultipartUpload: %v", err)
 	}
@@ -122,7 +122,7 @@ func TestMultipartUploadValidationAbortAndExpiry(t *testing.T) {
 	r := newRig(t, rigConfig{tapes: []string{"OCT001L6"}, drives: 1})
 	p := r.pool("backups", false, "OCT001L6")
 
-	upload, err := r.eng.InitiateMultipartUpload(r.ctx, p.ID, "a.bin", "")
+	upload, err := r.eng.InitiateMultipartUpload(r.ctx, p.ID, "a.bin", "", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -137,18 +137,18 @@ func TestMultipartUploadValidationAbortAndExpiry(t *testing.T) {
 	}
 
 	// Validation errors on complete.
-	if _, _, err := r.eng.CompleteMultipartUpload(r.ctx, p.ID, upload.ID, nil); !errors.Is(err, store.ErrInvalid) {
+	if _, _, err := r.eng.CompleteMultipartUpload(r.ctx, p.ID, upload.ID, nil, nil); !errors.Is(err, store.ErrInvalid) {
 		t.Fatalf("empty parts err = %v", err)
 	}
 	if _, _, err := r.eng.CompleteMultipartUpload(r.ctx, p.ID, upload.ID, []CompletePart{
 		{PartNumber: 1, ETag: "wrong"},
-	}); !errors.Is(err, store.ErrInvalid) {
+	}, nil); !errors.Is(err, store.ErrInvalid) {
 		t.Fatalf("wrong etag err = %v", err)
 	}
 	if _, _, err := r.eng.CompleteMultipartUpload(r.ctx, p.ID, upload.ID, []CompletePart{
 		{PartNumber: 1, ETag: part.ETag},
 		{PartNumber: 1, ETag: part.ETag},
-	}); !errors.Is(err, store.ErrInvalid) {
+	}, nil); !errors.Is(err, store.ErrInvalid) {
 		t.Fatalf("duplicate part err = %v", err)
 	}
 
@@ -163,7 +163,7 @@ func TestMultipartUploadValidationAbortAndExpiry(t *testing.T) {
 
 	// Expired upload cleanup.
 	r.eng.opts.MultipartRetention = time.Nanosecond
-	exp, err := r.eng.InitiateMultipartUpload(r.ctx, p.ID, "expired.bin", "")
+	exp, err := r.eng.InitiateMultipartUpload(r.ctx, p.ID, "expired.bin", "", nil)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -2,6 +2,7 @@ package api
 
 import (
 	"cmp"
+	"encoding/json"
 	"net/http"
 	"strconv"
 	"strings"
@@ -29,9 +30,10 @@ func (s *Server) handleCreateMultipartUpload(w http.ResponseWriter, r *http.Requ
 		return err
 	}
 	var req struct {
-		ObjectKey   string `json:"object_key"`
-		Key         string `json:"key"`
-		ContentType string `json:"content_type"`
+		ObjectKey   string          `json:"object_key"`
+		Key         string          `json:"key"`
+		ContentType string          `json:"content_type"`
+		Metadata    json.RawMessage `json:"metadata"`
 	}
 	if err := decodeJSON(w, r, &req); err != nil {
 		return err
@@ -40,7 +42,7 @@ func (s *Server) handleCreateMultipartUpload(w http.ResponseWriter, r *http.Requ
 	if objectKey == "" {
 		return badRequest("object_key is required")
 	}
-	upload, err := s.engine.InitiateMultipartUpload(r.Context(), p.ID, objectKey, strings.TrimSpace(req.ContentType))
+	upload, err := s.engine.InitiateMultipartUpload(r.Context(), p.ID, objectKey, strings.TrimSpace(req.ContentType), req.Metadata)
 	if err != nil {
 		return err
 	}
@@ -86,12 +88,13 @@ func (s *Server) handleCompleteMultipartUpload(w http.ResponseWriter, r *http.Re
 		return err
 	}
 	var req struct {
-		Parts []engine.CompletePart `json:"parts"`
+		Parts    []engine.CompletePart `json:"parts"`
+		Metadata json.RawMessage       `json:"metadata"`
 	}
 	if err := decodeJSON(w, r, &req); err != nil {
 		return err
 	}
-	task, file, err := s.engine.CompleteMultipartUpload(r.Context(), p.ID, r.PathValue("uploadId"), req.Parts)
+	task, file, err := s.engine.CompleteMultipartUpload(r.Context(), p.ID, r.PathValue("uploadId"), req.Parts, req.Metadata)
 	if err != nil {
 		return err
 	}

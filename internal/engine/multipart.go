@@ -101,12 +101,12 @@ func normalizeETag(etag string) string {
 }
 
 // InitiateMultipartUpload starts a new S3-style multipart upload session in poolID.
-func (e *Engine) InitiateMultipartUpload(ctx context.Context, poolID, objectKey, contentType string) (store.MultipartUpload, error) {
+func (e *Engine) InitiateMultipartUpload(ctx context.Context, poolID, objectKey, contentType string, metadata json.RawMessage) (store.MultipartUpload, error) {
 	if err := e.checkStagingSpace(0); err != nil {
 		return store.MultipartUpload{}, err
 	}
 	// The first part creates the directory under the upload lock.
-	return e.store.CreateMultipartUpload(ctx, poolID, objectKey, contentType, e.opts.MultipartRetention)
+	return e.store.CreateMultipartUpload(ctx, poolID, objectKey, contentType, metadata, e.opts.MultipartRetention)
 }
 
 // ListMultipartUploads lists active multipart uploads for poolID.
@@ -173,8 +173,9 @@ func (e *Engine) UploadMultipartPart(ctx context.Context, poolID, uploadID strin
 
 // CompleteMultipartUpload validates the submitted part list and ETags, freezes
 // the staged parts directory into staging/uploads without copying data,
-// registers the file, and queues an archive task.
-func (e *Engine) CompleteMultipartUpload(ctx context.Context, poolID, uploadID string, parts []CompletePart) (store.Task, store.FileRecord, error) {
+// registers the file, and queues an archive task. When metadata is non-empty it
+// replaces the metadata recorded at InitiateMultipartUpload time.
+func (e *Engine) CompleteMultipartUpload(ctx context.Context, poolID, uploadID string, parts []CompletePart, metadata json.RawMessage) (store.Task, store.FileRecord, error) {
 	if len(parts) == 0 {
 		return store.Task{}, store.FileRecord{}, fmt.Errorf("%w: parts list must not be empty", store.ErrInvalid)
 	}
@@ -183,6 +184,14 @@ func (e *Engine) CompleteMultipartUpload(ctx context.Context, poolID, uploadID s
 		return store.Task{}, store.FileRecord{}, err
 	}
 	defer unlock()
+
+	fileMeta := upload.Metadata
+	if len(metadata) > 0 {
+		fileMeta, err = store.NormalizeMetadata(metadata)
+		if err != nil {
+			return store.Task{}, store.FileRecord{}, err
+		}
+	}
 
 	storedList, err := e.store.ListMultipartParts(ctx, uploadID)
 	if err != nil {
@@ -198,7 +207,7 @@ func (e *Engine) CompleteMultipartUpload(ctx context.Context, poolID, uploadID s
 	}
 	task, file, err := e.enqueueStagedArchive(ctx, store.FileRecord{
 		PoolID: pool.ID, ObjectKey: upload.ObjectKey, SizeBytes: totalSize,
-		ContentType: upload.ContentType, Compression: pool.Compression,
+		ContentType: upload.ContentType, Metadata: fileMeta, Compression: pool.Compression,
 	}, dir, ".parts", func(dest string) {
 		removeUnreferencedPartFiles(dest, keepFiles)
 	})

@@ -75,8 +75,9 @@ func (e *Engine) runScan(ctx context.Context, task store.Task, begin func(string
 		}
 		if err := e.store.UpsertScannedFragment(ctx, store.ScannedFragment{
 			PoolName: hdr.PoolName, VolumeTag: l.tag, TapeFileNumber: fileNo, FileID: hdr.FileID,
-			ObjectKey: hdr.ObjectKey, ContentType: hdr.ContentType, TotalFileSize: hdr.TotalFileSize,
-			FileSHA256: hdr.FileSHA256, FragmentIndex: hdr.FragmentIndex, FragmentOffset: hdr.FragmentOffset,
+			ObjectKey: hdr.ObjectKey, ContentType: hdr.ContentType, Metadata: hdr.Metadata,
+			TotalFileSize: hdr.TotalFileSize, FileSHA256: hdr.FileSHA256,
+			FragmentIndex: hdr.FragmentIndex, FragmentOffset: hdr.FragmentOffset,
 			Compression: hdr.Compression, CreatedAt: hdr.CreatedAt, SizeBytes: n, FragmentSHA256: sum,
 		}); err != nil {
 			return err

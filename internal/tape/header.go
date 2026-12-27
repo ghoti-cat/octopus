@@ -59,19 +59,42 @@ func (e *HeaderIOError) Unwrap() error { return e.Err }
 
 // FragmentHeader is the JSON metadata stored in every fragment header block.
 type FragmentHeader struct {
-	Version        int       `json:"version"`
-	PoolName       string    `json:"pool_name"`
-	VolumeTag      string    `json:"volume_tag"`
-	TapeFileNumber int       `json:"tape_file_number"`
-	FileID         string    `json:"file_id"`
-	ObjectKey      string    `json:"object_key"`
-	ContentType    string    `json:"content_type"`
-	TotalFileSize  int64     `json:"total_file_size"`
-	FileSHA256     string    `json:"file_sha256"`
-	FragmentIndex  int       `json:"fragment_index"`
-	FragmentOffset int64     `json:"fragment_offset"`
-	Compression    bool      `json:"compression"`
-	CreatedAt      time.Time `json:"created_at"`
+	Version        int             `json:"version"`
+	PoolName       string          `json:"pool_name"`
+	VolumeTag      string          `json:"volume_tag"`
+	TapeFileNumber int             `json:"tape_file_number"`
+	FileID         string          `json:"file_id"`
+	ObjectKey      string          `json:"object_key"`
+	ContentType    string          `json:"content_type"`
+	TotalFileSize  int64           `json:"total_file_size"`
+	FileSHA256     string          `json:"file_sha256"`
+	FragmentIndex  int             `json:"fragment_index"`
+	FragmentOffset int64           `json:"fragment_offset"`
+	Compression    bool            `json:"compression"`
+	CreatedAt      time.Time       `json:"created_at"`
+	Metadata       json.RawMessage `json:"metadata,omitempty"`
+}
+
+// ValidateHeaderFit checks that a FragmentHeader containing poolName,
+// objectKey, contentType, and metadata fits within HeaderSize even under
+// worst-case runtime field widths (volume tag, UUID, SHA-256, offsets).
+func ValidateHeaderFit(poolName, objectKey, contentType string, metadata json.RawMessage) error {
+	_, err := EncodeHeader(FragmentHeader{
+		PoolName:       poolName,
+		VolumeTag:      "0000000000000000",
+		TapeFileNumber: 999999999,
+		FileID:         "00000000-0000-0000-0000-000000000000",
+		ObjectKey:      objectKey,
+		ContentType:    contentType,
+		TotalFileSize:  1 << 60,
+		FileSHA256:     "0000000000000000000000000000000000000000000000000000000000000000",
+		FragmentIndex:  999999,
+		FragmentOffset: 1 << 60,
+		Compression:    true,
+		CreatedAt:      time.Date(9999, 12, 31, 23, 59, 59, 999999999, time.UTC),
+		Metadata:       metadata,
+	})
+	return err
 }
 
 // EncodeHeader renders hdr as a zero-padded HeaderSize block. Version is

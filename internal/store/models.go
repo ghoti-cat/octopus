@@ -1,6 +1,7 @@
 package store
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -181,26 +182,27 @@ type FileFragment struct {
 
 // FileRecord is an archived object with its fragments and availability.
 type FileRecord struct {
-	ID                  string         `json:"id"`
-	PoolID              string         `json:"pool_id"`
-	PoolName            string         `json:"pool_name"`
-	ObjectKey           string         `json:"object_key"`
-	SizeBytes           int64          `json:"size_bytes"`
-	StoredSizeBytes     int64          `json:"stored_size_bytes"`
-	CompressionMeasured bool           `json:"compression_measured"`
-	SHA256              string         `json:"sha256"`
-	ContentType         string         `json:"content_type"`
-	Compression         bool           `json:"compression"`
-	Status              string         `json:"status"`
-	Available           bool           `json:"available"`
-	UnavailableReason   string         `json:"unavailable_reason"`
-	MissingVolumes      []string       `json:"missing_volumes"`
-	FragmentCount       int            `json:"fragment_count"`
-	VolumeTags          []string       `json:"volume_tags"`
-	Fragments           []FileFragment `json:"fragments"`
-	CreatedAt           time.Time      `json:"created_at"`
-	StoredAt            *time.Time     `json:"stored_at"`
-	DeletedAt           *time.Time     `json:"deleted_at"`
+	ID                  string          `json:"id"`
+	PoolID              string          `json:"pool_id"`
+	PoolName            string          `json:"pool_name"`
+	ObjectKey           string          `json:"object_key"`
+	SizeBytes           int64           `json:"size_bytes"`
+	StoredSizeBytes     int64           `json:"stored_size_bytes"`
+	CompressionMeasured bool            `json:"compression_measured"`
+	SHA256              string          `json:"sha256"`
+	ContentType         string          `json:"content_type"`
+	Metadata            json.RawMessage `json:"metadata,omitempty"`
+	Compression         bool            `json:"compression"`
+	Status              string          `json:"status"`
+	Available           bool            `json:"available"`
+	UnavailableReason   string          `json:"unavailable_reason"`
+	MissingVolumes      []string        `json:"missing_volumes"`
+	FragmentCount       int             `json:"fragment_count"`
+	VolumeTags          []string        `json:"volume_tags"`
+	Fragments           []FileFragment  `json:"fragments"`
+	CreatedAt           time.Time       `json:"created_at"`
+	StoredAt            *time.Time      `json:"stored_at"`
+	DeletedAt           *time.Time      `json:"deleted_at"`
 }
 
 // FileListParams selects files for ListPoolFiles.
@@ -254,6 +256,7 @@ type ScannedFragment struct {
 	FileID         string
 	ObjectKey      string
 	ContentType    string
+	Metadata       json.RawMessage
 	TotalFileSize  int64
 	FileSHA256     string
 	FragmentIndex  int
@@ -379,16 +382,17 @@ func (k APIKey) allowed(poolID string, check func(APIKeyPermission) bool) bool {
 
 // MultipartUpload tracks an in-progress S3-style multipart upload session.
 type MultipartUpload struct {
-	ID            string    `json:"id"`
-	PoolID        string    `json:"pool_id"`
-	PoolName      string    `json:"pool_name"`
-	ObjectKey     string    `json:"object_key"`
-	ContentType   string    `json:"content_type"`
-	PartCount     int       `json:"part_count"`
-	UploadedBytes int64     `json:"uploaded_bytes"`
-	CreatedAt     time.Time `json:"created_at"`
-	UpdatedAt     time.Time `json:"updated_at"`
-	ExpiresAt     time.Time `json:"expires_at"`
+	ID            string          `json:"id"`
+	PoolID        string          `json:"pool_id"`
+	PoolName      string          `json:"pool_name"`
+	ObjectKey     string          `json:"object_key"`
+	ContentType   string          `json:"content_type"`
+	Metadata      json.RawMessage `json:"metadata,omitempty"`
+	PartCount     int             `json:"part_count"`
+	UploadedBytes int64           `json:"uploaded_bytes"`
+	CreatedAt     time.Time       `json:"created_at"`
+	UpdatedAt     time.Time       `json:"updated_at"`
+	ExpiresAt     time.Time       `json:"expires_at"`
 }
 
 // MultipartPart describes one uploaded part of a MultipartUpload.

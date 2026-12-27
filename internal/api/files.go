@@ -2,6 +2,7 @@ package api
 
 import (
 	"cmp"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/ghoti-cat/octopus/internal/engine"
 	"github.com/ghoti-cat/octopus/internal/store"
+	"github.com/ghoti-cat/octopus/internal/tape"
 )
 
 const maxListLimit = 1000
@@ -41,8 +43,9 @@ func (s *Server) handleListFiles(w http.ResponseWriter, r *http.Request, key sto
 }
 
 // handleUpload accepts a raw request body or a multipart/form-data "file"
-// part (with an optional "key" field before or after the file part) and
-// streams it to staging.
+// part (with optional "key" and "metadata" fields before or after the file
+// part) and streams it to staging. Raw uploads may attach compact JSON object
+// metadata via the X-Octopus-Metadata header.
 func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request, key store.APIKey) error {
 	p, err := s.pool(r.Context(), r, key, true)
 	if err != nil {
@@ -50,6 +53,7 @@ func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request, key store.
 	}
 	objectKey := r.URL.Query().Get("key")
 	contentType := r.URL.Query().Get("content_type")
+	headerMeta := strings.TrimSpace(r.Header.Get("X-Octopus-Metadata"))
 	if strings.TrimSpace(objectKey) != "" {
 		if _, _, err := s.store.CheckUploadTarget(r.Context(), p.ID, objectKey); err != nil {
 			return err
@@ -61,7 +65,7 @@ func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request, key store.
 		file store.FileRecord
 	)
 	if mediaType == "multipart/form-data" {
-		staged, fieldKey, fileName, partCT, err := s.stageMultipartUpload(r)
+		staged, fieldKey, fileName, partCT, fieldMeta, err := s.stageMultipartUpload(r)
 		if err != nil {
 			return err
 		}
@@ -71,7 +75,8 @@ func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request, key store.
 		if strings.TrimSpace(objectKey) == "" {
 			return badRequest("object key is required (?key=...)")
 		}
-		task, file, err = s.engine.CommitArchive(r.Context(), p.ID, objectKey, contentType, staged)
+		meta := json.RawMessage(cmp.Or(fieldMeta, headerMeta))
+		task, file, err = s.engine.CommitArchive(r.Context(), p.ID, objectKey, contentType, meta, staged)
 		if err != nil {
 			return err
 		}
@@ -80,7 +85,21 @@ func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request, key store.
 		if strings.TrimSpace(objectKey) == "" {
 			return badRequest("object key is required (?key=...)")
 		}
-		task, file, err = s.engine.SubmitArchive(r.Context(), p.ID, objectKey, contentType, r.Body)
+		meta, err := store.NormalizeMetadata(json.RawMessage(headerMeta))
+		if err != nil {
+			return err
+		}
+		if len(meta) > 0 {
+			if err := tape.ValidateHeaderFit(p.Name, objectKey, cmp.Or(contentType, "application/octet-stream"), meta); err != nil {
+				return badRequest("metadata exceeds tape header limit: " + err.Error())
+			}
+		}
+		staged, err := s.engine.StageUpload(r.Context(), r.Body)
+		if err != nil {
+			return err
+		}
+		defer staged.Discard()
+		task, file, err = s.engine.CommitArchive(r.Context(), p.ID, objectKey, contentType, meta, staged)
 		if err != nil {
 			return err
 		}
@@ -91,12 +110,12 @@ func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request, key store.
 }
 
 // stageMultipartUpload streams the "file" part to staging while reading all
-// multipart fields so a "key" field placed after "file" is honored without
-// buffering the upload in memory.
-func (s *Server) stageMultipartUpload(r *http.Request) (staged *engine.StagedUpload, fieldKey, fileName, contentType string, err error) {
+// multipart fields so "key" and "metadata" fields placed after "file" are
+// honored without buffering the upload in memory.
+func (s *Server) stageMultipartUpload(r *http.Request) (staged *engine.StagedUpload, fieldKey, fileName, contentType, fieldMeta string, err error) {
 	mr, err := r.MultipartReader()
 	if err != nil {
-		return nil, "", "", "", badRequest("invalid multipart body: " + err.Error())
+		return nil, "", "", "", "", badRequest("invalid multipart body: " + err.Error())
 	}
 	defer func() {
 		if err != nil && staged != nil {
@@ -110,36 +129,46 @@ func (s *Server) stageMultipartUpload(r *http.Request) (staged *engine.StagedUpl
 			break
 		}
 		if perr != nil {
-			return staged, "", "", "", badRequest("invalid multipart body: " + perr.Error())
+			return staged, "", "", "", "", badRequest("invalid multipart body: " + perr.Error())
 		}
 		switch part.FormName() {
 		case "file":
 			if staged != nil {
 				_ = part.Close()
-				return staged, "", "", "", badRequest("multipart body must contain only one file part")
+				return staged, "", "", "", "", badRequest("multipart body must contain only one file part")
 			}
 			fileName = part.FileName()
 			contentType = part.Header.Get("Content-Type")
 			staged, err = s.engine.StageUpload(r.Context(), part)
 			_ = part.Close()
 			if err != nil {
-				return staged, "", "", "", err
+				return staged, "", "", "", "", err
 			}
 		case "key":
 			b, rerr := io.ReadAll(io.LimitReader(part, 4096))
 			_ = part.Close()
 			if rerr != nil {
-				return staged, "", "", "", badRequest("invalid key field")
+				return staged, "", "", "", "", badRequest("invalid key field")
 			}
 			fieldKey = strings.TrimSpace(string(b))
+		case "metadata":
+			b, rerr := io.ReadAll(io.LimitReader(part, tape.HeaderSize+1))
+			_ = part.Close()
+			if rerr != nil {
+				return staged, "", "", "", "", badRequest("invalid metadata field")
+			}
+			if len(b) > tape.HeaderSize {
+				return staged, "", "", "", "", badRequest("metadata field exceeds tape header limit")
+			}
+			fieldMeta = strings.TrimSpace(string(b))
 		default:
 			_ = part.Close()
 		}
 	}
 	if staged == nil {
-		return nil, "", "", "", badRequest("multipart body has no file part")
+		return nil, "", "", "", "", badRequest("multipart body has no file part")
 	}
-	return staged, fieldKey, fileName, contentType, nil
+	return staged, fieldKey, fileName, contentType, fieldMeta, nil
 }
 
 // poolFile resolves {pool} and {fileId}, requiring the file to be in the pool.
@@ -164,6 +193,26 @@ func (s *Server) handleGetFile(w http.ResponseWriter, r *http.Request, key store
 		return err
 	}
 	writeJSON(w, http.StatusOK, f)
+	return nil
+}
+
+func (s *Server) handleUpdateFileMetadata(w http.ResponseWriter, r *http.Request, key store.APIKey) error {
+	p, f, err := s.poolFile(r, key, true)
+	if err != nil {
+		return err
+	}
+	var req struct {
+		Metadata json.RawMessage `json:"metadata"`
+	}
+	if err := decodeJSON(w, r, &req); err != nil {
+		return err
+	}
+	updated, err := s.store.UpdateFileMetadata(r.Context(), p.ID, f.ID, req.Metadata)
+	if err != nil {
+		return err
+	}
+	s.audit(r, key, "file.update_metadata", "file", p.Name+"/"+updated.ObjectKey, "succeeded", "")
+	writeJSON(w, http.StatusOK, updated)
 	return nil
 }
 

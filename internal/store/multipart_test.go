@@ -20,7 +20,7 @@ func TestMultipartUploadLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	u, err := st.CreateMultipartUpload(ctx, pool.ID, "/vm/disk.img", "application/octet-stream", 24*time.Hour)
+	u, err := st.CreateMultipartUpload(ctx, pool.ID, "/vm/disk.img", "application/octet-stream", nil, 24*time.Hour)
 	if err != nil {
 		t.Fatalf("CreateMultipartUpload: %v", err)
 	}

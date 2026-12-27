@@ -80,9 +80,11 @@ Each archived file (or file fragment when spanning multiple tapes) occupies **on
        "fragment_index": 0,
        "fragment_offset": 0,
        "compression": true,
-       "created_at": "2026-12-08T21:35:00Z"
+       "created_at": "2026-12-08T21:35:00Z",
+       "metadata": {"vmid": 101}
      }
      ```
+   - `metadata` is optional compact JSON object metadata cached in SQLite (`files.metadata`) and embedded in the 4 KiB header block so catalog queries and `scan_tape` recovery preserve caller attributes without tape I/O.
    - Remaining bytes up to `4096`: zero-padded.
 2. **Raw Payload Stream**:
    - The file bytes stream directly in `block_size_bytes` chunks (`512 KiB` default) until the file completes or the drive returns `ENOSPC` (Early Warning EOT), followed by one EOF filemark.
@@ -151,7 +153,7 @@ Single connection (`SetMaxOpenConns(1)`), `PRAGMA journal_mode=WAL; synchronous=
 
 - `pools`: `id`, `name` (unique), `description`, `compression`, `auto_evict_oldest`, `created_at`, `updated_at`
 - `tapes`: `volume_tag` (PK), `pool_id`, `pool_seq`, `media_type`, `status` (`blank` | `writable` | `full` | `damaged`), `capacity_bytes`, `used_bytes`, `live_bytes`, `logical_live_bytes`, `live_fragments`, `next_file_number`, `location_type` (`slot` | `drive` | `import_export` | `offline`), `location_address`, `last_seen_at`, `updated_at`
-- `files`: `id`, `pool_id`, `object_key`, `size_bytes`, `sha256`, `content_type`, `compression`, `status` (`staging` | `archiving` | `stored` | `deleted` | `evicted` | `failed`), `created_at`, `stored_at`, `deleted_at`
+- `files`: `id`, `pool_id`, `object_key`, `size_bytes`, `sha256`, `content_type`, `metadata`, `compression`, `status` (`staging` | `archiving` | `stored` | `deleted` | `evicted` | `failed`), `created_at`, `stored_at`, `deleted_at`
 - `folder_stats` tracks direct and recursive counts, logical bytes and stored file counts by pool, folder prefix and visibility. SQLite triggers update ancestor folders when files enter or leave a listing. A one-time migration builds the counters for existing catalogs. File pages use indexed key ranges and folder depth. Substring searches count matches within the requested prefix.
 - `file_fragments` has `id`, `file_id`, `fragment_index`, `volume_tag`, `tape_file_number`, `fragment_offset`, `size_bytes`, `compressed_size_bytes`, `fragment_sha256` and `created_at`. The pair `(file_id, fragment_offset)` is unique.
 - `tasks`: `id`, `type` (`archive` | `restore` | `scan_tape` | `reorganize_pool` | `load_tape` | `unload_tape` | `sync_hardware`), `pool_id`, `pool_name`, `file_id`, `object_key`, `target_volume_tag`, `target_slot`, `status` (`queued` | `running` | `succeeded` | `failed` | `cancelled`), `stage` (including `waiting_hardware` while deferred on busy/not-ready hardware), `progress_bytes`, `total_bytes`, `speed_bps`, `drive_id`, `volume_tag`, `staging_path`, `download_expires_at`, `reorg_force`, `error_message`, `created_at`, `started_at`, `finished_at`, `updated_at`
@@ -159,7 +161,7 @@ Single connection (`SetMaxOpenConns(1)`), `PRAGMA journal_mode=WAL; synchronous=
 - `operation_logs`: `id`, `actor_id`, `actor_name`, `action`, `target_type`, `target_id`, `status`, `detail`, `created_at`
 - `api_keys`: `id`, `name`, `key_prefix`, `key_hash` (SHA-256, unique), `role` (`full_access` | `pool_scoped`), `last_used_at`, `created_at`
 - `api_key_permissions`: `api_key_id`, `pool_id`, `can_read`, `can_write`
-- `multipart_uploads`: `id`, `pool_id`, `object_key`, `content_type`, `created_at`, `updated_at`, `expires_at`
+- `multipart_uploads`: `id`, `pool_id`, `object_key`, `content_type`, `metadata`, `created_at`, `updated_at`, `expires_at`
 - `multipart_upload_parts`: `upload_id`, `part_number` (`1..10000`), `size_bytes`, `etag` (SHA-256 hex), `uploaded_at`
 
 ---
@@ -187,15 +189,16 @@ Errors return `{"error": {"code": "...", "message": "..."}}`. Auth uses `Authori
 
 ### Files & Async Tasks
 - `GET /api/v1/pools/{pool}/files?prefix=&delimiter=/&q=&include_deleted=false&limit=100&offset=0` -> `{prefix, folders: [{prefix, name, file_count, total_bytes}], files: FileRecord[], total}` [`can_read`]. Pagination and `total` apply to files only. Folders are returned separately on each page.
-- `POST /api/v1/pools/{pool}/files?key=<objectKey>&content_type=<mime>` (raw stream or `multipart/form-data` `file` + `key`) -> `202` `{task: Task, file: FileRecord}` [`can_write`]
+- `POST /api/v1/pools/{pool}/files?key=<objectKey>&content_type=<mime>` (raw stream with optional `X-Octopus-Metadata` JSON header, or `multipart/form-data` `file` + `key` + optional `metadata`) -> `202` `{task: Task, file: FileRecord}` [`can_write`]
 - `POST /api/v1/pools/{pool}/files/batch-delete` -> `{file_ids?: string[], prefixes?: string[]}` -> `200` `{deleted_count}` (atomic soft delete of explicit file IDs and/or folder prefixes) [`can_write`]
 - `GET /api/v1/pools/{pool}/uploads` -> `{uploads: MultipartUpload[]}` (active multipart uploads) [`can_write`]
-- `POST /api/v1/pools/{pool}/uploads` -> `{object_key, content_type?}` -> `201` `MultipartUpload` [`can_write`]
+- `POST /api/v1/pools/{pool}/uploads` -> `{object_key, content_type?, metadata?}` -> `201` `MultipartUpload` [`can_write`]
 - `GET /api/v1/pools/{pool}/uploads/{uploadId}` -> `{upload: MultipartUpload, parts: MultipartPart[]}` [`can_write`]
 - `PUT /api/v1/pools/{pool}/uploads/{uploadId}/parts/{partNumber}` (raw part stream, optional `X-Content-SHA256`) -> `200` `MultipartPart` + `ETag` header [`can_write`]
-- `POST /api/v1/pools/{pool}/uploads/{uploadId}/complete` -> `{parts: [{part_number, etag}]}` -> `202` `{task: Task, file: FileRecord}` (zero-copy staged parts handoff; full-file SHA-256 computed in background archive task) [`can_write`]
+- `POST /api/v1/pools/{pool}/uploads/{uploadId}/complete` -> `{parts: [{part_number, etag}], metadata?}` -> `202` `{task: Task, file: FileRecord}` (zero-copy staged parts handoff; optional `metadata` replaces initial upload metadata; full-file SHA-256 computed in background archive task) [`can_write`]
 - `DELETE /api/v1/pools/{pool}/uploads/{uploadId}` -> `204` (abort and delete staged parts) [`can_write`]
-- `GET /api/v1/pools/{pool}/files/{fileId}` -> `FileRecord` (`size_bytes`, `stored_size_bytes`, `compression`, `compression_measured`, `available`, `unavailable_reason`, `missing_volumes`, `fragment_count`, `volume_tags`, `fragments`) [`can_read`]
+- `GET /api/v1/pools/{pool}/files/{fileId}` -> `FileRecord` (`size_bytes`, `stored_size_bytes`, `metadata`, `compression`, `compression_measured`, `available`, `unavailable_reason`, `missing_volumes`, `fragment_count`, `volume_tags`, `fragments`) [`can_read`]
+- `PATCH /api/v1/pools/{pool}/files/{fileId}` -> `{metadata}` -> `200` `FileRecord` (updates cached SQLite metadata on active files) [`can_write`]
 - `DELETE /api/v1/pools/{pool}/files/{fileId}` -> `204` (soft delete) [`can_write`]
 - `POST /api/v1/pools/{pool}/folders/delete` -> `{prefix}` -> `{deleted_count}` (soft delete under prefix) [`can_write`]
 - `POST /api/v1/pools/{pool}/files/{fileId}/restore` -> `202` `{task: Task}` (`409` when `available` is false) [`can_read`]

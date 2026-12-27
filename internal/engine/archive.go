@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -45,7 +46,7 @@ func (e *Engine) StageUpload(ctx context.Context, body io.Reader) (*StagedUpload
 // CommitArchive registers a previously staged upload in the catalog, moves it
 // to its permanent staging name, and queues an archive task. Ownership of
 // staged transfers to CommitArchive on success.
-func (e *Engine) CommitArchive(ctx context.Context, poolID, objectKey, contentType string, staged *StagedUpload) (store.Task, store.FileRecord, error) {
+func (e *Engine) CommitArchive(ctx context.Context, poolID, objectKey, contentType string, metadata json.RawMessage, staged *StagedUpload) (store.Task, store.FileRecord, error) {
 	pool, err := e.store.GetPool(ctx, poolID)
 	if err != nil {
 		return store.Task{}, store.FileRecord{}, err
@@ -56,7 +57,7 @@ func (e *Engine) CommitArchive(ctx context.Context, poolID, objectKey, contentTy
 	}
 	return e.enqueueStagedArchive(ctx, store.FileRecord{
 		PoolID: pool.ID, ObjectKey: key, SizeBytes: staged.sizeBytes, SHA256: staged.sha256,
-		ContentType: contentType, Compression: pool.Compression,
+		ContentType: contentType, Metadata: metadata, Compression: pool.Compression,
 	}, staged.path, ".bin", func(string) {
 		staged.path = "" // ownership moved to dest
 	})
@@ -115,7 +116,7 @@ func (e *Engine) SubmitArchive(ctx context.Context, poolID, objectKey, contentTy
 		return store.Task{}, store.FileRecord{}, err
 	}
 	defer staged.Discard()
-	return e.CommitArchive(ctx, pool.ID, key, contentType, staged)
+	return e.CommitArchive(ctx, pool.ID, key, contentType, nil, staged)
 }
 
 // abandonArchive marks the file failed and removes its staged upload.
@@ -312,6 +313,6 @@ func fragmentHeader(poolName string, f store.FileRecord) tape.FragmentHeader {
 	return tape.FragmentHeader{
 		PoolName: poolName, FileID: f.ID, ObjectKey: f.ObjectKey, ContentType: f.ContentType,
 		TotalFileSize: f.SizeBytes, FileSHA256: f.SHA256, Compression: f.Compression,
-		CreatedAt: f.CreatedAt.UTC(),
+		CreatedAt: f.CreatedAt.UTC(), Metadata: f.Metadata,
 	}
 }
