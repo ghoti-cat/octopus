@@ -75,9 +75,9 @@ export function OperationLogsPage() {
       <FeedbackAlert error={error} onClearError={clearError} />
 
       <Stack
-        direction="row"
-        spacing={2}
-        alignItems="center"
+        direction={{ xs: 'column', sm: 'row' }}
+        spacing={{ xs: 1.5, sm: 2 }}
+        alignItems={{ xs: 'stretch', sm: 'center' }}
         sx={{ mb: 2, flexWrap: 'wrap' }}
         useFlexGap
       >
@@ -86,9 +86,16 @@ export function OperationLogsPage() {
           ariaLabel={t('logs.searchAria')}
           value={query}
           onChange={setQuery}
-          sx={{ minWidth: 310 }}
+          sx={{
+            minWidth: { xs: 0, sm: 310 },
+            width: { xs: '100%', sm: 'auto' },
+            flex: { sm: '0 1 310px' },
+          }}
         />
-        <FormControl size="small" sx={{ minWidth: 160 }}>
+        <FormControl
+          size="small"
+          sx={{ minWidth: { xs: 0, sm: 160 }, width: { xs: '100%', sm: 'auto' } }}
+        >
           <InputLabel>{t('logs.filterStatus')}</InputLabel>
           <Select
             label={t('logs.filterStatus')}
@@ -115,9 +122,9 @@ export function OperationLogsPage() {
             <TableCell>{t('logs.col.time')}</TableCell>
             <TableCell>{t('logs.col.actor')}</TableCell>
             <TableCell>{t('logs.col.action')}</TableCell>
-            <TableCell>{t('logs.col.target')}</TableCell>
+            <TableCell sx={{ minWidth: 160 }}>{t('logs.col.target')}</TableCell>
             <TableCell>{t('logs.col.status')}</TableCell>
-            <TableCell>{t('logs.col.detail')}</TableCell>
+            <TableCell sx={{ minWidth: 200 }}>{t('logs.col.detail')}</TableCell>
           </>
         }
       >
@@ -161,7 +168,7 @@ export function OperationLogsPage() {
                   {formatLogAction(t, entry.action)}
                 </Box>
               </TableCell>
-              <TableCell sx={{ maxWidth: 280 }}>
+              <TableCell sx={{ minWidth: 160, maxWidth: 280 }}>
                 {renderTarget(entry.target_type, entry.target_id)}
               </TableCell>
               <TableCell sx={{ whiteSpace: 'nowrap' }}>
@@ -170,7 +177,7 @@ export function OperationLogsPage() {
                   label={formatLogStatus(entry.status)}
                 />
               </TableCell>
-              <TableCell sx={{ maxWidth: 320 }}>
+              <TableCell sx={{ minWidth: 200, maxWidth: 320 }}>
                 {entry.detail ? (
                   <Tooltip title={entry.detail}>
                     <Typography

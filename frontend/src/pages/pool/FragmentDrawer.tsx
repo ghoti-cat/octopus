@@ -68,7 +68,16 @@ export function FragmentDrawer({ poolName, fileId, onClose }: FragmentDrawerProp
       anchor="right"
       open={Boolean(fileId)}
       onClose={onClose}
-      PaperProps={{ sx: { width: { xs: '100%', sm: 620 }, p: 3 } }}
+      slotProps={{
+        paper: {
+          sx: {
+            width: { xs: '100%', sm: 620 },
+            maxWidth: '100vw',
+            p: { xs: 2, sm: 3 },
+            pb: { xs: 'calc(16px + env(safe-area-inset-bottom, 0px))', sm: 3 },
+          },
+        },
+      }}
     >
       <Stack direction="row" justifyContent="space-between" alignItems="center" sx={{ mb: 2 }}>
         <Typography variant="h6">{t('fragments.title')}</Typography>

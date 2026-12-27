@@ -6,6 +6,7 @@ import Stack from '@mui/material/Stack';
 import Table from '@mui/material/Table';
 import TableBody from '@mui/material/TableBody';
 import TableCell from '@mui/material/TableCell';
+import TableContainer from '@mui/material/TableContainer';
 import TableHead from '@mui/material/TableHead';
 import TableRow from '@mui/material/TableRow';
 import TextField from '@mui/material/TextField';
@@ -139,51 +140,72 @@ export function CreateApiKeyDialog({ open, pools, onClose, onCreated }: CreateAp
             <Typography variant="subtitle2" sx={{ mb: 1 }}>
               {t('keys.form.poolMatrix')}
             </Typography>
-            <Table size="small">
-              <TableHead>
-                <TableRow>
-                  <TableCell>{t('pools.col.name')}</TableCell>
-                  <TableCell>{t('keys.form.read')}</TableCell>
-                  <TableCell>{t('keys.form.write')}</TableCell>
-                </TableRow>
-              </TableHead>
-              <TableBody>
-                {pools.map((pool) => {
-                  const draft = matrix[pool.id] ?? { can_read: false, can_write: false };
-                  return (
-                    <TableRow key={pool.id}>
-                      <TableCell>{pool.name}</TableCell>
-                      <TableCell>
-                        <Checkbox
-                          size="small"
-                          checked={draft.can_read}
-                          inputProps={{
-                            'aria-label': t('keys.form.poolPermAria', {
-                              pool: pool.name,
-                              perm: t('keys.form.read'),
-                            }),
+            <TableContainer
+              sx={{
+                overflowX: 'auto',
+                border: 1,
+                borderColor: 'divider',
+                borderRadius: 1,
+              }}
+            >
+              <Table size="small">
+                <TableHead>
+                  <TableRow>
+                    <TableCell sx={{ px: { xs: 1.25, sm: 2 } }}>{t('pools.col.name')}</TableCell>
+                    <TableCell align="center" sx={{ whiteSpace: 'nowrap', px: { xs: 1, sm: 2 } }}>
+                      {t('keys.form.read')}
+                    </TableCell>
+                    <TableCell align="center" sx={{ whiteSpace: 'nowrap', px: { xs: 1, sm: 2 } }}>
+                      {t('keys.form.write')}
+                    </TableCell>
+                  </TableRow>
+                </TableHead>
+                <TableBody>
+                  {pools.map((pool) => {
+                    const draft = matrix[pool.id] ?? { can_read: false, can_write: false };
+                    return (
+                      <TableRow key={pool.id}>
+                        <TableCell
+                          sx={{
+                            minWidth: 110,
+                            px: { xs: 1.25, sm: 2 },
+                            overflowWrap: 'anywhere',
                           }}
-                          onChange={(e) => setPoolFlag(pool.id, 'can_read', e.target.checked)}
-                        />
-                      </TableCell>
-                      <TableCell>
-                        <Checkbox
-                          size="small"
-                          checked={draft.can_write}
-                          inputProps={{
-                            'aria-label': t('keys.form.poolPermAria', {
-                              pool: pool.name,
-                              perm: t('keys.form.write'),
-                            }),
-                          }}
-                          onChange={(e) => setPoolFlag(pool.id, 'can_write', e.target.checked)}
-                        />
-                      </TableCell>
-                    </TableRow>
-                  );
-                })}
-              </TableBody>
-            </Table>
+                        >
+                          {pool.name}
+                        </TableCell>
+                        <TableCell align="center" sx={{ px: { xs: 1, sm: 2 } }}>
+                          <Checkbox
+                            size="small"
+                            checked={draft.can_read}
+                            inputProps={{
+                              'aria-label': t('keys.form.poolPermAria', {
+                                pool: pool.name,
+                                perm: t('keys.form.read'),
+                              }),
+                            }}
+                            onChange={(e) => setPoolFlag(pool.id, 'can_read', e.target.checked)}
+                          />
+                        </TableCell>
+                        <TableCell align="center" sx={{ px: { xs: 1, sm: 2 } }}>
+                          <Checkbox
+                            size="small"
+                            checked={draft.can_write}
+                            inputProps={{
+                              'aria-label': t('keys.form.poolPermAria', {
+                                pool: pool.name,
+                                perm: t('keys.form.write'),
+                              }),
+                            }}
+                            onChange={(e) => setPoolFlag(pool.id, 'can_write', e.target.checked)}
+                          />
+                        </TableCell>
+                      </TableRow>
+                    );
+                  })}
+                </TableBody>
+              </Table>
+            </TableContainer>
             {!hasSelectedPermission && (
               <Typography
                 variant="caption"

@@ -102,8 +102,8 @@ export function PoolsPage() {
         emptyMessage={isFullAccess ? t('overview.noPools') : t('pools.empty')}
         head={
           <>
-            <TableCell>{t('pools.col.name')}</TableCell>
-            <TableCell>{t('pools.col.policies')}</TableCell>
+            <TableCell sx={{ minWidth: 180 }}>{t('pools.col.name')}</TableCell>
+            <TableCell sx={{ minWidth: 120 }}>{t('pools.col.policies')}</TableCell>
             <TableCell align="right">{t('pools.col.tapes')}</TableCell>
             <TableCell align="right">{t('pools.col.files')}</TableCell>
             <TableCell sx={{ minWidth: 250 }}>{t('pools.col.capacity')}</TableCell>
@@ -113,12 +113,12 @@ export function PoolsPage() {
       >
         {pools.map((pool) => (
           <TableRow key={pool.id} hover>
-            <TableCell sx={{ maxWidth: 280 }}>
+            <TableCell sx={{ minWidth: 180, maxWidth: 300 }}>
               <Link
                 component={RouterLink}
                 to={`/pools/${encodeURIComponent(pool.name)}`}
                 underline="hover"
-                sx={{ fontWeight: 700, overflowWrap: 'anywhere' }}
+                sx={{ fontWeight: 700, overflowWrap: 'break-word' }}
               >
                 {pool.name}
               </Link>
@@ -127,7 +127,7 @@ export function PoolsPage() {
                   variant="caption"
                   color="text.secondary"
                   display="block"
-                  sx={{ overflowWrap: 'anywhere' }}
+                  sx={{ overflowWrap: 'break-word' }}
                 >
                   {pool.description}
                 </Typography>

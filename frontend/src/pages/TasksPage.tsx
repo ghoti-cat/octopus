@@ -110,9 +110,9 @@ export function TasksPage() {
       />
 
       <Stack
-        direction="row"
-        spacing={2}
-        alignItems="center"
+        direction={{ xs: 'column', sm: 'row' }}
+        spacing={{ xs: 1.5, sm: 2 }}
+        alignItems={{ xs: 'stretch', sm: 'center' }}
         sx={{ mb: 2, flexWrap: 'wrap' }}
         useFlexGap
       >
@@ -122,43 +122,56 @@ export function TasksPage() {
           value={view}
           onChange={handleViewChange}
           aria-label={t('tasks.title')}
-          sx={{ '& .MuiToggleButton-root': { height: 36, py: 0 } }}
+          sx={{
+            alignSelf: { xs: 'flex-start', sm: 'center' },
+            maxWidth: '100%',
+            overflowX: 'auto',
+            '& .MuiToggleButton-root': { height: 36, py: 0, whiteSpace: 'nowrap' },
+          }}
         >
           <ToggleButton value="active">{t('tasks.viewActive')}</ToggleButton>
           <ToggleButton value="history">{t('tasks.viewHistory')}</ToggleButton>
         </ToggleButtonGroup>
 
-        <FormControl size="small" sx={{ minWidth: 170 }}>
-          <InputLabel>{t('tasks.filterType')}</InputLabel>
-          <Select
-            label={t('tasks.filterType')}
-            value={typeFilter}
-            onChange={(e) => setTypeFilter(e.target.value)}
+        <Stack direction="row" spacing={1.5} sx={{ width: { xs: '100%', sm: 'auto' } }}>
+          <FormControl
+            size="small"
+            sx={{ minWidth: { xs: 0, sm: 170 }, flex: { xs: 1, sm: '0 0 auto' } }}
           >
-            <MenuItem value="">{t('common.all')}</MenuItem>
-            {TASK_TYPES.map((tp) => (
-              <MenuItem key={tp} value={tp}>
-                {t(`taskType.${tp}`)}
-              </MenuItem>
-            ))}
-          </Select>
-        </FormControl>
+            <InputLabel>{t('tasks.filterType')}</InputLabel>
+            <Select
+              label={t('tasks.filterType')}
+              value={typeFilter}
+              onChange={(e) => setTypeFilter(e.target.value)}
+            >
+              <MenuItem value="">{t('common.all')}</MenuItem>
+              {TASK_TYPES.map((tp) => (
+                <MenuItem key={tp} value={tp}>
+                  {t(`taskType.${tp}`)}
+                </MenuItem>
+              ))}
+            </Select>
+          </FormControl>
 
-        <FormControl size="small" sx={{ minWidth: 170 }}>
-          <InputLabel>{t('tasks.filterStatus')}</InputLabel>
-          <Select
-            label={t('tasks.filterStatus')}
-            value={effectiveStatusFilter}
-            onChange={(e) => setStatusFilter(e.target.value)}
+          <FormControl
+            size="small"
+            sx={{ minWidth: { xs: 0, sm: 170 }, flex: { xs: 1, sm: '0 0 auto' } }}
           >
-            <MenuItem value="">{t('common.all')}</MenuItem>
-            {availableStatuses.map((st) => (
-              <MenuItem key={st} value={st}>
-                {t(`status.task.${st}`)}
-              </MenuItem>
-            ))}
-          </Select>
-        </FormControl>
+            <InputLabel>{t('tasks.filterStatus')}</InputLabel>
+            <Select
+              label={t('tasks.filterStatus')}
+              value={effectiveStatusFilter}
+              onChange={(e) => setStatusFilter(e.target.value)}
+            >
+              <MenuItem value="">{t('common.all')}</MenuItem>
+              {availableStatuses.map((st) => (
+                <MenuItem key={st} value={st}>
+                  {t(`status.task.${st}`)}
+                </MenuItem>
+              ))}
+            </Select>
+          </FormControl>
+        </Stack>
       </Stack>
 
       <TasksTable

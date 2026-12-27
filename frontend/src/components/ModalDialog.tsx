@@ -52,7 +52,7 @@ export function ModalDialog({
         )}
         {children}
       </DialogContent>
-      <DialogActions>
+      <DialogActions sx={{ flexWrap: 'wrap', gap: 1 }}>
         {actions ?? (
           <>
             <Button onClick={onClose} disabled={busy}>
@@ -77,8 +77,22 @@ export function ModalDialog({
   );
 
   return (
-    <Dialog open={open} onClose={busy ? undefined : onClose} maxWidth={maxWidth} fullWidth>
-      <DialogTitle>{title}</DialogTitle>
+    <Dialog
+      open={open}
+      onClose={busy ? undefined : onClose}
+      maxWidth={maxWidth}
+      fullWidth
+      slotProps={{
+        paper: {
+          sx: {
+            m: { xs: 1.5, sm: 4 },
+            width: { xs: 'calc(100% - 24px)', sm: 'calc(100% - 64px)' },
+            maxHeight: 'calc(100dvh - 32px)',
+          },
+        },
+      }}
+    >
+      <DialogTitle sx={{ overflowWrap: 'anywhere' }}>{title}</DialogTitle>
       {onSubmit ? <form onSubmit={onSubmit}>{body}</form> : body}
     </Dialog>
   );

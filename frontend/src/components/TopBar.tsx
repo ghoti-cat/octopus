@@ -11,11 +11,17 @@ import { ThemeLangControls } from './ThemeLangControls';
 // Align desktop brand logo consistently across LoginPage and AppShell.
 export const SIDEBAR_BRAND_INSET = '20px';
 
-export function BrandHeader({ compact = false }: { compact?: boolean }) {
+export function BrandHeader({
+  compact = false,
+  hideTitleOnUltraNarrow = false,
+}: {
+  compact?: boolean;
+  hideTitleOnUltraNarrow?: boolean;
+}) {
   const { t } = useI18n();
   const iconSize = compact ? 22 : 24;
   return (
-    <Stack direction="row" spacing={1} alignItems="center">
+    <Stack direction="row" spacing={1} alignItems="center" sx={{ minWidth: 0 }}>
       <Box
         component="img"
         src="/favicon.svg"
@@ -25,7 +31,17 @@ export function BrandHeader({ compact = false }: { compact?: boolean }) {
       <Typography
         variant={compact ? 'subtitle1' : 'h6'}
         color="text.primary"
-        sx={{ fontWeight: 700, letterSpacing: '-0.025em', lineHeight: 1 }}
+        noWrap
+        sx={{
+          fontWeight: 700,
+          letterSpacing: '-0.025em',
+          lineHeight: 1,
+          ...(hideTitleOnUltraNarrow && {
+            '@media (max-width: 359px)': {
+              display: 'none',
+            },
+          }),
+        }}
       >
         {t('app.name')}
       </Typography>
@@ -56,18 +72,30 @@ export function TopBar({ leading, trailing }: TopBarProps) {
         sx={{
           height: 52,
           minHeight: 52,
-          pl: { xs: leading ? 1.5 : 2, md: SIDEBAR_BRAND_INSET },
-          pr: { xs: 1.5, md: 2.5 },
+          pl: { xs: leading ? 1 : 1.5, sm: leading ? 1.5 : 2, md: SIDEBAR_BRAND_INSET },
+          pr: { xs: 1, sm: 1.5, md: 2.5 },
           justifyContent: 'space-between',
-          gap: 1.5,
+          gap: { xs: 0.75, sm: 1.5 },
+          minWidth: 0,
         }}
       >
-        <Stack direction="row" spacing={1} useFlexGap alignItems="center">
+        <Stack
+          direction="row"
+          spacing={{ xs: 0.75, sm: 1 }}
+          useFlexGap
+          alignItems="center"
+          sx={{ minWidth: 0 }}
+        >
           {leading}
-          <BrandHeader />
+          <BrandHeader hideTitleOnUltraNarrow={Boolean(leading)} />
         </Stack>
 
-        <Stack direction="row" spacing={1} alignItems="center">
+        <Stack
+          direction="row"
+          spacing={{ xs: 0.5, sm: 1 }}
+          alignItems="center"
+          sx={{ flexShrink: 0 }}
+        >
           <ThemeLangControls />
           {trailing}
         </Stack>

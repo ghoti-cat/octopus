@@ -52,8 +52,8 @@ export function TasksTable({
       head={
         <>
           <TableCell>{t('tasks.col.type')}</TableCell>
-          <TableCell>{t('tasks.col.target')}</TableCell>
-          <TableCell>{t('common.status')}</TableCell>
+          <TableCell sx={{ minWidth: 180 }}>{t('tasks.col.target')}</TableCell>
+          <TableCell sx={{ minWidth: 120 }}>{t('common.status')}</TableCell>
           <TableCell>{t('tasks.col.stage')}</TableCell>
           <TableCell>{t('tasks.col.progress')}</TableCell>
           <TableCell align="right">{t('tasks.col.speed')}</TableCell>
@@ -72,7 +72,7 @@ export function TasksTable({
             <TableCell sx={{ whiteSpace: 'nowrap' }}>
               <TaskTypeChip type={task.type} />
             </TableCell>
-            <TableCell sx={{ maxWidth: 180 }}>
+            <TableCell sx={{ minWidth: 180, maxWidth: 260 }}>
               <Stack spacing={0.5} alignItems="flex-start" sx={{ minWidth: 0 }}>
                 {!task.object_key && task.target_volume_tag ? (
                   <VolumeTagBadge prefix="SN:" value={task.target_volume_tag} />
@@ -88,12 +88,17 @@ export function TasksTable({
                 )}
               </Stack>
             </TableCell>
-            <TableCell sx={{ whiteSpace: 'nowrap' }}>
-              <Stack spacing={0.5} alignItems="flex-start">
+            <TableCell sx={{ whiteSpace: 'nowrap', minWidth: 120 }}>
+              <Stack spacing={0.5} alignItems="flex-start" sx={{ minWidth: 0, maxWidth: 220 }}>
                 <TaskStatusChip status={task.status} />
                 {!compact && task.error_message && (
                   <Tooltip title={task.error_message}>
-                    <Typography variant="caption" color="error" noWrap sx={{ maxWidth: 200 }}>
+                    <Typography
+                      variant="caption"
+                      color="error"
+                      noWrap
+                      sx={{ maxWidth: '100%', display: 'block' }}
+                    >
                       {task.error_message}
                     </Typography>
                   </Tooltip>

@@ -309,6 +309,19 @@ export function PoolFileBrowser({ poolName, onChanged, onNotify }: PoolFileBrows
         labelDisplayedRows={({ from, to, count }) => t('files.range', { from, to, count })}
         getItemAriaLabel={(type) => t(`files.page.${type}`)}
         sx={{
+          '& .MuiTablePagination-toolbar': {
+            flexWrap: 'wrap',
+            justifyContent: 'flex-end',
+            gap: 0.5,
+            px: { xs: 1, sm: 2 },
+            minHeight: 44,
+          },
+          '& .MuiTablePagination-spacer': {
+            display: { xs: 'none', sm: 'block' },
+          },
+          '& .MuiTablePagination-actions': {
+            ml: { xs: 0.5, sm: 2.5 },
+          },
           '& .MuiTablePagination-displayedRows': {
             fontVariantNumeric: 'tabular-nums',
           },
@@ -334,7 +347,14 @@ export function PoolFileBrowser({ poolName, onChanged, onNotify }: PoolFileBrows
       >
         <Breadcrumbs
           aria-label={t('files.breadcrumbsAria')}
-          sx={{ lineHeight: 1.4, fontFamily: MONO_FONT_FAMILY, fontSize: '0.8125rem' }}
+          sx={{
+            minWidth: 0,
+            lineHeight: 1.4,
+            fontFamily: MONO_FONT_FAMILY,
+            fontSize: '0.8125rem',
+            '& .MuiBreadcrumbs-ol': { minWidth: 0 },
+            '& .MuiBreadcrumbs-li': { minWidth: 0, overflowWrap: 'anywhere' },
+          }}
         >
           <Link
             component="button"
@@ -427,7 +447,14 @@ export function PoolFileBrowser({ poolName, onChanged, onNotify }: PoolFileBrows
           sx={{ p: 1.5, mb: 2, borderColor: 'info.main', borderRadius: '6px' }}
         >
           <Stack spacing={1}>
-            <Stack direction="row" justifyContent="space-between" alignItems="center" spacing={1}>
+            <Stack
+              direction="row"
+              justifyContent="space-between"
+              alignItems="center"
+              spacing={1}
+              flexWrap="wrap"
+              useFlexGap
+            >
               <Typography
                 variant="body2"
                 fontWeight={600}

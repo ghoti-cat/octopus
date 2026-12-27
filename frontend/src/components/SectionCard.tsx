@@ -55,9 +55,16 @@ export function SectionCard({ title, count, action, children }: SectionCardProps
           pb: 1.25,
           borderBottom: 1,
           borderColor: 'divider',
+          flexWrap: 'wrap',
+          rowGap: 1,
+          columnGap: 1.5,
+          '& .MuiCardHeader-content': {
+            minWidth: 0,
+          },
           '& .MuiCardHeader-action': {
             m: 0,
             alignSelf: 'center',
+            flexShrink: 0,
           },
         }}
       />

@@ -111,4 +111,14 @@ describe('i18n and theme mode providers', () => {
     expect(screen.getByText('Delete File "pve/vm-101.vma.zst"?')).toBeInTheDocument();
     expect(screen.getByText('Soft-delete removes the file.')).toBeInTheDocument();
   });
+
+  it('keeps language toggle buttons single-line (nowrap) for narrow mobile viewports', () => {
+    vi.spyOn(window.navigator, 'language', 'get').mockReturnValue('zh-CN');
+    renderProbe();
+
+    const zhBtn = screen.getByRole('button', { name: zhMessages['lang.zh'] });
+    const enBtn = screen.getByRole('button', { name: zhMessages['lang.en'] });
+    expect(window.getComputedStyle(zhBtn).whiteSpace).toBe('nowrap');
+    expect(window.getComputedStyle(enBtn).whiteSpace).toBe('nowrap');
+  });
 });

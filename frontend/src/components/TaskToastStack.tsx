@@ -217,7 +217,7 @@ function TaskToastCard({
           </Typography>
         )}
 
-        <Stack direction="row" justifyContent="flex-end" spacing={0.75}>
+        <Stack direction="row" justifyContent="flex-end" spacing={0.75} flexWrap="wrap" useFlexGap>
           {task.download_ready && (
             <Button
               size="small"
@@ -298,11 +298,11 @@ export function TaskToastStack() {
       sx={(theme) => ({
         position: 'fixed',
         right: { xs: 12, sm: 20 },
-        bottom: { xs: 12, sm: 20 },
+        bottom: { xs: 'calc(12px + env(safe-area-inset-bottom, 0px))', sm: 20 },
         zIndex: theme.zIndex.modal,
         width: 348,
         maxWidth: 'calc(100vw - 24px)',
-        maxHeight: '72vh',
+        maxHeight: '72dvh',
         display: 'flex',
         flexDirection: 'column',
         gap: 1,

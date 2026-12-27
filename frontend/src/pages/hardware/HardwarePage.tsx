@@ -107,11 +107,22 @@ function LibraryChassisHeader({ hw, summary }: { hw: HardwareResponse; summary: 
         {metrics.map((m, idx) => (
           <Box
             key={m.label}
-            sx={{
-              p: 1.75,
-              borderColor: 'divider',
-              borderBottom: { xs: idx < 3 ? 1 : 0, lg: 0 },
-              borderRight: { lg: idx < 3 ? 1 : 0 },
+            sx={(theme) => {
+              const border = `1px solid ${theme.palette.divider}`;
+              return {
+                p: 1.75,
+                minWidth: 0,
+                borderBottom: {
+                  xs: idx < 3 ? border : 'none',
+                  sm: idx < 2 ? border : 'none',
+                  lg: 'none',
+                },
+                borderRight: {
+                  xs: 'none',
+                  sm: idx % 2 === 0 ? border : 'none',
+                  lg: idx < 3 ? border : 'none',
+                },
+              };
             }}
           >
             <Typography
@@ -378,34 +389,43 @@ export function HardwarePage() {
               spacing={1.5}
               sx={{ mb: 2 }}
             >
-              <ToggleButtonGroup
-                size="small"
-                exclusive
-                value={slotFilter}
-                onChange={(_, next: SlotStatusFilter | null) => {
-                  if (next) setSlotFilter(next);
-                }}
-                aria-label={t('hardware.slotsTitle')}
+              <Box
                 sx={{
-                  flexWrap: 'wrap',
-                  '& .MuiToggleButton-root': {
-                    height: 32,
-                    px: 1.25,
-                    fontVariantNumeric: 'tabular-nums',
-                  },
+                  maxWidth: '100%',
+                  overflowX: 'auto',
+                  alignSelf: { xs: 'flex-start', md: 'center' },
                 }}
               >
-                <ToggleButton value="all">{`${t('common.all')} (${hw.slots.length})`}</ToggleButton>
-                <ToggleButton value="occupied">
-                  {`${t('hardware.filter.occupied')} (${summary.occupiedSlots})`}
-                </ToggleButton>
-                <ToggleButton value="empty">
-                  {`${t('hardware.filter.empty')} (${summary.emptySlots})`}
-                </ToggleButton>
-                <ToggleButton value="unsupported">
-                  {`${t('hardware.filter.unsupported')} (${summary.unsupportedSlots})`}
-                </ToggleButton>
-              </ToggleButtonGroup>
+                <ToggleButtonGroup
+                  size="small"
+                  exclusive
+                  value={slotFilter}
+                  onChange={(_, next: SlotStatusFilter | null) => {
+                    if (next) setSlotFilter(next);
+                  }}
+                  aria-label={t('hardware.slotsTitle')}
+                  sx={{
+                    flexWrap: 'nowrap',
+                    '& .MuiToggleButton-root': {
+                      height: 32,
+                      px: 1.25,
+                      whiteSpace: 'nowrap',
+                      fontVariantNumeric: 'tabular-nums',
+                    },
+                  }}
+                >
+                  <ToggleButton value="all">{`${t('common.all')} (${hw.slots.length})`}</ToggleButton>
+                  <ToggleButton value="occupied">
+                    {`${t('hardware.filter.occupied')} (${summary.occupiedSlots})`}
+                  </ToggleButton>
+                  <ToggleButton value="empty">
+                    {`${t('hardware.filter.empty')} (${summary.emptySlots})`}
+                  </ToggleButton>
+                  <ToggleButton value="unsupported">
+                    {`${t('hardware.filter.unsupported')} (${summary.unsupportedSlots})`}
+                  </ToggleButton>
+                </ToggleButtonGroup>
+              </Box>
 
               <SearchTextField
                 placeholder={t('hardware.filter.searchPlaceholder')}

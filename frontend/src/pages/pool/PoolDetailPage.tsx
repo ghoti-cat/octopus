@@ -39,27 +39,36 @@ function TelemetryCell({
   sublabel,
   accentTone,
   action,
-  hasRightBorder,
+  index,
 }: {
   label: string;
   value: string;
   sublabel?: string;
   accentTone?: 'warning' | 'info';
   action?: ReactNode;
-  hasRightBorder?: boolean;
+  index: number;
 }) {
   return (
     <Box
-      sx={{
-        p: 1.75,
-        minWidth: 0,
-        borderColor: 'divider',
-        borderBottom: { xs: 1, lg: 0 },
-        borderRight: { lg: hasRightBorder ? 1 : 0 },
-        display: 'flex',
-        flexDirection: 'column',
-        justifyContent: 'space-between',
-        gap: 0.5,
+      sx={(theme) => {
+        const border = `1px solid ${theme.palette.divider}`;
+        return {
+          p: 1.75,
+          minWidth: 0,
+          borderBottom: {
+            xs: index < 3 ? border : 'none',
+            sm: index < 2 ? border : 'none',
+            lg: 'none',
+          },
+          borderRight: {
+            xs: 'none',
+            sm: index % 2 === 0 ? border : 'none',
+            lg: index < 3 ? border : 'none',
+          },
+          display: 'flex',
+          flexDirection: 'column',
+          gap: 0.5,
+        };
       }}
     >
       <Typography
@@ -134,12 +143,13 @@ function PoolTelemetryStrip({
         }}
       >
         <TelemetryCell
+          index={0}
           label={t('poolDetail.metric.capacity')}
           value={formatBytes(pool.total_capacity_bytes)}
           sublabel={t('poolDetail.metric.utilized', { pct })}
-          hasRightBorder
         />
         <TelemetryCell
+          index={1}
           label={t('poolDetail.metric.liveData')}
           value={formatBytes(pool.live_bytes)}
           sublabel={
@@ -151,9 +161,9 @@ function PoolTelemetryStrip({
               : undefined
           }
           accentTone="info"
-          hasRightBorder
         />
         <TelemetryCell
+          index={2}
           label={t('poolDetail.metric.reclaimable')}
           value={formatBytes(pool.dead_bytes)}
           accentTone={pool.dead_bytes > 0 ? 'warning' : undefined}
@@ -171,9 +181,9 @@ function PoolTelemetryStrip({
               </Button>
             ) : undefined
           }
-          hasRightBorder
         />
         <TelemetryCell
+          index={3}
           label={t('poolDetail.metric.inventory')}
           value={t('pools.countsSummary', {
             tapes: pool.tape_count,

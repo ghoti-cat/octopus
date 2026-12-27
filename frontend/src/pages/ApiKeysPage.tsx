@@ -111,10 +111,10 @@ export function ApiKeysPage() {
         emptyMessage={t('keys.empty')}
         head={
           <>
-            <TableCell>{t('keys.col.name')}</TableCell>
+            <TableCell sx={{ minWidth: 150 }}>{t('keys.col.name')}</TableCell>
             <TableCell>{t('keys.col.prefix')}</TableCell>
             <TableCell>{t('keys.col.role')}</TableCell>
-            <TableCell>{t('keys.col.permissions')}</TableCell>
+            <TableCell sx={{ minWidth: 160 }}>{t('keys.col.permissions')}</TableCell>
             <TableCell>{t('keys.col.lastUsed')}</TableCell>
             <TableCell>{t('common.createdAt')}</TableCell>
             <TableCell align="right">{t('common.actions')}</TableCell>
@@ -123,7 +123,7 @@ export function ApiKeysPage() {
       >
         {keys.map((key) => (
           <TableRow key={key.id} hover>
-            <TableCell sx={{ fontWeight: 600 }}>
+            <TableCell sx={{ fontWeight: 600, minWidth: 150 }}>
               <Stack direction="row" spacing={0.75} alignItems="center" flexWrap="wrap" useFlexGap>
                 <span>{key.name}</span>
                 {key.id === me?.id && (

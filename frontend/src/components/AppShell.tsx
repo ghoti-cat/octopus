@@ -238,7 +238,8 @@ function SidebarNav({
         <Box
           sx={(theme) => ({
             px: 1.5,
-            py: 1.25,
+            pt: 1.25,
+            pb: 'calc(10px + env(safe-area-inset-bottom, 0px))',
             borderTop: 1,
             borderColor: 'divider',
             bgcolor: getOctopusSurfaces(theme).recessed,
@@ -288,7 +289,7 @@ export function AppShell({ children }: { children: ReactNode }) {
       sx={{
         display: 'flex',
         flexDirection: 'column',
-        minHeight: '100vh',
+        minHeight: '100dvh',
         bgcolor: 'background.default',
       }}
     >
@@ -335,7 +336,7 @@ export function AppShell({ children }: { children: ReactNode }) {
             flexShrink: 0,
           })}
         >
-          <Box sx={{ position: 'sticky', top: 52, height: 'calc(100vh - 52px)' }}>
+          <Box sx={{ position: 'sticky', top: 52, height: 'calc(100dvh - 52px)' }}>
             <SidebarNav />
           </Box>
         </Paper>
@@ -351,7 +352,9 @@ export function AppShell({ children }: { children: ReactNode }) {
         <Box
           component="main"
           sx={{
-            p: { xs: 2, md: 3 },
+            pt: { xs: 2, md: 3 },
+            px: { xs: 2, md: 3 },
+            pb: { xs: 'calc(16px + env(safe-area-inset-bottom, 0px))', md: 3 },
             flex: 1,
             minWidth: 0,
             maxWidth: 1480,
