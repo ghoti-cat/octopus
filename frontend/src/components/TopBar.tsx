@@ -64,16 +64,30 @@ export function TopBar({ leading, trailing }: TopBarProps) {
         borderBottom: 1,
         borderColor: 'divider',
         bgcolor: getOctopusSurfaces(theme).chrome,
+        flexShrink: 0,
+        pt: 'env(safe-area-inset-top, 0px)',
       })}
     >
       <Toolbar
         variant="dense"
         disableGutters
         sx={{
-          height: 52,
-          minHeight: 52,
-          pl: { xs: leading ? 1 : 1.5, sm: leading ? 1.5 : 2, md: SIDEBAR_BRAND_INSET },
-          pr: { xs: 1, sm: 1.5, md: 2.5 },
+          height: 56,
+          minHeight: 56,
+          pl: {
+            xs: leading
+              ? 'max(8px, env(safe-area-inset-left, 0px))'
+              : 'max(12px, env(safe-area-inset-left, 0px))',
+            sm: leading
+              ? 'max(12px, env(safe-area-inset-left, 0px))'
+              : 'max(16px, env(safe-area-inset-left, 0px))',
+            md: `max(${SIDEBAR_BRAND_INSET}, env(safe-area-inset-left, 0px))`,
+          },
+          pr: {
+            xs: 'max(8px, env(safe-area-inset-right, 0px))',
+            sm: 'max(12px, env(safe-area-inset-right, 0px))',
+            md: 'max(20px, env(safe-area-inset-right, 0px))',
+          },
           justifyContent: 'space-between',
           gap: { xs: 0.75, sm: 1.5 },
           minWidth: 0,

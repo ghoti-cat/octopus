@@ -46,6 +46,7 @@ const LOG_ACTION_KEYS: Record<string, TranslationKey> = {
   'pool.remove_tape': 'logAction.pool.remove_tape',
   'pool.reorganize': 'logAction.pool.reorganize',
   'file.upload': 'logAction.file.upload',
+  'file.update_metadata': 'logAction.file.update_metadata',
   'upload.abort': 'logAction.upload.abort',
   'file.restore': 'logAction.file.restore',
   'file.delete': 'logAction.file.delete',

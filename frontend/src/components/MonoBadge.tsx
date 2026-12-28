@@ -1,4 +1,3 @@
-import { useEffect, useRef, useState } from 'react';
 import { alpha } from '@mui/material/styles';
 import Box from '@mui/material/Box';
 import IconButton from '@mui/material/IconButton';
@@ -12,6 +11,7 @@ import {
   getOctopusSurfaces,
   type AccessibleTone,
 } from '../theme/palette';
+import { useCopyToClipboard } from '../utils/usePollingQuery';
 
 type BadgeTone = 'neutral' | AccessibleTone;
 
@@ -31,51 +31,30 @@ interface VolumeTagBadgeProps {
   cleaning?: boolean;
 }
 
-function useCopyFeedback(value: string) {
-  const [copied, setCopied] = useState(false);
-  const timerRef = useRef<number | null>(null);
-
-  useEffect(
-    () => () => {
-      if (timerRef.current !== null) {
-        window.clearTimeout(timerRef.current);
-      }
-    },
-    [],
-  );
-
-  const copy = () => {
-    const promise = navigator.clipboard?.writeText(value);
-    if (promise) {
-      promise.catch(() => undefined);
-    }
-    setCopied(true);
-    if (timerRef.current !== null) {
-      window.clearTimeout(timerRef.current);
-    }
-    timerRef.current = window.setTimeout(() => {
-      timerRef.current = null;
-      setCopied(false);
-    }, 1500);
-  };
-
-  return { copied, copy };
-}
-
-function CopyAdornmentButton({ copied, onCopy }: { copied: boolean; onCopy: () => void }) {
+function CopyAdornmentButton({ value }: { value: string }) {
   const { t } = useI18n();
+  const { copied, copy } = useCopyToClipboard();
   return (
     <Tooltip title={copied ? t('common.copied') : t('common.copy')}>
       <IconButton
         size="small"
-        onClick={onCopy}
+        onClick={() => copy(value)}
         aria-label={t('common.copy')}
-        sx={{ p: 0.2, ml: 0.25, flexShrink: 0 }}
+        sx={{
+          p: 0.2,
+          ml: 0.25,
+          flexShrink: 0,
+          '@media (pointer: coarse)': {
+            minWidth: 36,
+            minHeight: 36,
+            p: 1,
+          },
+        }}
       >
         {copied ? (
-          <CheckIcon sx={{ fontSize: 12.5 }} color="success" />
+          <CheckIcon sx={{ fontSize: 13 }} color="success" />
         ) : (
-          <ContentCopyIcon sx={{ fontSize: 12.5 }} />
+          <ContentCopyIcon sx={{ fontSize: 13 }} />
         )}
       </IconButton>
     </Tooltip>
@@ -115,8 +94,6 @@ export function MonoBadge({
   copyable = false,
   tone = 'neutral',
 }: MonoBadgeProps) {
-  const { copied, copy } = useCopyFeedback(value);
-
   return (
     <Box
       component="span"
@@ -153,7 +130,7 @@ export function MonoBadge({
         </Box>
       )}
       <span style={{ minWidth: 0 }}>{display ?? value}</span>
-      {copyable && <CopyAdornmentButton copied={copied} onCopy={copy} />}
+      {copyable && <CopyAdornmentButton value={value} />}
     </Box>
   );
 }
@@ -169,7 +146,6 @@ export function VolumeTagBadge({
   tone = 'neutral',
   cleaning,
 }: VolumeTagBadgeProps) {
-  const { copied, copy } = useCopyFeedback(value);
   const isCleaning = cleaning ?? /^CLN/i.test(value.trim());
   const effectiveTone = isCleaning && tone === 'neutral' ? 'warning' : tone;
 
@@ -260,7 +236,7 @@ export function VolumeTagBadge({
         </Box>
       )}
       <span>{value}</span>
-      {copyable && <CopyAdornmentButton copied={copied} onCopy={copy} />}
+      {copyable && <CopyAdornmentButton value={value} />}
     </Box>
   );
 }

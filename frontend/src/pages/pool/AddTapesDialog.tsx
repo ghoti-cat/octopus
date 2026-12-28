@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import Alert from '@mui/material/Alert';
 import Stack from '@mui/material/Stack';
 import { api } from '../../api/client';
@@ -21,6 +21,12 @@ export function AddTapesDialog({ open, poolName, onClose, onAdded }: AddTapesDia
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const error = submitError ?? loadError;
+
+  useEffect(() => {
+    if (open) {
+      setSubmitError(null);
+    }
+  }, [open]);
 
   const handleAdd = async () => {
     if (selected.length === 0) return;

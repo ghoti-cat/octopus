@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
 import CssBaseline from '@mui/material/CssBaseline';
 import { ThemeProvider, type PaletteMode } from '@mui/material/styles';
+import { useI18n } from '../i18n/context';
 import { writeStorage } from '../utils/storage';
 import {
   THEME_STORAGE_KEY,
@@ -9,9 +10,10 @@ import {
   loadInitialThemeMode,
   type ThemeMode,
 } from './context';
-import { createOctopusTheme } from './palette';
+import { createOctopusTheme, getOctopusSurfaces } from './palette';
 
 export function ThemeModeProvider({ children }: { children: ReactNode }) {
+  const { locale } = useI18n();
   const [mode, setModeState] = useState<ThemeMode>(() => loadInitialThemeMode());
   const [systemMode, setSystemMode] = useState<PaletteMode>(() => getSystemColorScheme());
 
@@ -33,7 +35,24 @@ export function ThemeModeProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const resolvedMode: PaletteMode = mode === 'system' ? systemMode : mode;
-  const theme = useMemo(() => createOctopusTheme(resolvedMode), [resolvedMode]);
+
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    const color = getOctopusSurfaces(resolvedMode).chrome;
+    const existing = document.querySelectorAll<HTMLMetaElement>('meta[name="theme-color"]');
+    if (existing.length === 0) {
+      const meta = document.createElement('meta');
+      meta.name = 'theme-color';
+      meta.content = color;
+      document.head.appendChild(meta);
+      return;
+    }
+    existing.forEach((meta) => {
+      meta.content = color;
+    });
+  }, [resolvedMode]);
+
+  const theme = useMemo(() => createOctopusTheme(resolvedMode, locale), [resolvedMode, locale]);
   const value = useMemo(() => ({ mode, resolvedMode, setMode }), [mode, resolvedMode, setMode]);
 
   return (

@@ -8,6 +8,12 @@ import CardContent from '@mui/material/CardContent';
 import LinearProgress from '@mui/material/LinearProgress';
 import Stack from '@mui/material/Stack';
 import Typography from '@mui/material/Typography';
+import ArrowForwardIcon from '@mui/icons-material/ArrowForward';
+import FolderCopyOutlinedIcon from '@mui/icons-material/FolderCopyOutlined';
+import Inventory2OutlinedIcon from '@mui/icons-material/Inventory2Outlined';
+import MemoryOutlinedIcon from '@mui/icons-material/MemoryOutlined';
+import StorageOutlinedIcon from '@mui/icons-material/StorageOutlined';
+import SyncAltOutlinedIcon from '@mui/icons-material/SyncAltOutlined';
 import { api } from '../api/client';
 import type { TapeCounts } from '../api/types';
 import { useAuth } from '../auth/context';
@@ -20,6 +26,7 @@ import { SegmentedBar } from '../components/SegmentedBar';
 import { PoolPolicyChips } from '../components/StatusChip';
 import { TasksTable } from '../components/TasksTable';
 import { useI18n } from '../i18n/context';
+import { getOctopusSurfaces } from '../theme/palette';
 import {
   compareTasksOldestFirst,
   formatBytes,
@@ -34,11 +41,13 @@ function KpiCard({
   label,
   value,
   footer,
+  icon,
   bar,
 }: {
   label: string;
   value: string | number;
   footer: string;
+  icon?: ReactNode;
   bar?: ReactNode;
 }) {
   return (
@@ -53,21 +62,44 @@ function KpiCard({
         }}
       >
         <Box>
-          <Typography
-            variant="caption"
-            color="text.secondary"
-            sx={{
-              fontSize: '0.6875rem',
-              fontWeight: 600,
-              letterSpacing: '0.05em',
-              textTransform: 'uppercase',
-            }}
-          >
-            {label}
-          </Typography>
-          <Typography variant="h4" sx={{ mt: 0.75, mb: 1, fontVariantNumeric: 'tabular-nums' }}>
-            {value}
-          </Typography>
+          <Stack direction="row" justifyContent="space-between" alignItems="flex-start" spacing={1}>
+            <Box sx={{ minWidth: 0 }}>
+              <Typography
+                variant="caption"
+                color="text.secondary"
+                sx={{
+                  fontSize: '0.6875rem',
+                  fontWeight: 600,
+                  letterSpacing: '0.05em',
+                  textTransform: 'uppercase',
+                }}
+              >
+                {label}
+              </Typography>
+              <Typography variant="h4" sx={{ mt: 0.75, mb: 1, fontVariantNumeric: 'tabular-nums' }}>
+                {value}
+              </Typography>
+            </Box>
+            {icon && (
+              <Box
+                sx={(theme) => ({
+                  width: 34,
+                  height: 34,
+                  borderRadius: '7px',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  flexShrink: 0,
+                  border: '1px solid',
+                  borderColor: getOctopusSurfaces(theme).border,
+                  bgcolor: getOctopusSurfaces(theme).recessed,
+                  color: 'text.secondary',
+                })}
+              >
+                {icon}
+              </Box>
+            )}
+          </Stack>
           {bar}
         </Box>
         <Typography
@@ -188,11 +220,11 @@ export function OverviewPage() {
       )}
 
       {data && tc && (
-        <Stack spacing={3}>
+        <Stack spacing={{ xs: 2, sm: 3 }}>
           <Box
             sx={{
               display: 'grid',
-              gap: 2,
+              gap: { xs: 1.25, sm: 2 },
               gridTemplateColumns: {
                 xs: '1fr',
                 sm: 'repeat(2, minmax(0, 1fr))',
@@ -202,6 +234,7 @@ export function OverviewPage() {
             }}
           >
             <KpiCard
+              icon={<FolderCopyOutlinedIcon fontSize="small" />}
               label={t('overview.kpi.pools')}
               value={data.pools.length}
               footer={t('overview.kpi.poolsSummary', {
@@ -210,6 +243,7 @@ export function OverviewPage() {
               })}
             />
             <KpiCard
+              icon={<Inventory2OutlinedIcon fontSize="small" />}
               label={t('overview.kpi.tapes')}
               value={tc.total}
               bar={<TapeCountsBar counts={tc} assigned={assignedTapes} idle={idleTapes} />}
@@ -220,6 +254,7 @@ export function OverviewPage() {
               })}
             />
             <KpiCard
+              icon={<StorageOutlinedIcon fontSize="small" />}
               label={t('overview.kpi.staging')}
               value={`${stagingPct}%`}
               bar={
@@ -237,13 +272,17 @@ export function OverviewPage() {
               })}
             />
             <KpiCard
+              icon={<SyncAltOutlinedIcon fontSize="small" />}
               label={t('overview.kpi.activeTasks')}
               value={data.active_task_count}
               footer={t('overview.kpi.activeHint')}
             />
           </Box>
 
-          <SectionCard title={t('overview.poolsSummaryTitle')}>
+          <SectionCard
+            icon={<FolderCopyOutlinedIcon fontSize="small" sx={{ color: 'text.secondary' }} />}
+            title={t('overview.poolsSummaryTitle')}
+          >
             {data.pools.length === 0 ? (
               <EmptyState message={t('overview.noPools')} />
             ) : (
@@ -330,10 +369,17 @@ export function OverviewPage() {
 
           {showDrives && (
             <SectionCard
+              icon={<MemoryOutlinedIcon fontSize="small" sx={{ color: 'text.secondary' }} />}
               title={t('overview.drivesTitle')}
               action={
                 isFullAccess ? (
-                  <Button component={RouterLink} to="/hardware" size="small">
+                  <Button
+                    component={RouterLink}
+                    to="/hardware"
+                    size="small"
+                    variant="outlined"
+                    endIcon={<ArrowForwardIcon />}
+                  >
                     {t('overview.viewAllTapes')}
                   </Button>
                 ) : undefined
@@ -355,9 +401,16 @@ export function OverviewPage() {
           )}
 
           <SectionCard
+            icon={<SyncAltOutlinedIcon fontSize="small" sx={{ color: 'text.secondary' }} />}
             title={t('overview.recentTasksTitle')}
             action={
-              <Button component={RouterLink} to="/tasks" size="small">
+              <Button
+                component={RouterLink}
+                to="/tasks"
+                size="small"
+                variant="outlined"
+                endIcon={<ArrowForwardIcon />}
+              >
                 {t('overview.viewAllTasks')}
               </Button>
             }

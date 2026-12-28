@@ -66,13 +66,13 @@ function LibraryChassisHeader({ hw, summary }: { hw: HardwareResponse; summary: 
     {
       label: t('hardware.chassis.mailslots'),
       value: String(summary.ieSlots),
-      detail: t('hardware.slotIE'),
+      detail: t('hardware.chassis.mailslotsDetail'),
       warn: false,
     },
     {
       label: t('hardware.chassis.unsupported'),
       value: String(summary.unsupportedSlots),
-      detail: t('hardware.unsupportedGeneric'),
+      detail: t('hardware.chassis.unsupportedDetail'),
       warn: summary.unsupportedSlots > 0,
     },
   ];

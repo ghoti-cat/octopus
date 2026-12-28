@@ -80,7 +80,7 @@ export function LoginPage() {
             position: 'relative',
             overflow: 'hidden',
             width: '100%',
-            maxWidth: 440,
+            maxWidth: 448,
             boxShadow: getOctopusSurfaces(theme).floatingShadow,
             '&::before': {
               content: '""',

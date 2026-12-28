@@ -3,7 +3,7 @@ export const enMessages = {
   'app.name': 'Octopus',
   'nav.overview': 'Overview',
   'nav.pools': 'Storage Pools',
-  'nav.tasks': 'Tasks Queue',
+  'nav.tasks': 'Task Queue',
   'nav.hardware': 'Tape Library',
   'nav.logs': 'Operation Logs',
   'nav.keys': 'API Keys',
@@ -200,7 +200,7 @@ export const enMessages = {
   'poolTapes.col.files': 'Next File #',
   'poolTapes.addTitle': 'Add Cartridges to {{pool}}',
   'poolTapes.addNote':
-    'Selected cartridges will append to the end of this pool tape set (highest sequence number). Only online, labeled, unassigned data cartridges are shown.',
+    'Selected cartridges will append to the end of this pool’s tape set (highest sequence number). Only online, labeled, unassigned data cartridges are shown.',
   'poolTapes.noAvailableTapes':
     'No unassigned labeled cartridges available. Sync hardware or remove a cartridge from another pool first.',
   'poolTapes.addConfirm': 'Append {{count}} Cartridge(s)',
@@ -343,7 +343,7 @@ export const enMessages = {
   'fragments.col.sha256': 'Fragment SHA-256',
 
   // Tasks Page
-  'tasks.title': 'Tasks Queue',
+  'tasks.title': 'Task Queue',
   'tasks.subtitle': 'Live archive, restore, catalog scan, and pool reorganization operations.',
   'tasks.viewActive': 'Active Queue',
   'tasks.viewHistory': 'Recent History',
@@ -395,7 +395,9 @@ export const enMessages = {
   'hardware.chassis.slots': 'Slot Occupancy',
   'hardware.chassis.slotsSummary': '{{occupied}} occupied · {{empty}} empty',
   'hardware.chassis.mailslots': 'I/E Mailslots',
+  'hardware.chassis.mailslotsDetail': 'Import/export slots',
   'hardware.chassis.unsupported': 'Unsupported Media',
+  'hardware.chassis.unsupportedDetail': 'Unlabeled or cleaning media',
   'hardware.elementAddr': 'Elem #{{address}}',
   'hardware.fromSlot': 'From Slot #{{slot}}',
   'hardware.filter.searchPlaceholder': 'Filter by barcode, pool, or slot…',
@@ -439,8 +441,9 @@ export const enMessages = {
   'logAction.pool.delete': 'Delete Pool',
   'logAction.pool.add_tapes': 'Add Pool Tapes',
   'logAction.pool.remove_tape': 'Remove Pool Tape',
-  'logAction.pool.reorganize': 'Queue Pool Reorganize',
+  'logAction.pool.reorganize': 'Queue Pool Reorganization',
   'logAction.file.upload': 'Upload File',
+  'logAction.file.update_metadata': 'Update File Metadata',
   'logAction.upload.abort': 'Abort Multipart Upload',
   'logAction.file.restore': 'Queue File Restore',
   'logAction.file.delete': 'Delete File',

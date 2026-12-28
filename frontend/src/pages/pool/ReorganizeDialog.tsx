@@ -1,4 +1,4 @@
-import { useCallback, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import Alert from '@mui/material/Alert';
 import Box from '@mui/material/Box';
 import FormControlLabel from '@mui/material/FormControlLabel';
@@ -59,6 +59,13 @@ export function ReorganizeDialog({ open, poolName, onClose, onStarted }: Reorgan
   const [force, setForce] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (open) {
+      setForce(false);
+      setSubmitError(null);
+    }
+  }, [open]);
 
   const fetchPlan = useCallback(
     (signal: AbortSignal) => api.getReorganizePlan(poolName, force, signal),

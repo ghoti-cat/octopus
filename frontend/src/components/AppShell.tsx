@@ -85,7 +85,7 @@ const NAV_ENTRIES: NavEntry[] = [
   },
 ];
 
-function NavSectionHeader({ label }: { label: string }) {
+function NavSectionHeader({ label, first = false }: { label: string; first?: boolean }) {
   return (
     <Typography
       variant="caption"
@@ -93,7 +93,7 @@ function NavSectionHeader({ label }: { label: string }) {
       sx={{
         display: 'block',
         px: 1.25,
-        pt: 1.25,
+        pt: first ? 0.5 : 1.25,
         pb: 0.5,
         fontSize: '0.675rem',
         fontWeight: 700,
@@ -210,7 +210,7 @@ function SidebarNav({
             sx={{
               pl: SIDEBAR_BRAND_INSET,
               pr: 2,
-              height: 52,
+              height: 56,
               display: 'flex',
               alignItems: 'center',
             }}
@@ -221,8 +221,8 @@ function SidebarNav({
         </>
       )}
 
-      <List sx={{ px: 1.25, py: 1, flex: 1, overflowY: 'auto' }}>
-        <NavSectionHeader label={t('nav.section.storage')} />
+      <List sx={{ px: 1.25, py: 1.25, flex: 1, overflowY: 'auto' }}>
+        <NavSectionHeader label={t('nav.section.storage')} first />
         {storageEntries.map(renderEntry)}
 
         {adminEntries.length > 0 && (
@@ -336,7 +336,7 @@ export function AppShell({ children }: { children: ReactNode }) {
             flexShrink: 0,
           })}
         >
-          <Box sx={{ position: 'sticky', top: 52, height: 'calc(100dvh - 52px)' }}>
+          <Box sx={{ position: 'sticky', top: 56, height: 'calc(100dvh - 56px)' }}>
             <SidebarNav />
           </Box>
         </Paper>
@@ -357,7 +357,7 @@ export function AppShell({ children }: { children: ReactNode }) {
             pb: { xs: 'calc(16px + env(safe-area-inset-bottom, 0px))', md: 3 },
             flex: 1,
             minWidth: 0,
-            maxWidth: 1480,
+            maxWidth: 1440,
             width: '100%',
             mx: 'auto',
           }}

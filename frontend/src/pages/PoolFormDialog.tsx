@@ -39,6 +39,8 @@ export function PoolFormDialog({ open, editing, onClose, onSaved }: PoolFormDial
   } = useAvailableTapes(open && !editing);
   const error = submitError ?? loadError;
 
+  const editingId = editing?.id ?? null;
+
   useEffect(() => {
     if (!open) return;
     setName(editing?.name ?? '');
@@ -46,7 +48,9 @@ export function PoolFormDialog({ open, editing, onClose, onSaved }: PoolFormDial
     setCompression(editing?.compression ?? true);
     setAutoEvict(editing?.auto_evict_oldest ?? false);
     setSubmitError(null);
-  }, [open, editing]);
+    // Re-initialize only when the dialog opens or switches to a different pool.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, editingId]);
 
   const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -55,7 +59,7 @@ export function PoolFormDialog({ open, editing, onClose, onSaved }: PoolFormDial
     try {
       const saved = editing
         ? await api.updatePool(editing.name, {
-            description,
+            description: description.trim(),
             compression,
             auto_evict_oldest: autoEvict,
           })
