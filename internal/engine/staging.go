@@ -76,8 +76,10 @@ func (s *spaceGuardWriter) Write(p []byte) (int, error) {
 
 // stageStreamToTemp streams body into a new temporary file in dir matching
 // pattern, enforcing the staging free-space reserve and computing its SHA-256
-// hex digest. Any partial temporary file is removed on error.
-func (e *Engine) stageStreamToTemp(ctx context.Context, dir, pattern string, body io.Reader) (path string, size int64, sha256Hex string, err error) {
+// hex digest. When syncFile is true, the temporary file is fsynced before
+// closing; uncommitted multipart parts pass false to avoid stalling on every
+// part on spinning disks. Any partial temporary file is removed on error.
+func (e *Engine) stageStreamToTemp(ctx context.Context, dir, pattern string, body io.Reader, syncFile bool) (path string, size int64, sha256Hex string, err error) {
 	if err := e.checkStagingSpace(0); err != nil {
 		return "", 0, "", err
 	}
@@ -96,7 +98,7 @@ func (e *Engine) stageStreamToTemp(ctx context.Context, dir, pattern string, bod
 		copyErr = ctx.Err()
 	}
 	var syncErr error
-	if copyErr == nil {
+	if copyErr == nil && syncFile {
 		syncErr = tmp.Sync()
 	}
 	closeErr := tmp.Close()

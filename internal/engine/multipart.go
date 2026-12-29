@@ -144,7 +144,7 @@ func (e *Engine) UploadMultipartPart(ctx context.Context, poolID, uploadID strin
 	defer unlock()
 
 	dir := e.multipartUploadDir(uploadID)
-	tmpPath, size, etag, err := e.stageStreamToTemp(ctx, dir, fmt.Sprintf("part-%05d-*.tmp", partNumber), body)
+	tmpPath, size, etag, err := e.stageStreamToTemp(ctx, dir, fmt.Sprintf("part-%05d-*.tmp", partNumber), body, false)
 	if err != nil {
 		return store.MultipartPart{}, fmt.Errorf("engine: stage multipart part %d: %w", partNumber, err)
 	}

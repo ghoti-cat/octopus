@@ -36,7 +36,7 @@ func (u *StagedUpload) Discard() {
 // the staging free-space reserve and computing its SHA-256 digest.
 func (e *Engine) StageUpload(ctx context.Context, body io.Reader) (*StagedUpload, error) {
 	dir := filepath.Join(e.opts.StagingDir, uploadsDir)
-	path, size, sum, err := e.stageStreamToTemp(ctx, dir, "upload-*.part", body)
+	path, size, sum, err := e.stageStreamToTemp(ctx, dir, "upload-*.part", body, true)
 	if err != nil {
 		return nil, fmt.Errorf("engine: stage upload: %w", err)
 	}
